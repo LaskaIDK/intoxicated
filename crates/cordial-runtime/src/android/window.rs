@@ -126,7 +126,15 @@ struct Xlib {
     /// drop the now-redundant repeat *presses* for game input while text still
     /// repeats. `XkbIgnoreExtension`-safe: present in every libX11 since 1996.
     set_detectable_auto_repeat: unsafe extern "C" fn(Display, c_int, *mut c_int) -> c_int,
+    /// `XCheckMaskEvent`: take one queued event matching a mask, or return 0,
+    /// without ever blocking. Only used when a lock engages, to empty the queue
+    /// of core motion the free cursor produced before it; see `lock_pointer`.
+    check_mask_event: unsafe extern "C" fn(Display, c_long, *mut c_void) -> c_int,
 }
+
+/// `PointerMotionMask`, from X.h. Matches every `MotionNotify` in
+/// `XCheckMaskEvent`, which is the only place it is needed on its own.
+const POINTER_MOTION_MASK: c_long = 0x40;
 
 /// `XColor`. Only the pixel/RGB prefix is read by `XCreatePixmapCursor`, but the
 /// whole struct has to be the right size because Xlib writes through the pointer.
@@ -199,6 +207,7 @@ impl Xlib {
             query_extension: sym!("XQueryExtension"),
             events_queued: sym!("XEventsQueued"),
             set_detectable_auto_repeat: sym!("XkbSetDetectableAutoRepeat"),
+            check_mask_event: sym!("XCheckMaskEvent"),
         })
     }
 }
@@ -621,12 +630,9 @@ fn track_held_key(held: &mut Vec<(i32, i32)>, down: bool, key: (i32, i32)) {
 /// distance from it.
 struct PointerLockState {
     locked: bool,
-    ignore_next_warp: bool,
-    /// Consecutive locked `MotionNotify` events discarded while waiting for
-    /// the confirmed echo of the last recentring warp. See
-    /// [`locked_pointer_delta`] for why a single check on the very next event
-    /// was not enough, and [`MAX_WARP_ECHO_WAIT`] for the bound.
-    warp_echo_wait: u8,
+    /// Core motion read the warp way, with the warps this backend has issued
+    /// and not yet seen land. See [`WarpPathMotion`].
+    warp: WarpPathMotion,
     /// Where the hidden pointer is held while locked, in window coordinates,
     /// and the absolute position the engine is told throughout. The window's
     /// centre for the warp fallback and whenever the engine itself asked for a
@@ -663,8 +669,7 @@ impl PointerLockState {
     fn new() -> Self {
         Self {
             locked: false,
-            ignore_next_warp: false,
-            warp_echo_wait: 0,
+            warp: WarpPathMotion::engaged((0, 0)),
             centre: (0, 0),
             saved_root: None,
             raw: RawMotionAccumulator::default(),
@@ -1383,76 +1388,115 @@ fn near_edge(pos: (i32, i32), size: (i32, i32)) -> bool {
         || pos.1 >= size.1 - RAW_EDGE_MARGIN
 }
 
-/// Bound on how many consecutive locked `MotionNotify` events
-/// [`locked_pointer_delta`] discards while waiting for the confirmed echo of
-/// a recentring warp, before giving up and trusting the next one regardless.
+/// How many drains a warp may go unseen before it stops being expected.
 ///
-/// It exists because `XWarpPointer` onto a pixel the pointer already
-/// occupies generates no `MotionNotify` at all -- X does not report a
-/// position that did not change -- so there is no unbounded wait that is
-/// safe: without this, that one coincidence would discard camera input for
-/// the rest of the lock. Four is arbitrary but generous: the steady-state
-/// case (nothing else moved the mouse in between) confirms on the very next
-/// event, so this bound is only ever exercised by the pathological case it
-/// guards against, not by ordinary play.
-const MAX_WARP_ECHO_WAIT: u8 = 4;
+/// A warp onto the pixel the pointer already occupies produces no
+/// `MotionNotify` at all, so nothing is guaranteed to retire it. That case is
+/// almost always retired anyway, by the ordinary event that put the pointer on
+/// the anchor in the first place; this bound is for whatever is left, so that
+/// an expectation that will never be met cannot stop the next warp-back for
+/// the rest of the lock and leave the hidden pointer pinned to the
+/// confinement's edge with the camera stalled. Thirty drains is a fraction of
+/// a second at any frame rate this runs at, and a real echo is one round trip.
+const WARP_UNSEEN_DRAINS: u8 = 30;
 
-/// What [`locked_pointer_delta`] decided about one locked `MotionNotify`.
-#[derive(Debug, PartialEq, Eq)]
-enum LockedMotion {
-    /// The confirmed echo of the recentring warp, or an event that
-    /// coincidentally lands exactly on `centre` -- either way its delta is
-    /// zero, so the two cases need not be told apart. Clears the wait latch.
-    Echo,
-    /// Not the echo, and still within [`MAX_WARP_ECHO_WAIT`] of the warp that
-    /// is being waited for, so discarded rather than trusted.
-    Waiting,
-    /// A real relative motion to report.
-    Real(i32, i32),
+/// Core pointer motion while locked on the warp path, accounted so that every
+/// pixel the mouse moved reaches the camera exactly once.
+///
+/// **Each event is measured from the one before it, never from the anchor.**
+/// This path used to read every `MotionNotify` as an offset from the centre
+/// it warps the pointer back to, which is only right when every event arrives
+/// after the previous warp has landed. A warp is a request: everything the
+/// server had already queued for this client when it was processed still
+/// carries the pre-warp path, and after any hitch -- or simply at a high
+/// frame rate with a fast mouse -- the pump reads dozens of those in one go.
+/// Each of them, measured from the centre, counted the earlier part of the
+/// same movement again, so the camera turned by a triangular number of the
+/// distance the mouse moved, the jump reported after a stall. Upstream Cordial
+/// (0d8489e, GPL-3.0) found and measured the same thing on Xvfb, a 180 px
+/// flick read as 1026 px, and the idea of differencing consecutive events is
+/// theirs; the bookkeeping here is this backend's own, because it batches the
+/// warp-back per drain the way the raw path batches its delivery.
+///
+/// The warp's own echo is the one event that is not motion: it moves the
+/// reference point from wherever the pointer was to the anchor. Echoes are
+/// recognised by position, one expected entry per warp issued, so a backlog
+/// that straddles two warps (a recentre while one is still in flight) still
+/// rebases at the right moment.
+///
+/// Motion from *before* the lock is not handled here at all. It cannot be told
+/// apart from movement by position, and `lock_pointer` removes it from the
+/// queue instead; see the `XCheckMaskEvent` loop there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WarpPathMotion {
+    /// Where the pointer was as of the last event read, or the last echo.
+    last: (i32, i32),
+    /// Warps issued and not yet seen land: target, and drains waited.
+    expected: Vec<((i32, i32), u8)>,
+    /// Movement read this drain and not yet delivered.
+    owed: (i32, i32),
 }
 
-/// What one `MotionNotify` means while the pointer is locked, or whether it
-/// must be discarded instead of reported as camera movement.
-///
-/// Two different things get discarded here, and conflating them was the
-/// X11-180 bug in #41. One is the literal echo of this backend's own
-/// `XWarpPointer` call landing back on `centre`. The other is anything still
-/// arriving from *before* the lock was taken: the pointer is free-roaming
-/// right up to the instant a camera-drag button or the engine's own
-/// `SetMouseBehavior(LockCenter)` engages the lock, and X11 guarantees event
-/// ordering on one connection -- a `MotionNotify` generated before this
-/// backend's `XGrabPointer`+`XWarpPointer` request is necessarily delivered
-/// no later than that request's own echo, never after it. The version of
-/// this function that shipped only ever checked the *immediate* next event:
-/// if a stray in-flight motion sample arrived first, it was read as real
-/// motion relative to `centre` rather than discarded, and a pointer that
-/// happened to be sitting near a window edge -- exactly where a free cursor
-/// tends to be right when the user has just clicked something there -- at
-/// the instant the lock engaged reported that stale absolute position as a
-/// multi-hundred-pixel relative delta in one frame: a one-shot spin, worst
-/// at the edges, which is the shape #41 reports and the discriminator its
-/// reporter offered.
-///
-/// `waiting` is how many consecutive events this lock has already discarded
-/// looking for the echo; see [`MAX_WARP_ECHO_WAIT`] for why that is bounded.
-///
-/// Separate from [`HostWindow::dispatch_motion`] for the same reason as
-/// [`pointer_lock_decision`] above: the centre-relative arithmetic and the
-/// echo check are the two things in the locked motion path actually worth
-/// getting wrong, and neither needs a window to test.
-fn locked_pointer_delta(
-    event_pos: (i32, i32),
-    centre: (i32, i32),
-    ignore_next_warp: bool,
-    waiting: u8,
-) -> LockedMotion {
-    if event_pos == centre {
-        return LockedMotion::Echo;
+impl WarpPathMotion {
+    /// A lock that has just put the pointer at `at`, with nothing queued
+    /// behind it.
+    fn engaged(at: (i32, i32)) -> Self {
+        Self { last: at, expected: Vec::new(), owed: (0, 0) }
     }
-    if ignore_next_warp && waiting < MAX_WARP_ECHO_WAIT {
-        return LockedMotion::Waiting;
+
+    /// Record a warp to `to`, so its echo is not read as motion.
+    fn warped_to(&mut self, to: (i32, i32)) {
+        // Bounded by construction -- `end_of_drain` never issues a second
+        // warp to a target already expected -- but a recentre storm is not
+        // worth trusting that to, and the oldest is the least likely to land.
+        if self.expected.len() >= 4 {
+            self.expected.remove(0);
+        }
+        self.expected.push((to, 0));
     }
-    LockedMotion::Real(event_pos.0 - centre.0, event_pos.1 - centre.1)
+
+    /// One core `MotionNotify` at `pos`. Returns the movement it carried, which
+    /// is also added to what the drain owes the camera.
+    fn motion(&mut self, pos: (i32, i32)) -> (i32, i32) {
+        if let Some(i) = self.expected.iter().position(|(to, _)| *to == pos) {
+            // The echo of warp `i`. Warps land in the order they were
+            // issued, so any expected before it either landed on a pixel the
+            // pointer was already on or never will: they are retired with it.
+            self.expected.drain(..=i);
+            self.last = pos;
+            return (0, 0);
+        }
+        let d = (pos.0 - self.last.0, pos.1 - self.last.1);
+        self.last = pos;
+        self.owed = (self.owed.0 + d.0, self.owed.1 + d.1);
+        d
+    }
+
+    /// The end of one drain. Returns what the camera is owed, if anything, and
+    /// whether the pointer should now be warped back to `anchor`.
+    ///
+    /// One warp per drain rather than one per event. Warping after every event
+    /// of a backlog issued a warp for each, and every one of them was another
+    /// echo to tell apart from motion; one per drain is the same recentring
+    /// with one expectation in flight. No warp is issued while one to the same
+    /// anchor is still expected: unless the mouse moved in between, the second
+    /// lands on a pointer the first already put there and echoes nothing,
+    /// and its leftover expectation would swallow the next genuine event that
+    /// happens to cross the anchor.
+    fn end_of_drain(&mut self, anchor: (i32, i32), may_warp: bool) -> (Option<(i32, i32)>, bool) {
+        let owed = std::mem::take(&mut self.owed);
+        for e in &mut self.expected {
+            e.1 = e.1.saturating_add(1);
+        }
+        self.expected.retain(|&(_, waited)| waited <= WARP_UNSEEN_DRAINS);
+        let warp = may_warp
+            && self.last != anchor
+            && !self.expected.iter().any(|(to, _)| *to == anchor);
+        if warp {
+            self.warped_to(anchor);
+        }
+        ((owed != (0, 0)).then_some(owed), warp)
+    }
 }
 
 impl HostWindow {
@@ -1679,8 +1723,9 @@ impl HostWindow {
                 .unwrap_or_else(|e| e.into_inner());
 
             state.locked = true;
-            state.ignore_next_warp = true;
-            state.warp_echo_wait = 0;
+            // Replaced again once the queue has been emptied, below; set here
+            // too so nothing read in between measures from a previous lock.
+            state.warp = WarpPathMotion::engaged(centre);
             state.centre = centre;
             state.saved_root = saved_root;
             state.raw = RawMotionAccumulator::default();
@@ -1706,6 +1751,46 @@ impl HostWindow {
                 centre.1,
             );
             (self.xlib.flush)(self.display);
+        }
+
+        // **Empty the queue of core motion from before the lock.** Until the
+        // grab and the warp were processed the cursor was free, and every
+        // position it reported on the way is still queued here, ahead of
+        // anything the lock produces. None of it is camera movement, and none
+        // of it can be recognised as stale by position: it is wherever the
+        // cursor happened to be, often near an edge, and read as motion it is
+        // a window-sized one-frame spin. This backend used to discard up to
+        // four such events while waiting for the echo and then trust the
+        // fifth, so a backlog of five or more at lock time -- a fast mouse
+        // after a hitch -- still leaked one. On the raw path the same events
+        // were read the warp way, because `raw_relative_seen` is false until
+        // the first raw sample of the lock. `XSync` returns once the server
+        // has processed the warp, by which point everything it generated
+        // before it, the warp's echo included, is in Xlib's queue, so what
+        // follows is genuinely the lock's. Raw motion is a `GenericEvent`,
+        // which no core mask matches, so it is left where it is. Purging the
+        // queue rather than guessing at it is upstream Cordial's fix for the
+        // same leak (0d8489e, GPL-3.0); it measured 138 events purged at one
+        // lock. The cost is one round trip per lock, never per event.
+        let purged = unsafe {
+            (self.xlib.sync)(self.display, 0);
+            let mut scratch = [0u8; 256];
+            let mut n = 0u32;
+            while (self.xlib.check_mask_event)(
+                self.display,
+                POINTER_MOTION_MASK,
+                scratch.as_mut_ptr() as *mut c_void,
+            ) != 0
+            {
+                n += 1;
+            }
+            n
+        };
+        // The echo went with them, so nothing is expected.
+        self.pointer_lock.lock().unwrap_or_else(|e| e.into_inner()).warp =
+            WarpPathMotion::engaged(centre);
+        if super::input::trace_mouse() && purged > 0 {
+            eprintln!("[intoxicated] X11 pointer lock: dropped {purged} motion event(s) queued before the grab");
         }
 
         super::input::reset_mouse_delta();
@@ -1738,8 +1823,7 @@ impl HostWindow {
                 return;
             }
             state.centre = centre;
-            state.ignore_next_warp = true;
-            state.warp_echo_wait = 0;
+            state.warp.warped_to(centre);
         }
         // SAFETY: this struct's own live handles.
         unsafe {
@@ -1759,12 +1843,12 @@ impl HostWindow {
             let saved_root = state.saved_root.take();
 
             state.locked = false;
-            state.ignore_next_warp = false;
             state.centre = (0, 0);
             // Movement summed this drain and not yet delivered belongs to a
             // lock that no longer exists; delivering it after the release
             // would turn the camera with the cursor already free.
             state.raw = RawMotionAccumulator::default();
+            state.warp = WarpPathMotion::engaged((0, 0));
 
             (was_locked, saved_root)
         };
@@ -2061,6 +2145,75 @@ fn x11_button_to_android(button: c_uint) -> Option<i32> {
     }
 }
 
+/// One mouse button changing, as a step of the Android gesture it belongs to.
+///
+/// **A gesture is every button held at once, not one button.** Android opens
+/// it with `ACTION_DOWN` when the first button goes down and closes it with
+/// `ACTION_UP` when the last comes up; a button joining or leaving in between
+/// is `ACTION_BUTTON_PRESS` or `ACTION_BUTTON_RELEASE` and nothing more. This
+/// backend used to send the whole DOWN/PRESS or RELEASE/UP pair for every
+/// button, so a right-button camera drag under a held left button restarted
+/// the gesture, and letting the right one go sent `ACTION_UP` with the left
+/// one still down: the engine took the left button as released and heard
+/// nothing more of it until the real release, which is a held attack or tool
+/// stopping the moment the camera is turned. Upstream Cordial fixed the same
+/// thing for both of its backends in ead6c59 (GPL-3.0, its issue #114); this
+/// is the X11 path's own version of the rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ButtonStep {
+    button: i32,
+    press: bool,
+    /// The held set once this step is applied.
+    buttons: i32,
+    /// No button was down before this press: a new gesture, and a new
+    /// `downTime`.
+    starts_gesture: bool,
+    /// No button is down after this release.
+    ends_gesture: bool,
+}
+
+impl ButtonStep {
+    /// `None` when the change is not a change: a release of a button not held,
+    /// or a press of one already held. The second is not something X sends
+    /// for one device, but a missed release (another client's grab, before
+    /// `release_what_the_grab_swallowed` reconciles it) followed by a press
+    /// would otherwise open a second gesture inside the first.
+    fn new(held: i32, button: i32, press: bool) -> Option<Self> {
+        let was_held = held & button != 0;
+        if press == was_held {
+            return None;
+        }
+        let buttons = if press { held | button } else { held & !button };
+        Some(Self {
+            button,
+            press,
+            buttons,
+            starts_gesture: press && held == 0,
+            ends_gesture: !press && buttons == 0,
+        })
+    }
+
+    /// The AGDK `MotionEvent`s this step is, in delivery order, as
+    /// `(action, buttonState, actionButton)`. Every one carries the held set
+    /// as it stands after the step, which is what Android reports: a press
+    /// already includes its own button and a release already excludes it.
+    fn agdk_actions(&self) -> Vec<(i32, i32, i32)> {
+        let mut out = Vec::with_capacity(2);
+        if self.press {
+            if self.starts_gesture {
+                out.push((ACTION_DOWN, self.buttons, 0));
+            }
+            out.push((ACTION_BUTTON_PRESS, self.buttons, self.button));
+        } else {
+            out.push((ACTION_BUTTON_RELEASE, self.buttons, self.button));
+            if self.ends_gesture {
+                out.push((ACTION_UP, self.buttons, 0));
+            }
+        }
+        out
+    }
+}
+
 /// X11's representation of the wheel: four pseudo-buttons, one press-and-release
 /// pair per detent, in the order up/down/left/right.
 ///
@@ -2148,32 +2301,22 @@ impl HostWindow {
     /// shadow bitmask and leaving the engine believing the button is down.
     fn dispatch_button_bit(&self, handle: i64, android_button: i32, x: f32, y: f32, press: bool) {
         let mut state = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        if !press && state.buttons & android_button == 0 {
-            // Already up as far as the engine knows: a second release would
-            // be a release of a button it was never told is down.
+        let Some(step) = ButtonStep::new(state.buttons, android_button, press) else {
+            // A release of a button already up would be a release of one the
+            // engine was never told is down, and a press of one already down
+            // a second gesture inside the first. See `ButtonStep::new`.
             return;
-        }
+        };
         state.last_pos = (x, y);
         let now = state.clock.elapsed().as_millis() as i64;
-
-        if press {
-            if state.buttons == 0 {
-                state.down_time_ms = now;
-            }
-            state.buttons |= android_button;
-            let (buttons, down_time) = (state.buttons, state.down_time_ms);
-            drop(state);
-            // Real Android mouse input delivers exactly this pair for a
-            // click: ACTION_DOWN establishes the gesture, then
-            // ACTION_BUTTON_PRESS names which button did it.
-            deliver_mouse(handle, ACTION_DOWN, x, y, buttons, 0, now, down_time);
-            deliver_mouse(handle, ACTION_BUTTON_PRESS, x, y, buttons, android_button, now, down_time);
-        } else {
-            state.buttons &= !android_button;
-            let (buttons, down_time) = (state.buttons, state.down_time_ms);
-            drop(state);
-            deliver_mouse(handle, ACTION_BUTTON_RELEASE, x, y, buttons, android_button, now, down_time);
-            deliver_mouse(handle, ACTION_UP, x, y, buttons, 0, now, down_time);
+        if step.starts_gesture {
+            state.down_time_ms = now;
+        }
+        state.buttons = step.buttons;
+        let down_time = state.down_time_ms;
+        drop(state);
+        for (action, buttons, action_button) in step.agdk_actions() {
+            deliver_mouse(handle, action, x, y, buttons, action_button, now, down_time);
         }
 
         // The interface's own input path, alongside AGDK's — and every button,
@@ -2216,78 +2359,16 @@ impl HostWindow {
                     return;
                 }
 
-                let (dx, dy) = match locked_pointer_delta(
-                    (ev.x, ev.y),
-                    centre,
-                    state.ignore_next_warp,
-                    state.warp_echo_wait,
-                ) {
-                    LockedMotion::Echo => {
-                        if super::input::trace_mouse() && state.warp_echo_wait > 0 {
-                            eprintln!(
-                                "[intoxicated] X11 pointer lock: warp echo confirmed at ({}, {}) after discarding {} stale event(s)",
-                                ev.x, ev.y, state.warp_echo_wait
-                            );
-                        }
-                        state.ignore_next_warp = false;
-                        state.warp_echo_wait = 0;
-                        return;
-                    }
-                    LockedMotion::Waiting => {
-                        state.warp_echo_wait += 1;
-                        if super::input::trace_mouse() {
-                            eprintln!(
-                                "[intoxicated] X11 pointer lock: discarding stale motion at ({}, {}), waiting for warp echo at ({}, {}) (wait={})",
-                                ev.x, ev.y, centre.0, centre.1, state.warp_echo_wait
-                            );
-                        }
-                        return;
-                    }
-                    LockedMotion::Real(dx, dy) => {
-                        // Either the ordinary case (no warp outstanding) or
-                        // `MAX_WARP_ECHO_WAIT` was reached, in which case the
-                        // wait is abandoned here rather than left stuck at
-                        // the bound forever.
-                        state.warp_echo_wait = 0;
-                        (dx, dy)
-                    }
-                };
-                let (cx, cy) = centre;
-                drop(state);
-                self.deliver_locked_delta(handle, centre, dx as f32, dy as f32);
-
-                if dx != 0 || dy != 0 {
-                    if super::input::trace_mouse() {
-                        eprintln!(
-                            "[intoxicated] X11 pointer lock: motion at ({}, {}) -> delta ({dx}, {dy}), re-warping to ({cx}, {cy})",
-                            ev.x, ev.y
-                        );
-                    }
-
-                    let mut state = self
-                        .pointer_lock
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-
-                    state.ignore_next_warp = true;
-                    drop(state);
-
-                    unsafe {
-                        (self.xlib.warp_pointer)(
-                            self.display,
-                            0,
-                            self.window,
-                            0,
-                            0,
-                            0,
-                            0,
-                            cx,
-                            cy,
-                        );
-                        (self.xlib.flush)(self.display);
-                    }
+                // Read now, delivered and warped back once at the end of the
+                // drain: see `WarpPathMotion` for why each event is measured
+                // from the last rather than from the anchor.
+                let (dx, dy) = state.warp.motion((ev.x, ev.y));
+                if super::input::trace_mouse() {
+                    eprintln!(
+                        "[intoxicated] X11 pointer lock: motion at ({}, {}) -> delta ({dx}, {dy})",
+                        ev.x, ev.y
+                    );
                 }
-
                 return;
             }
         }
@@ -2315,9 +2396,9 @@ impl HostWindow {
 
     /// One locked movement, to both input paths: AGDK sees a move at the
     /// anchor (the absolute position does not change while locked) and
-    /// `nativePassMouseMove` carries the delta the camera turns by. Shared by
-    /// the warp fallback, which calls it per core event, and the raw path,
-    /// which calls it once per drain.
+    /// `nativePassMouseMove` carries the delta the camera turns by. Called
+    /// once per drain by both the raw path and the warp fallback; see
+    /// `flush_locked_motion`.
     fn deliver_locked_delta(&self, handle: i64, anchor: (i32, i32), dx: f32, dy: f32) {
         let input = self.input.lock().unwrap_or_else(|e| e.into_inner());
         let buttons = input.buttons;
@@ -2419,18 +2500,40 @@ impl HostWindow {
         }
     }
 
-    /// Hand the drain's summed raw movement to the engine.
-    fn flush_raw_motion(&self, handle: i64) {
-        let (anchor, total) = {
+    /// Hand the drain's locked movement to the engine: the summed raw motion,
+    /// or what the warp path read, and then put the warp path's pointer back
+    /// on its anchor.
+    fn flush_locked_motion(&self, handle: i64) {
+        let (anchor, raw, warp_owed, warp_back) = {
             let mut state = self.pointer_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(total) = state.raw.take() else { return };
+            let raw = state.raw.take();
             if !state.locked {
                 return;
             }
-            state.raw_deliveries += 1;
-            (state.centre, total)
+            if raw.is_some() {
+                state.raw_deliveries += 1;
+            }
+            let anchor = state.centre;
+            // Only the warp path warps back per drain. Once raw motion is in
+            // charge the hidden pointer is moved only at the edge band, and
+            // would otherwise be warped on every drain it drifted.
+            let warp_path = !(self.xi.is_some() && state.raw_relative_seen);
+            let (owed, back) = state.warp.end_of_drain(anchor, warp_path);
+            (anchor, raw, owed, back)
         };
-        self.deliver_locked_delta(handle, anchor, total.0 as f32, total.1 as f32);
+        if let Some(total) = raw {
+            self.deliver_locked_delta(handle, anchor, total.0 as f32, total.1 as f32);
+        }
+        if let Some((dx, dy)) = warp_owed {
+            self.deliver_locked_delta(handle, anchor, dx as f32, dy as f32);
+        }
+        if warp_back {
+            // SAFETY: this struct's own live handles.
+            unsafe {
+                (self.xlib.warp_pointer)(self.display, 0, self.window, 0, 0, 0, 0, anchor.0, anchor.1);
+                (self.xlib.flush)(self.display);
+            }
+        }
     }
 
     /// A `FocusIn` or `FocusOut`. See [`focus_change_is_real`] for which ones
@@ -2868,7 +2971,7 @@ impl HostWindow {
             }
         }
 
-        self.flush_raw_motion(handle);
+        self.flush_locked_motion(handle);
         self.sync_pointer_lock();
     }
 
@@ -3422,53 +3525,167 @@ mod tests {
 
     #[test]
     fn the_warp_echo_is_swallowed_and_real_motion_is_not() {
-        // The synthetic MotionNotify this backend's own XWarpPointer produces
-        // lands exactly on the capture centre and must be dropped, or every
-        // recentring warp would report itself as a fresh delta.
-        assert_eq!(locked_pointer_delta((640, 360), (640, 360), true, 0), LockedMotion::Echo);
-        // The same coincidence with the latch already spent (a previous
-        // frame consumed the echo) is still just a zero delta -- an `Echo`
-        // either way, since the two cases are indistinguishable and neither
-        // has anything to report.
-        assert_eq!(locked_pointer_delta((640, 360), (640, 360), false, 0), LockedMotion::Echo);
-        // Ordinary motion away from centre, with no warp outstanding, is
-        // never swallowed.
-        assert_eq!(locked_pointer_delta((645, 358), (640, 360), false, 0), LockedMotion::Real(5, -2));
+        // The MotionNotify this backend's own XWarpPointer produces lands on
+        // the anchor and is not motion: it only moves the reference point.
+        let mut m = WarpPathMotion::engaged((640, 360));
+        assert_eq!(m.motion((645, 358)), (5, -2));
+        assert_eq!(m.end_of_drain((640, 360), true), (Some((5, -2)), true));
+        assert_eq!(m.motion((640, 360)), (0, 0), "the echo");
+        assert_eq!(m.end_of_drain((640, 360), true), (None, false), "nothing owed, nothing to warp");
+        // With no warp outstanding, a move that happens to end on the anchor
+        // is a move like any other.
+        assert_eq!(m.motion((650, 360)), (10, 0));
+        assert_eq!(m.motion((640, 360)), (-10, 0));
     }
 
-    #[test]
-    fn stale_pre_lock_motion_is_discarded_rather_than_read_as_a_spin() {
-        // #41: a motion event still in flight from before the lock engaged --
-        // the free cursor sitting near a window edge at the instant a camera
-        // drag or SetMouseBehavior(LockCenter) grabbed it -- must not be
-        // reported as a several-hundred-pixel delta just because it is not
-        // itself the echo. It is discarded, and the wait latch stays armed.
-        assert_eq!(locked_pointer_delta((1900, 40), (640, 360), true, 0), LockedMotion::Waiting);
-        // A second stale event before the echo arrives: still discarded.
-        assert_eq!(locked_pointer_delta((1850, 55), (640, 360), true, 1), LockedMotion::Waiting);
-        // The echo itself, whenever it turns up, is still recognised and
-        // clears the latch.
-        assert_eq!(locked_pointer_delta((640, 360), (640, 360), true, 2), LockedMotion::Echo);
-    }
-
-    #[test]
-    fn a_warp_with_no_echo_eventually_gives_up_waiting() {
-        // XWarpPointer onto a pixel the pointer already occupies produces no
-        // MotionNotify -- there is nothing to confirm the warp with -- so an
-        // unbounded wait would discard camera input for the rest of the
-        // lock. Once MAX_WARP_ECHO_WAIT is reached the next event is trusted
-        // even though the latch was never explicitly cleared.
-        for waiting in 0..MAX_WARP_ECHO_WAIT {
-            assert_eq!(
-                locked_pointer_delta((900, 200), (640, 360), true, waiting),
-                LockedMotion::Waiting,
-                "wait {waiting} should still be discarded"
-            );
+    /// Feed one drain's core events through the warp path and end it the way
+    /// `flush_locked_motion` does, returning what the camera was handed.
+    fn drain(m: &mut WarpPathMotion, events: &[(i32, i32)]) -> (i32, i32) {
+        for &pos in events {
+            m.motion(pos);
         }
+        m.end_of_drain((640, 360), true).0.unwrap_or((0, 0))
+    }
+
+    #[test]
+    fn a_backlog_of_motion_is_counted_once_not_once_per_event() {
+        // After a hitch, or at a high frame rate with a fast mouse, a drain
+        // reads dozens of MotionNotify generated before the last warp-back
+        // landed, 3 px apart along the mouse's real path. Measured from the
+        // anchor, as this path used to, each counts the earlier part of the
+        // flick again: 5490 px for these 60, less whatever the old echo wait
+        // happened to discard. Measured from the previous event, 180.
+        let mut m = WarpPathMotion::engaged((640, 360));
+        let backlog: Vec<(i32, i32)> = (1..=60).map(|i| (640 + 3 * i, 360)).collect();
+        assert_eq!(drain(&mut m, &backlog), (180, 0));
+        // The drain ended off the anchor, so one warp is now expected; its
+        // echo comes after more motion the server had already queued.
+        assert_eq!(m.expected.len(), 1);
+        let late: Vec<(i32, i32)> = (61..=70).map(|i| (640 + 3 * i, 360)).collect();
+        assert_eq!(drain(&mut m, &late), (30, 0), "pre-warp stragglers still count from the last");
+        assert_eq!(m.expected.len(), 1, "no second warp to an anchor already expected");
+        assert_eq!(drain(&mut m, &[(640, 360), (644, 358)]), (4, -2), "after the echo, from the anchor");
+    }
+
+    #[test]
+    fn a_backlog_out_and_back_cancels_out() {
+        let mut m = WarpPathMotion::engaged((640, 360));
+        let mut events: Vec<(i32, i32)> = (1..=30).map(|i| (640 + 3 * i, 360)).collect();
+        events.extend((0..30).rev().map(|i| (640 + 3 * i, 359)));
+        assert_eq!(drain(&mut m, &events), (0, -1));
+        // Back on the anchor's column but a pixel above it, so a warp is due.
+        assert_eq!(m.expected, vec![((640, 360), 0)]);
+    }
+
+    #[test]
+    fn a_recentre_mid_flight_rebases_at_each_echo_in_turn() {
+        // A drag anchor at (900, 200), the warp back to it in flight, and then
+        // the engine asks for a centred lock: two warps, two targets, echoes
+        // arriving in the order the warps were issued.
+        let mut m = WarpPathMotion::engaged((900, 200));
+        m.motion((910, 200));
+        m.end_of_drain((900, 200), true);
+        m.warped_to((640, 360));
+        assert_eq!(m.motion((912, 201)), (2, 1), "still the pre-warp path");
+        assert_eq!(m.motion((900, 200)), (0, 0), "first echo");
+        assert_eq!(m.motion((640, 360)), (0, 0), "second echo");
+        assert!(m.expected.is_empty());
+        assert_eq!(m.motion((641, 360)), (1, 0));
+    }
+
+    #[test]
+    fn a_warp_that_never_echoes_stops_being_expected() {
+        // A warp onto the pixel the pointer already occupies produces no
+        // MotionNotify. If nothing retired it, `end_of_drain` would never warp
+        // to that anchor again and the hidden pointer would pin against the
+        // confinement's edge.
+        let mut m = WarpPathMotion::engaged((640, 360));
+        m.motion((700, 360));
+        assert!(m.end_of_drain((640, 360), true).1);
+        for _ in 0..WARP_UNSEEN_DRAINS {
+            assert!(!m.end_of_drain((640, 360), true).1, "still waiting");
+        }
+        assert!(m.end_of_drain((640, 360), true).1, "given up on, and warped again");
+    }
+
+    #[test]
+    fn the_raw_path_never_asks_for_a_drain_warp() {
+        let mut m = WarpPathMotion::engaged((640, 360));
+        m.motion((700, 360));
+        assert_eq!(m.end_of_drain((640, 360), false), (Some((60, 0)), false));
+        assert!(m.expected.is_empty());
+    }
+
+    /// Walk a sequence of `(button, press)` through `ButtonStep` from nothing
+    /// held, the way `dispatch_button_bit` does, collecting the AGDK actions.
+    fn gesture(steps: &[(i32, bool)]) -> Vec<(i32, i32, i32)> {
+        let mut held = 0;
+        let mut out = Vec::new();
+        for &(button, press) in steps {
+            if let Some(step) = ButtonStep::new(held, button, press) {
+                held = step.buttons;
+                out.extend(step.agdk_actions());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_second_button_neither_starts_nor_ends_the_gesture() {
+        const L: i32 = BUTTON_PRIMARY;
+        const R: i32 = BUTTON_SECONDARY;
+        // Left held, right pressed and released for a camera turn, left
+        // released: one ACTION_DOWN, one ACTION_UP, and the left button is
+        // never reported up before it is.
         assert_eq!(
-            locked_pointer_delta((900, 200), (640, 360), true, MAX_WARP_ECHO_WAIT),
-            LockedMotion::Real(260, -160)
+            gesture(&[(L, true), (R, true), (R, false), (L, false)]),
+            vec![
+                (ACTION_DOWN, L, 0),
+                (ACTION_BUTTON_PRESS, L, L),
+                (ACTION_BUTTON_PRESS, L | R, R),
+                (ACTION_BUTTON_RELEASE, L, R),
+                (ACTION_BUTTON_RELEASE, 0, L),
+                (ACTION_UP, 0, 0),
+            ]
         );
+        // The first button let go first: the gesture still ends only with the
+        // last one.
+        assert_eq!(
+            gesture(&[(R, true), (L, true), (R, false), (L, false)]),
+            vec![
+                (ACTION_DOWN, R, 0),
+                (ACTION_BUTTON_PRESS, R, R),
+                (ACTION_BUTTON_PRESS, L | R, L),
+                (ACTION_BUTTON_RELEASE, L, R),
+                (ACTION_BUTTON_RELEASE, 0, L),
+                (ACTION_UP, 0, 0),
+            ]
+        );
+        // A lone click is the pair it always was.
+        assert_eq!(
+            gesture(&[(L, true), (L, false)]),
+            vec![(ACTION_DOWN, L, 0), (ACTION_BUTTON_PRESS, L, L), (ACTION_BUTTON_RELEASE, 0, L), (ACTION_UP, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn a_button_that_does_not_change_is_not_a_step() {
+        let s = ButtonStep::new(BUTTON_PRIMARY, BUTTON_SECONDARY, true).unwrap();
+        assert!(!s.starts_gesture && !s.ends_gesture);
+        assert_eq!(ButtonStep::new(0, BUTTON_PRIMARY, false), None, "release of a button never down");
+        assert_eq!(ButtonStep::new(BUTTON_PRIMARY, BUTTON_PRIMARY, true), None, "press of one already down");
+        // A focus loss lets go of each held button in turn through the same
+        // path; only the last of them closes the gesture.
+        let held = BUTTON_PRIMARY | BUTTON_SECONDARY | BUTTON_TERTIARY;
+        let steps: Vec<_> = held_button_bits(held)
+            .into_iter()
+            .scan(held, |h, b| {
+                let s = ButtonStep::new(*h, b, false).unwrap();
+                *h = s.buttons;
+                Some(s.ends_gesture)
+            })
+            .collect();
+        assert_eq!(steps, vec![false, false, true]);
     }
 
     #[test]

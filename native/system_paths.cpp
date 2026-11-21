@@ -29,6 +29,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
@@ -585,6 +586,92 @@ char* s_realpath(const char* path, char* resolved) {
     char* r = ::realpath(real, resolved);
     trace("realpath", real, r ? r : "null");
     return r;
+}
+
+// `realpath(path, NULL)` above is one of three calls the engine imports that
+// can hand it a block the host libc allocated. The other two are below, and
+// they get the same answer for the same reason: on FreeBSD the host allocator
+// is jemalloc, which the engine's statically linked mimalloc knows no more
+// about than it knew about glibc's, and libroblox.so imports no `malloc` or
+// `free` and exports none either -- so there is no block Cordial could obtain
+// that the engine's `free` would accept, and refusing is the only answer that
+// is both safe and true. Both used to fall through `symtab.rs`'s Generic path
+// straight to libc.so.7.
+//
+// The idea and the audit that found these two come from upstream cordial's
+// 9197857 ("Refuse vasprintf and getcwd(NULL) rather than hand the engine a
+// glibc block", GPL-3.0); this is Intoxicated's own implementation of it.
+//
+// **INFERRED, not observed:** upstream watched for both under gdb across two
+// signed-out runs and saw four `getcwd` calls, every one with a 128-byte
+// caller buffer, and no `vasprintf` at all; nothing here was seen to fire on
+// FreeBSD either. Each refusal says so on stderr the first time it happens, so
+// a run that reaches one names it rather than faulting somewhere unrelated in
+// the engine's allocator, the way the `realpath` case did on the HttpClient
+// thread before it was caught.
+//
+// A caveat that matters if this file's table ever serves more than one guest
+// library: the bundled libbacktrace-native.so and librenderscript-toolkit.so
+// also import `vasprintf`, and unlike libroblox.so they import `free` too, so
+// for them the host's answer would be correct. Cordial loads only libroblox.so
+// today, so the refusal reaches nothing else.
+std::atomic<bool> g_getcwd_refusal_said{false};
+std::atomic<bool> g_vasprintf_refusal_said{false};
+
+/// `getcwd`, forwarded whenever the caller supplies the buffer -- which is the
+/// only form the engine has been seen to use -- and refused when it does not.
+///
+/// A null `buf` asks the library to `malloc` the answer, on FreeBSD for any
+/// `size` (zero meaning "as large as needed"), so every null-buffer call is the
+/// hazardous one. `ENOMEM` is the errno `getcwd` documents for failing to
+/// allocate that buffer, and it is 12 in both the Linux and FreeBSD numbering,
+/// so the engine reads it unchanged through `__errno`. The forwarded form's own
+/// failures, `EINVAL` for a zero size and `ERANGE` for a short buffer, are also
+/// below 35 and agree in both.
+char* s_getcwd(char* buf, size_t size) {
+    if (buf) {
+        char* r = ::getcwd(buf, size);
+        trace("getcwd", r ? r : "-", r ? "ok" : "null");
+        return r;
+    }
+    if (!g_getcwd_refusal_said.exchange(true, std::memory_order_relaxed)) {
+        std::fprintf(stderr,
+                     "[alloc] getcwd(NULL, %zu) refused with ENOMEM: the host libc would "
+                     "allocate the answer and the engine would free it through its own "
+                     "allocator. Reached for the first time; later refusals are silent.\n",
+                     size);
+    }
+    trace("getcwd", "(null buffer)", "null (refused: ENOMEM)");
+    errno = ENOMEM;
+    return nullptr;
+}
+
+/// `vasprintf`, which allocates its result unconditionally and so has no form
+/// that can be forwarded.
+///
+/// Refused as an allocation failure: -1 and `ENOMEM`. `*strp` is documented as
+/// undefined on failure; it is cleared rather than left alone, so a caller that
+/// skips the return check and frees it anyway frees null instead of whatever
+/// was on its stack. `ap` is never read, which is what makes the refusal safe
+/// to call with any argument list.
+///
+/// The format is logged because it is the engine's own constant and the
+/// quickest route to the call site; the arguments are not, because they are
+/// whatever the engine was formatting.
+int s_vasprintf(char** strp, const char* fmt, va_list ap) {
+    (void)ap;
+    if (strp) {
+        *strp = nullptr;
+    }
+    if (!g_vasprintf_refusal_said.exchange(true, std::memory_order_relaxed)) {
+        std::fprintf(stderr,
+                     "[alloc] vasprintf(\"%.64s\") refused with ENOMEM: its result would be "
+                     "a host-libc block the engine frees through its own allocator. Reached "
+                     "for the first time; later refusals are silent.\n",
+                     fmt ? fmt : "(null)");
+    }
+    errno = ENOMEM;
+    return -1;
 }
 
 ssize_t s_readlink(const char* path, char* buf, size_t n) {
@@ -1497,6 +1584,8 @@ extern "C" const CordialSystemSymbol* cordial_system_symbols(size_t* count) {
         {"closedir", (void*)&s_closedir},
 #endif
         {"realpath", (void*)&s_realpath},
+        {"getcwd", (void*)&s_getcwd},
+        {"vasprintf", (void*)&s_vasprintf},
         {"readlink", (void*)&s_readlink},
         {"fopen", (void*)&s_fopen},
         {"statvfs", (void*)&s_statvfs},

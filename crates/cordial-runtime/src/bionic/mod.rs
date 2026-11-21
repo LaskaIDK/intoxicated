@@ -974,6 +974,113 @@ pub fn system_path_overrides() -> Vec<(&'static str, *mut c_void)> {
         .collect()
 }
 
+#[cfg(test)]
+mod foreign_allocation_tests {
+    //! The allocating libc calls `system_paths.cpp` refuses rather than let the
+    //! host libc hand the engine a block its own allocator cannot free. Every
+    //! call goes through the address the override table registers -- the one
+    //! the engine's GOT receives -- so a table that loses an entry fails here
+    //! instead of quietly sending the engine back to libc.so.
+
+    use super::*;
+
+    fn registered(name: &str) -> *mut c_void {
+        let map: std::collections::BTreeMap<&str, *mut c_void> =
+            function_overrides().into_iter().collect();
+        *map.get(name).unwrap_or_else(|| panic!("{name} has no override"))
+    }
+
+    /// The errno as the engine reads it: through the `__errno` it was given,
+    /// which on FreeBSD translates the host's numbering to Linux's.
+    fn engine_errno() -> c_int {
+        let f: unsafe extern "C" fn() -> *mut c_int =
+            unsafe { std::mem::transmute(registered("__errno")) };
+        // SAFETY: returns this thread's errno slot.
+        unsafe { *f() }
+    }
+
+    fn clear_errno() {
+        let f: unsafe extern "C" fn() -> *mut c_int =
+            unsafe { std::mem::transmute(registered("__errno")) };
+        // SAFETY: this thread's errno slot.
+        unsafe { *f() = 0 };
+    }
+
+    const LX_ENOMEM: c_int = 12;
+    const LX_ERANGE: c_int = 34;
+
+    /// The point of the change, read from the table `symtab::build` consults:
+    /// none of the three resolves to the host any more.
+    #[test]
+    fn allocating_imports_resolve_to_cordial_not_the_host() {
+        let table = crate::symtab::build(true);
+        let libc = &table.libraries["libc.so"];
+        for name in ["getcwd", "vasprintf", "realpath"] {
+            let e = libc
+                .iter()
+                .find(|e| e.symbol == name)
+                .unwrap_or_else(|| panic!("{name} is not an import the table resolves"));
+            assert_eq!(e.source, crate::symtab::Source::Cordial, "{name}");
+            assert_eq!(e.address, registered(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn getcwd_without_a_buffer_is_refused_with_enomem() {
+        type Getcwd = unsafe extern "C" fn(*mut c_char, usize) -> *mut c_char;
+        // SAFETY: the registered address is `s_getcwd`, which has this type.
+        let getcwd: Getcwd = unsafe { std::mem::transmute(registered("getcwd")) };
+        for size in [0usize, 1, 4096] {
+            clear_errno();
+            // SAFETY: a null buffer is the case under test; nothing is written.
+            assert!(unsafe { getcwd(std::ptr::null_mut(), size) }.is_null(), "size {size}");
+            assert_eq!(engine_errno(), LX_ENOMEM, "size {size}");
+        }
+    }
+
+    #[test]
+    fn getcwd_with_a_buffer_is_forwarded_with_its_own_errors() {
+        type Getcwd = unsafe extern "C" fn(*mut c_char, usize) -> *mut c_char;
+        // SAFETY: as above.
+        let getcwd: Getcwd = unsafe { std::mem::transmute(registered("getcwd")) };
+        let mut buf = [0 as c_char; 4096];
+        // SAFETY: `buf` is live and its length is passed.
+        let got = unsafe { getcwd(buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(got, buf.as_mut_ptr());
+        // SAFETY: getcwd succeeded, so `buf` holds a terminated string.
+        let path = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap().to_owned();
+        assert_eq!(std::path::Path::new(&path), std::env::current_dir().unwrap());
+
+        let mut tiny = [0 as c_char; 1];
+        clear_errno();
+        // SAFETY: `tiny` is live and its length is passed.
+        assert!(unsafe { getcwd(tiny.as_mut_ptr(), tiny.len()) }.is_null());
+        assert_eq!(engine_errno(), LX_ERANGE);
+    }
+
+    #[test]
+    fn vasprintf_is_refused_and_leaves_nothing_to_free() {
+        // `va_list` is a pointer to the register save area on x86-64, and the
+        // refusal never reads it, so null stands in for an argument list here.
+        type Vasprintf = unsafe extern "C" fn(*mut *mut c_char, *const c_char, *mut c_void) -> c_int;
+        // SAFETY: the registered address is `s_vasprintf`; see above for `ap`.
+        let vasprintf: Vasprintf = unsafe { std::mem::transmute(registered("vasprintf")) };
+        for _ in 0..3 {
+            let mut out = 0xdead as *mut c_char;
+            clear_errno();
+            // SAFETY: `out` is a live slot; the format is a terminated literal.
+            let r = unsafe { vasprintf(&mut out, c"%s=%d".as_ptr(), std::ptr::null_mut()) };
+            assert_eq!(r, -1);
+            assert_eq!(engine_errno(), LX_ENOMEM);
+            assert!(out.is_null(), "the out-parameter must not be left for a caller to free");
+        }
+        clear_errno();
+        // SAFETY: a null out-parameter is refused without being written.
+        assert_eq!(unsafe { vasprintf(std::ptr::null_mut(), c"x".as_ptr(), std::ptr::null_mut()) }, -1);
+        assert_eq!(engine_errno(), LX_ENOMEM);
+    }
+}
+
 /// `pthread_create` — `native/thread_trace.cpp`.
 ///
 /// Off by default and behaviourally identical to the unwrapped host function

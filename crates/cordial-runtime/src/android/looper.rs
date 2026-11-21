@@ -1515,10 +1515,16 @@ fn teardown(handle: i64) {
         }
     }
 
+    // Armed for the five calls into the engine and nothing else: everything
+    // after them is bounded by construction, and they are the part that has
+    // been seen not to return (see `TeardownWatchdog`). Dropped, and so stood
+    // down, the moment the last one comes back.
+    let watchdog = TeardownWatchdog::arm(teardown_limit());
     step("onWindowFocusChangedNative(false)", game_activity::window_focus(handle, false));
     for name in TEARDOWN_LIFECYCLE_SEQUENCE {
         step(name, game_activity::lifecycle(handle, name));
     }
+    drop(watchdog);
 
     // A brief grace period. The engine's flag-cache/telemetry writes this
     // chain triggers are not guaranteed to be finished by the time
@@ -1531,6 +1537,118 @@ fn teardown(handle: i64) {
     let grace = std::time::Instant::now() + std::time::Duration::from_millis(500);
     while std::time::Instant::now() < grace {
         looper_poll_once(50, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    }
+}
+
+/// The status `cordial-run` exits with when the engine's shutdown had to be cut
+/// off. 124 is `timeout(1)`'s "the command timed out", which is what happened,
+/// and nothing else in `cordial-run` exits with it -- so the number alone tells
+/// a launcher, a script or a bug report that the close was not clean, where an
+/// exit of 0 would have claimed it was.
+pub const TEARDOWN_TIMEOUT_EXIT: c_int = 124;
+
+/// How long the engine's shutdown calls get, from `CORDIAL_TEARDOWN_TIMEOUT_S`.
+///
+/// Ten seconds by default: a healthy sequence comes back in a fraction of one,
+/// and somebody who clicked close and is still looking at a dead process after
+/// ten is about to reach for `kill -9` anyway. `off` or `0` disarms it, which
+/// is for attaching a debugger to a teardown that hangs -- a watchdog that ends
+/// the process thirty seconds into a gdb session destroys the specimen. Anything
+/// unparseable keeps the default rather than silently disarming.
+fn teardown_limit() -> Option<std::time::Duration> {
+    parse_teardown_limit(std::env::var("CORDIAL_TEARDOWN_TIMEOUT_S").ok().as_deref())
+}
+
+fn parse_teardown_limit(value: Option<&str>) -> Option<std::time::Duration> {
+    const DEFAULT: std::time::Duration = std::time::Duration::from_secs(10);
+    match value.map(str::trim) {
+        None | Some("") => Some(DEFAULT),
+        Some("off") | Some("0") => None,
+        Some(v) => Some(v.parse::<u64>().map(std::time::Duration::from_secs).unwrap_or(DEFAULT)),
+    }
+}
+
+/// What the watchdog concluded about the shutdown it was watching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TeardownOutcome {
+    /// The calls came back, or the guard went away without saying so (an
+    /// unwind through `teardown`), either of which means the thread is no
+    /// longer stuck in the engine.
+    Returned,
+    /// The limit passed with the calls still outstanding.
+    Overran,
+}
+
+/// Wait up to `limit` for the shutdown to report back on `done`. Separate from
+/// the thread and the exit so both verdicts can be tested without an engine.
+fn await_teardown(done: &std::sync::mpsc::Receiver<()>, limit: std::time::Duration) -> TeardownOutcome {
+    use std::sync::mpsc::RecvTimeoutError;
+    match done.recv_timeout(limit) {
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => TeardownOutcome::Returned,
+        Err(RecvTimeoutError::Timeout) => TeardownOutcome::Overran,
+    }
+}
+
+/// Ends the process if the engine's shutdown calls do not return in time.
+///
+/// **Why it exists.** The engine's own lifecycle callbacks can block for ever:
+/// upstream cordial's issue #52 caught the main thread parked in
+/// `pthread_cond_wait` inside one of the calls `teardown` makes, waiting on a
+/// condition nothing was going to signal, on a client that had presented a
+/// single frame. Since `d38df75` made the X11 close button end an Intoxicated
+/// run, every close goes through that same sequence -- so a hang there leaves
+/// the user with no window and a process that will not go, and SIGTERM cannot
+/// help, because the handler only asks the already-finished pump to stop. The
+/// stuck thread cannot time itself out; a second one has to.
+///
+/// **Why the exit is not zero.** A cut-off shutdown is not a clean one. The
+/// cookie jar was written before `teardown` began and the profile lock and
+/// every descriptor are the kernel's to release, so little is lost -- but the
+/// engine's own flag-cache and telemetry writes may not have happened, and an
+/// exit status that claimed success would hide a hang nobody then reports.
+/// Gamemode is not unregistered on this path either; gamemoded reaps clients
+/// whose pid has gone on its own sweep.
+///
+/// Dropping the guard stands it down: the sender is closed, `recv_timeout`
+/// sees the disconnect, and the thread returns without touching anything.
+///
+/// Credit: the idea of bounding the engine's teardown with a watchdog comes
+/// from DamnShabu/stacked 7fc68a5 (GPL-3.0-or-later), and the decision to exit
+/// 124 rather than 0 from upstream cordial's a091a96 (GPL-3.0), which adapted
+/// it; this is Intoxicated's own implementation. **That it cures #52's hang is
+/// INFERRED**: the hang has not been reproduced on FreeBSD, and what is tested
+/// is the watchdog's timing and exit status, not the engine's behaviour.
+struct TeardownWatchdog {
+    _done: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl TeardownWatchdog {
+    fn arm(limit: Option<std::time::Duration>) -> Self {
+        let Some(limit) = limit else {
+            return Self { _done: None };
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name("teardown-watchdog".into())
+            .spawn(move || {
+                if await_teardown(&rx, limit) == TeardownOutcome::Overran {
+                    eprintln!(
+                        "[android] the engine's shutdown has not returned after {}s; exiting \
+                         without it, status {TEARDOWN_TIMEOUT_EXIT}. Cookies were saved before \
+                         it began. CORDIAL_TEARDOWN_TIMEOUT_S=off disables this.",
+                        limit.as_secs_f32()
+                    );
+                    // SAFETY: `_exit` runs no handlers and frees nothing, so the
+                    // thread still inside the engine cannot be disturbed by it.
+                    unsafe { libc_exit(TEARDOWN_TIMEOUT_EXIT) }
+                }
+            });
+        if let Err(e) = spawned {
+            // Said, not swallowed: an unwatched teardown is the old behaviour,
+            // and whoever is looking at a hung close should know it was.
+            eprintln!("[android] teardown watchdog not started ({e}); a hung shutdown will not be cut off");
+        }
+        Self { _done: Some(tx) }
     }
 }
 
@@ -2039,6 +2157,96 @@ mod tests {
             start.elapsed() < std::time::Duration::from_secs(2),
             "teardown took too long; its grace period must be bounded"
         );
+    }
+
+    /// Both verdicts, and their timing. The stand-down cases are the ones that
+    /// matter to everybody whose close is ordinary: a watchdog that reported an
+    /// overrun for a sequence that came back would turn every clean exit into
+    /// 124, and one that waited out the limit anyway would add ten seconds to
+    /// every close.
+    #[test]
+    fn teardown_watchdog_overruns_only_when_the_calls_never_come_back() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+
+        // Never answered: an overrun, and not before the limit.
+        let (tx, rx) = channel::<()>();
+        let start = Instant::now();
+        assert_eq!(await_teardown(&rx, Duration::from_millis(200)), TeardownOutcome::Overran);
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(200), "cut off early, after {waited:?}");
+        assert!(waited < Duration::from_secs(2), "cut off late, after {waited:?}");
+        drop(tx);
+
+        // Answered part-way through: stands down at once, not at the limit.
+        let (tx, rx) = channel::<()>();
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(()).unwrap();
+        });
+        let start = Instant::now();
+        assert_eq!(await_teardown(&rx, Duration::from_secs(10)), TeardownOutcome::Returned);
+        assert!(start.elapsed() < Duration::from_secs(2), "waited out the limit after the answer");
+        answer.join().unwrap();
+
+        // The guard dropped without an answer, which is what `drop(watchdog)`
+        // in `teardown` does: also a return, also at once.
+        let (tx, rx) = channel::<()>();
+        let dropper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(tx);
+        });
+        let start = Instant::now();
+        assert_eq!(await_teardown(&rx, Duration::from_secs(10)), TeardownOutcome::Returned);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        dropper.join().unwrap();
+    }
+
+    #[test]
+    fn teardown_limit_defaults_to_ten_seconds_and_disarms_only_when_asked() {
+        use std::time::Duration;
+        assert_eq!(parse_teardown_limit(None), Some(Duration::from_secs(10)));
+        assert_eq!(parse_teardown_limit(Some("")), Some(Duration::from_secs(10)));
+        assert_eq!(parse_teardown_limit(Some(" 3 ")), Some(Duration::from_secs(3)));
+        assert_eq!(parse_teardown_limit(Some("off")), None);
+        assert_eq!(parse_teardown_limit(Some("0")), None);
+        // A typo must not quietly turn the watchdog off.
+        assert_eq!(parse_teardown_limit(Some("ten")), Some(Duration::from_secs(10)));
+    }
+
+    /// Set in the child process `teardown_watchdog_exits_124_when_the_engine_hangs`
+    /// starts; the hang below only runs there.
+    const WATCHDOG_CHILD: &str = "CORDIAL_TEST_TEARDOWN_WATCHDOG_CHILD";
+
+    /// The child half: arm the real watchdog, then never stand it down, the way
+    /// a main thread stuck in the engine's `pthread_cond_wait` never would.
+    #[test]
+    fn teardown_watchdog_child_hangs() {
+        if std::env::var_os(WATCHDOG_CHILD).is_none() {
+            return;
+        }
+        let _watchdog = TeardownWatchdog::arm(Some(std::time::Duration::from_millis(300)));
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    /// The exit decision end to end, through a real process: what a launcher
+    /// sees is the exit status, so that is what is asserted. Re-runs this test
+    /// binary on the child half above rather than forking, because a fork of a
+    /// multi-threaded test harness is not a process anything should run in.
+    #[test]
+    fn teardown_watchdog_exits_124_when_the_engine_hangs() {
+        let start = std::time::Instant::now();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "android::looper::tests::teardown_watchdog_child_hangs", "--nocapture"])
+            .env(WATCHDOG_CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(TEARDOWN_TIMEOUT_EXIT), "{status:?}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
     }
 
     #[test]

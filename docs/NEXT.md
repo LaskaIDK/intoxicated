@@ -3523,6 +3523,16 @@ then at each power of ten. Across both runs and every transition: not one line.
 So "the engine ignored a suboptimal swapchain" and "Cordial ate the error" are
 both off the table — there was no error to ignore or eat.
 
+**No longer true of acquire, 2026-11-21.** That reading instrumented only
+`vkQueuePresentKHR`. Upstream cordial later found the status arriving at
+*acquire* on RADV, and the engine answering it with a `PRESENT_SRC_KHR`
+barrier on `VK_NULL_HANDLE` that crashed the driver; returning `VK_SUCCESS`
+for that acquire, nothing else changed, removed it. `vkAcquireNextImageKHR` is
+now interposed here and reports `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS`, printing
+each withheld code at powers of ten; `INTOXICATED_ACQUIRE_SUBOPTIMAL=pass` is
+the control. Present still forwards untouched. Not reproduced on this host, so
+that FreeBSD's drivers reach the same path is INFERRED.
+
 **So the three named suspects are all disproved and the bug is not reproducible
 from `gtk_window_fullscreen`.** What is left is the difference between that call
 and however the reporter fullscreens — and the one candidate with a mechanism is

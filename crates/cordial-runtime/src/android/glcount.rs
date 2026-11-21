@@ -46,6 +46,11 @@ counters! {
     // Vulkan's counterpart to eglSwapBuffers. Without it the report reads all
     // zeros on a Vulkan session and looks exactly like "nothing rendered".
     QUEUE_PRESENT         => "vkQueuePresentKHR",
+    // ETC2/EAC served on a driver without it; see `vulkan_etc`. UNHANDLED
+    // non-zero after joining a game is the reading to report.
+    ETC_IMAGES            => "vkCreateImage(ETC2/EAC, substituted)",
+    ETC_REGIONS           => "ETC2/EAC upload regions decoded at submit",
+    ETC_UNHANDLED         => "ETC2/EAC requests not served (see trace)",
 }
 
 /// The host implementation behind `sym`, looked up.

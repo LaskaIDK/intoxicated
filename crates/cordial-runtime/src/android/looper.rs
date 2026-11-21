@@ -1150,11 +1150,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             let now = super::glcount::QUEUE_PRESENT.load(Ordering::Relaxed);
             let secs = heartbeat_at.elapsed().as_secs_f64();
             let drawn = now.saturating_sub(heartbeat_presents);
-            println!(
-                "[intoxicated] health: {drawn} presents in {secs:.0}s ({:.1}/s), {now} total{}",
-                drawn as f64 / secs,
-                if drawn == 0 { " -- nothing was drawn" } else { "" }
-            );
+            println!("{}", health_line(drawn, secs, now, super::frame_pacing::summary().as_deref()));
             flush_stdout();
             heartbeat_at = std::time::Instant::now();
             heartbeat_presents = now;
@@ -2064,6 +2060,31 @@ pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     ]
 }
 
+/// The periodic health line, with the frame-interval distribution after the
+/// count when there is one.
+///
+/// A count over thirty seconds is a mean, and a mean is the statistic that
+/// hides stutter: an even 8 ms cadence and pairs of frames 16 ms apart give
+/// the same `/s`. `frame_pacing` keeps the distribution, but it was readable
+/// only over the development socket, so the one thing a stutter report needs
+/// never reached a user's log. Putting it on this line is cordial's idea
+/// (upstream); the suffix is simply absent until `frame_pacing` has enough
+/// frames to say anything, so the line reads as it always did before that.
+fn health_line(drawn: u64, secs: f64, total: u64, pacing: Option<&str>) -> String {
+    let mut line = format!(
+        "[intoxicated] health: {drawn} presents in {secs:.0}s ({:.1}/s), {total} total",
+        drawn as f64 / secs
+    );
+    if drawn == 0 {
+        line.push_str(" -- nothing was drawn");
+    }
+    if let Some(p) = pacing {
+        line.push_str("; ");
+        line.push_str(p);
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     // Only the tests close a descriptor, so the binding lives with them rather
@@ -2073,6 +2094,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_health_line_carries_frame_intervals_when_there_are_any() {
+        let pacing = "frames n=900 p50=16.7ms p95=17.1ms p99=33.4ms max=41.0ms median_fps=60";
+        assert_eq!(
+            health_line(1800, 30.0, 5400, Some(pacing)),
+            format!("[intoxicated] health: 1800 presents in 30s (60.0/s), 5400 total; {pacing}")
+        );
+        // Unchanged from before the distribution existed, for anything that
+        // already reads this line.
+        assert_eq!(
+            health_line(0, 30.0, 12, None),
+            "[intoxicated] health: 0 presents in 30s (0.0/s), 12 total -- nothing was drawn"
+        );
+    }
 
     #[test]
     fn an_infinite_poll_returns_instead_of_blocking_forever() {

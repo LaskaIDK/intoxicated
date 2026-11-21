@@ -155,6 +155,27 @@ env:
                                      what the engine asked for. A plugin can ask
                                      for one through the CordialPresentMode flag
                                      key; this variable overrules it
+  INTOXICATED_ETC_EMULATION=<m>      auto (the default): on a GPU whose Vulkan
+                                     driver lacks ETC2 (NVIDIA's does), report
+                                     it and decode ETC2/EAC textures on the CPU,
+                                     so the engine's ETC1 built-ins are not lost.
+                                     off: the control; the engine then logs
+                                     ETC1 0 ETC2 0. force: decode on the CPU even
+                                     where the driver has ETC2, to compare the
+                                     two. Test only
+  INTOXICATED_ACQUIRE_SUBOPTIMAL=pass
+                                     forward VK_SUBOPTIMAL_KHR from
+                                     vkAcquireNextImageKHR to the engine instead
+                                     of reporting it as VK_SUCCESS. The control
+                                     for that substitution
+  INTOXICATED_RESIZE_MAX_LAG_MS=<n>  on Wayland, the longest a changing window
+                                     size is held back from the engine (100 by
+                                     default). A very large value reports only
+                                     sizes the window has held for 120 ms
+  INTOXICATED_TEST_FAIL_PRESENT_MODES=<n>
+                                     fail the first n present-mode queries with
+                                     VK_ERROR_UNKNOWN and retry them on any GPU,
+                                     to watch the NVIDIA retry work. Test only
   CORDIAL_GAMEMODE=0                 do not ask Feral GameMode to raise the CPU
                                      governor and priority for this process.
                                      On by default; a machine without gamemoded

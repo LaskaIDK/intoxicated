@@ -56,6 +56,12 @@
 //!   `VK_PRESENT_MODE_MAILBOX_KHR` instead when a setting asks for it. See
 //!   that function for the measurement and for why overriding what the engine
 //!   asked for is defensible here and would not be for most calls.
+//! * `vkAcquireNextImageKHR` -- `VK_SUBOPTIMAL_KHR` is reported as
+//!   `VK_SUCCESS`; see [`vk_acquire_next_image_khr`] for the crash behind it.
+//! * `vkGetPhysicalDeviceSurfacePresentModesKHR` -- asked again on NVIDIA when
+//!   it fails; see [`vk_get_physical_device_surface_present_modes_khr`].
+//! * ETC2/EAC, on a GPU whose driver lacks it: a fixed set of format, image
+//!   and upload calls, answered by `vulkan_etc` and nowhere else.
 //!
 //! Everything else — every `vkCmd*`, the whole per-frame surface — is
 //! untouched: once a real `VkInstance` exists, forwarding
@@ -471,11 +477,31 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
             );
             vk_create_swapchain_khr as *const () as *mut c_void
         }
+        // One status code changed on the way back; see
+        // [`vk_acquire_next_image_khr`]. Answered here as well as in the device
+        // getter for the reason `vkCreateSwapchainKHR` is.
+        b"vkAcquireNextImageKHR" => {
+            HOST_ACQUIRE_NEXT_IMAGE.store(
+                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            vk_acquire_next_image_khr as *const () as *mut c_void
+        }
+        // Asked again on NVIDIA when it fails; forwarded at once everywhere
+        // else. See [`vk_get_physical_device_surface_present_modes_khr`].
+        b"vkGetPhysicalDeviceSurfacePresentModesKHR" => {
+            HOST_GET_PRESENT_MODES.store(
+                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            vk_get_physical_device_surface_present_modes_khr as *const () as *mut c_void
+        }
         // `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`'s result is patched, not
         // just forwarded — see [`vk_get_physical_device_surface_capabilities_khr`]
-        // for the failure this fixes. Measured, not guessed: instrumenting this
-        // call (and `vkCreateSwapchainKHR`/`vkAcquireNextImageKHR`, since
-        // reverted — the finding is what matters, not the scaffolding) showed
+        // for the failure this fixes. Measured, not guessed: temporary tracing
+        // of this call with `vkCreateSwapchainKHR` and `vkAcquireNextImageKHR`
+        // (the tracing since removed; the acquire is interposed again now, for
+        // a different reason, above) showed
         // `currentExtent` coming back as `4294967295x4294967295` on Wayland and
         // a real `1280x720` on X11 for the identical query, and zero calls to
         // `vkCreateSwapchainKHR` ever following it on Wayland, against one
@@ -492,8 +518,40 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
         // loader would give a native Linux Vulkan app. Forwarding unconditionally
         // is correct because `instance`, once created, is a real host
         // `VkInstance`: see `vk_create_instance`.
-        _ => unsafe { (h.get_instance_proc_addr)(instance, name) },
+        //
+        // The one exception is ETC2/EAC on a driver that lacks it, where
+        // `vulkan_etc` answers a fixed set of names itself. It declines on any
+        // instance whose GPUs all have the feature, so there this arm is the
+        // plain forward it always was.
+        _ => {
+            // SAFETY: the host getter, called with the engine's own arguments.
+            let p = unsafe { (h.get_instance_proc_addr)(instance, name) };
+            super::vulkan_etc::instance_hook(instance, bytes, p).unwrap_or(p)
+        }
     }
+}
+
+/// An instance-level command from the host, for `instance`.
+pub(super) fn host_proc(instance: *mut c_void, name: &CStr) -> *mut c_void {
+    match host() {
+        // SAFETY: the host getter with a NUL-terminated name.
+        Some(h) => unsafe { (h.get_instance_proc_addr)(instance, name.as_ptr()) },
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// An instance-level command from the host, for the instance the engine
+/// created. Null before there is one, which every caller treats as "cannot
+/// ask" rather than as an answer.
+pub(super) fn host_instance_proc(name: &CStr) -> *mut c_void {
+    let mut instance = HOST_INSTANCE.load(std::sync::atomic::Ordering::Relaxed);
+    if instance == 0 {
+        instance = INSTANCE.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    if instance == 0 {
+        return std::ptr::null_mut();
+    }
+    host_proc(instance as *mut c_void, name)
 }
 
 /// The host's `vkGetDeviceProcAddr`, so device-level lookups can be forwarded
@@ -520,7 +578,89 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
                 .store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
             vk_create_swapchain_khr as *const () as *mut c_void
         }
-        _ => host(device, name),
+        b"vkAcquireNextImageKHR" => {
+            HOST_ACQUIRE_NEXT_IMAGE
+                .store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
+            vk_acquire_next_image_khr as *const () as *mut c_void
+        }
+        bytes => {
+            let p = host(device, name);
+            super::vulkan_etc::device_hook(device, bytes, p).unwrap_or(p)
+        }
+    }
+}
+
+/// The real `vkAcquireNextImageKHR`. Interposed for one status code: the
+/// semaphore, the fence and the image index pass through untouched.
+///
+/// **`VK_SUBOPTIMAL_KHR` is reported to the engine as `VK_SUCCESS`.** Both are
+/// success codes and both hand back a valid, acquired image; suboptimal adds
+/// only "the swapchain could be rebuilt to fit the surface better". cordial
+/// (upstream) traced a crash on a Wayland fullscreen exit on RADV to the
+/// engine's answer to that hint -- a `PRESENT_SRC_KHR` barrier recorded
+/// against `VK_NULL_HANDLE` -- and showed that returning `VK_SUCCESS` for the
+/// same acquire, with nothing else changed, removed the barrier. That is the
+/// evidence this rests on. It has not been reproduced on this host, so that
+/// FreeBSD's RADV reaches the same path is `INFERRED`.
+///
+/// What is given up is the hint, and nothing here relies on it: a size change
+/// reaches the engine as a new surface extent (see
+/// [`vk_get_physical_device_surface_capabilities_khr`]), which is what it
+/// rebuilds from. `VK_ERROR_OUT_OF_DATE_KHR` is left alone, because there no
+/// image was acquired and calling it success would be a lie the engine then
+/// renders into. `vkQueuePresentKHR`'s suboptimal is left alone too; nobody
+/// has shown the engine mishandling it there.
+///
+/// `INTOXICATED_ACQUIRE_SUBOPTIMAL=pass` forwards the driver's status
+/// unchanged, which is the control. Every withheld code is counted and printed
+/// at powers of ten, so a log shows the substitution happening.
+static HOST_ACQUIRE_NEXT_IMAGE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn vk_acquire_next_image_khr(
+    device: *mut c_void,
+    swapchain: u64,
+    timeout: u64,
+    semaphore: u64,
+    fence: u64,
+    image_index: *mut u32,
+) -> i32 {
+    let f = HOST_ACQUIRE_NEXT_IMAGE.load(std::sync::atomic::Ordering::Relaxed);
+    if f == 0 {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    type Fn_ = extern "C" fn(*mut c_void, u64, u64, u64, u64, *mut u32) -> i32;
+    // SAFETY: resolved from the host loader for exactly this name.
+    let f: Fn_ = unsafe { std::mem::transmute(f) };
+    let rc = f(device, swapchain, timeout, semaphore, fence, image_index);
+    let reported = acquire_status_for_engine(rc, pass_suboptimal_acquire());
+    if reported != rc {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WITHHELD: AtomicU64 = AtomicU64::new(0);
+        let n = WITHHELD.fetch_add(1, Ordering::Relaxed) + 1;
+        if is_first_or_power_of_ten(n) {
+            println!(
+                "[android] vulkan: vkAcquireNextImageKHR returned VK_SUBOPTIMAL_KHR, reported to the \
+                 engine as VK_SUCCESS ({n} so far; INTOXICATED_ACQUIRE_SUBOPTIMAL=pass forwards it)"
+            );
+        }
+    }
+    reported
+}
+
+fn pass_suboptimal_acquire() -> bool {
+    static PASS: OnceLock<bool> = OnceLock::new();
+    *PASS.get_or_init(|| {
+        std::env::var("INTOXICATED_ACQUIRE_SUBOPTIMAL").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pass"))
+    })
+}
+
+/// The status the engine is given for an acquire the driver answered `rc`.
+fn acquire_status_for_engine(rc: i32, pass: bool) -> i32 {
+    if rc == VK_SUBOPTIMAL_KHR && !pass {
+        VK_SUCCESS
+    } else {
+        rc
     }
 }
 
@@ -787,7 +927,207 @@ extern "C" fn vk_create_device(
     // SAFETY: resolved from the host loader for exactly this name, and called
     // with the caller's own arguments unchanged.
     let f: Fn_ = unsafe { std::mem::transmute(f) };
-    f(physical_device, create_info, allocator, device_out)
+    announce_physical_device(physical_device);
+    // The one change made to the create info, and only on a GPU whose ETC2 is
+    // emulated: the feature the engine was told exists is withheld from the
+    // driver that lacks it. Dropped straight after the call, which puts back
+    // anything it cleared in the engine's own structures.
+    let stripped = super::vulkan_etc::strip_device_features(physical_device, create_info);
+    let info = stripped.as_ref().map_or(create_info, |s| s.as_ptr());
+    let rc = f(physical_device, info, allocator, device_out);
+    drop(stripped);
+    if rc == VK_SUCCESS && !device_out.is_null() {
+        // SAFETY: success means the driver wrote the handle.
+        super::vulkan_etc::device_created(physical_device, unsafe { *device_out });
+    }
+    rc
+}
+
+/// What a physical device says it is, read once per handle.
+#[derive(Clone)]
+struct DeviceIdentity {
+    name: String,
+    vendor_id: u32,
+    device_id: u32,
+    driver_version: u32,
+    api_version: u32,
+}
+
+const VENDOR_NVIDIA: u32 = 0x10DE;
+
+fn device_identity(physical_device: *mut c_void) -> Option<DeviceIdentity> {
+    static KNOWN: std::sync::Mutex<Vec<(usize, DeviceIdentity)>> = std::sync::Mutex::new(Vec::new());
+    if physical_device.is_null() {
+        return None;
+    }
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, id)) = known.iter().find(|(pd, _)| *pd == physical_device as usize) {
+        return Some(id.clone());
+    }
+    let f = host_instance_proc(c"vkGetPhysicalDeviceProperties");
+    if f.is_null() {
+        return None;
+    }
+    type Fn_ = extern "C" fn(*mut c_void, *mut u8);
+    // SAFETY: resolved from the host loader for exactly this name.
+    let f: Fn_ = unsafe { std::mem::transmute(f) };
+    // `VkPhysicalDeviceProperties` is 824 bytes on LP64. The buffer is larger
+    // so a driver can never write past it, and `u64` so `limits` is aligned.
+    let mut buffer = [0u64; 128];
+    f(physical_device, buffer.as_mut_ptr() as *mut u8);
+    // SAFETY: the buffer is 1024 initialised bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr() as *const u8, 1024) };
+    // apiVersion 0, driverVersion 4, vendorID 8, deviceID 12, deviceType 16,
+    // deviceName 20..276.
+    let word = |at: usize| u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let name = &bytes[20..276];
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let id = DeviceIdentity {
+        name: String::from_utf8_lossy(&name[..end]).into_owned(),
+        api_version: word(0),
+        driver_version: word(4),
+        vendor_id: word(8),
+        device_id: word(12),
+    };
+    known.push((physical_device as usize, id.clone()));
+    Some(id)
+}
+
+/// The device's own name, or its handle when it cannot be asked, for log
+/// lines elsewhere in this directory.
+pub(super) fn device_name(physical_device: *mut c_void) -> String {
+    device_identity(physical_device).map_or_else(|| format!("{physical_device:p}"), |id| id.name)
+}
+
+/// `driverVersion` as text. It is vendor-defined: Mesa packs it like an API
+/// version, NVIDIA as 10.8.8.6 bits -- 575.64.5 reads as nonsense the other
+/// way, which is the mistake this exists to not make in a bug report.
+fn driver_version_text(vendor_id: u32, v: u32) -> String {
+    if vendor_id == VENDOR_NVIDIA {
+        format!("{}.{}.{:02}", v >> 22, (v >> 14) & 0xff, (v >> 6) & 0xff)
+    } else {
+        format!("{}.{}.{}", (v >> 22) & 0x7f, (v >> 12) & 0x3ff, v & 0xfff)
+    }
+}
+
+/// Say which GPU the engine built its device on, once per device, for every
+/// vendor.
+///
+/// Which GPU a session ran on is the first thing a graphics report needs, and
+/// on a machine with two it is not the one anybody assumes. From
+/// `vkCreateDevice`, so it names the device actually used rather than one the
+/// engine merely enumerated. The idea is cordial's (upstream); the line is
+/// this project's own.
+fn announce_physical_device(physical_device: *mut c_void) {
+    let Some(id) = device_identity(physical_device) else { return };
+    println!(
+        "[android] vulkan: rendering on \"{}\" (vendor 0x{:04x}, device 0x{:04x}, driver {}, Vulkan {})",
+        id.name,
+        id.vendor_id,
+        id.device_id,
+        driver_version_text(id.vendor_id, id.driver_version),
+        driver_version_text(0, id.api_version),
+    );
+}
+
+static HOST_GET_PRESENT_MODES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Status codes worth asking again for: `VK_ERROR_UNKNOWN`,
+/// `VK_ERROR_INITIALIZATION_FAILED` and `VK_ERROR_SURFACE_LOST_KHR`, the three
+/// reported for this call failing on NVIDIA laptops. Out-of-memory and device
+/// loss are not, because a second ask cannot change either.
+fn present_modes_failure_is_retryable(rc: i32) -> bool {
+    matches!(rc, -13 | -3 | -1_000_000_000)
+}
+
+/// Pauses before each further attempt, in milliseconds: under two seconds in
+/// all, spent only on a path that was about to end the session anyway.
+const PRESENT_MODES_RETRY_MS: [u64; 4] = [100, 250, 500, 1000];
+
+/// Call `ask` until it stops failing retryably or the pauses run out. The
+/// result and how many calls were made. Generic over `pause` so a test can
+/// watch the schedule without waiting through it.
+fn ask_with_retries(mut ask: impl FnMut() -> i32, mut pause: impl FnMut(u64)) -> (i32, u32) {
+    let mut rc = ask();
+    let mut calls = 1;
+    for ms in PRESENT_MODES_RETRY_MS {
+        if !present_modes_failure_is_retryable(rc) {
+            break;
+        }
+        pause(ms);
+        rc = ask();
+        calls += 1;
+    }
+    (rc, calls)
+}
+
+/// `INTOXICATED_TEST_FAIL_PRESENT_MODES=N`: fail the first N calls ourselves
+/// with `VK_ERROR_UNKNOWN`, and retry them on any vendor, so the schedule can
+/// be watched on a driver that never fails. It shows the retry works; it says
+/// nothing about whether retrying cures the real failure.
+fn injected_present_mode_failures() -> &'static std::sync::atomic::AtomicU32 {
+    static LEFT: OnceLock<std::sync::atomic::AtomicU32> = OnceLock::new();
+    LEFT.get_or_init(|| {
+        let n = std::env::var("INTOXICATED_TEST_FAIL_PRESENT_MODES")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        std::sync::atomic::AtomicU32::new(n)
+    })
+}
+
+/// `vkGetPhysicalDeviceSurfacePresentModesKHR`, asked again on NVIDIA when it
+/// fails, and forwarded untouched on every other vendor.
+///
+/// The report this answers is upstream's, gathered from Sober's tracker: on
+/// hybrid NVIDIA laptops the first present-modes query of a boot fails with
+/// `VK_ERROR_UNKNOWN`, the engine treats it as fatal, and reporters got past
+/// it by running anything on the GPU once first. **That a pause and a second
+/// ask stands in for "running something first" is `INFERRED`** -- the
+/// mechanism was never named, and none of it has run on NVIDIA under FreeBSD.
+/// The cost of being wrong is under two seconds on a call that was going to
+/// end the session regardless; a call that succeeds is never retried.
+extern "C" fn vk_get_physical_device_surface_present_modes_khr(
+    physical_device: *mut c_void,
+    surface: u64,
+    count: *mut u32,
+    modes: *mut i32,
+) -> i32 {
+    let f = HOST_GET_PRESENT_MODES.load(std::sync::atomic::Ordering::Relaxed);
+    if f == 0 {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    type Fn_ = extern "C" fn(*mut c_void, u64, *mut u32, *mut i32) -> i32;
+    // SAFETY: resolved from the host loader for exactly this name.
+    let f: Fn_ = unsafe { std::mem::transmute(f) };
+    let injected = injected_present_mode_failures();
+    let nvidia = device_identity(physical_device).is_some_and(|id| id.vendor_id == VENDOR_NVIDIA);
+    if !nvidia && injected.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return f(physical_device, surface, count, modes);
+    }
+    let (rc, calls) = ask_with_retries(
+        || {
+            let take = injected.fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |n| n.checked_sub(1),
+            );
+            if take.is_ok() {
+                -13
+            } else {
+                f(physical_device, surface, count, modes)
+            }
+        },
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+    );
+    if calls > 1 {
+        println!(
+            "[android] vulkan: vkGetPhysicalDeviceSurfacePresentModesKHR took {calls} calls and returned {rc}{}",
+            if present_modes_failure_is_retryable(rc) { "; giving up, the engine will see the failure" } else { "" }
+        );
+    }
+    rc
 }
 
 /// What the present-mode setting asked for.
@@ -1248,6 +1588,79 @@ static HOST_GET_SURFACE_CAPS: std::sync::atomic::AtomicUsize = std::sync::atomic
 /// is attached to it.
 const VK_WHOLE_SIZE_UNDEFINED_EXTENT: u32 = 0xFFFF_FFFF;
 
+/// How long a new window size must hold still before it is reported, however
+/// recently the last report was.
+///
+/// Upstream's issue #39 logged a fullscreen transition under Mutter as nine
+/// sizes in under half a second, the closest two 48 ms apart, with the engine
+/// building a swapchain at every one, because this function handed it
+/// whatever the window measured on each call. 120 ms is well clear of that
+/// gap, so the tail of an animated transition collapses to one report.
+const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// The longest a changed size is held back while it keeps changing.
+///
+/// A settle on its own was upstream's first answer and it was wrong for a
+/// drag: the compositor sends a new size every frame, every one restarted the
+/// clock, and the game sat at its old size until the pointer paused and then
+/// jumped. With this as well, a drag is followed about ten times a second.
+/// It stays above 48 ms so the transition above is still a handful of
+/// rebuilds and not nine. A judgement, not a measurement of what the engine
+/// tolerates. `INTOXICATED_RESIZE_MAX_LAG_MS` overrides it, and a very large
+/// value is the control: it restores the pure settle.
+const RESIZE_MAX_LAG: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn resize_max_lag() -> std::time::Duration {
+    std::env::var("INTOXICATED_RESIZE_MAX_LAG_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(RESIZE_MAX_LAG, std::time::Duration::from_millis)
+}
+
+/// The surface extent the engine is told, given the extents the window
+/// actually had. The idea, the two numbers and the storm they are tuned
+/// against are cordial's (upstream); this is a reimplementation.
+///
+/// It reports a new size once the window has held it for [`RESIZE_SETTLE`],
+/// or once `max_lag` has passed since the last report, whichever comes first.
+/// So a resize in progress is followed a step behind at no more than one
+/// rebuild per `max_lag`, the engine always ends on the size the window ended
+/// on, and it is never told a size the window did not have. A change after a
+/// quiet spell is reported at once, because the last report is then old.
+///
+/// Only advances when asked, so the rate is also bounded by how often the
+/// engine calls `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`.
+#[derive(Clone, Copy, Debug)]
+struct ExtentThrottle {
+    reported: (u32, u32),
+    reported_at: std::time::Instant,
+    latest: (u32, u32),
+    latest_since: std::time::Instant,
+    max_lag: std::time::Duration,
+}
+
+impl ExtentThrottle {
+    /// The first extent is reported as it is: there is nothing to hold it
+    /// against, and the first swapchain has to be the window's real size.
+    fn new(first: (u32, u32), now: std::time::Instant, max_lag: std::time::Duration) -> ExtentThrottle {
+        ExtentThrottle { reported: first, reported_at: now, latest: first, latest_since: now, max_lag }
+    }
+
+    fn observe(&mut self, raw: (u32, u32), now: std::time::Instant) -> (u32, u32) {
+        if raw != self.latest {
+            self.latest = raw;
+            self.latest_since = now;
+        }
+        let held = now.duration_since(self.latest_since) >= RESIZE_SETTLE;
+        let overdue = now.duration_since(self.reported_at) >= self.max_lag;
+        if self.latest != self.reported && (held || overdue) {
+            self.reported = self.latest;
+            self.reported_at = now;
+        }
+        self.reported
+    }
+}
+
 /// `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, patched on the Wayland backend
 /// only.
 ///
@@ -1324,10 +1737,20 @@ extern "C" fn vk_get_physical_device_surface_capabilities_khr(
             // could itself hand back an out-of-range extent would just move
             // this bug rather than fix it.
             let clamp = |v: i32, lo: u32, hi: u32| (v.max(0) as u32).clamp(lo, hi);
-            caps.current_extent.width =
-                clamp(width, caps.min_image_extent.width, caps.max_image_extent.width);
-            caps.current_extent.height =
-                clamp(height, caps.min_image_extent.height, caps.max_image_extent.height);
+            let raw = (
+                clamp(width, caps.min_image_extent.width, caps.max_image_extent.width),
+                clamp(height, caps.min_image_extent.height, caps.max_image_extent.height),
+            );
+            // Rate-limited, not raw: see `ExtentThrottle`.
+            let (w, h) = {
+                static THROTTLE: std::sync::Mutex<Option<ExtentThrottle>> = std::sync::Mutex::new(None);
+                let mut t = THROTTLE.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                t.get_or_insert_with(|| ExtentThrottle::new(raw, now, resize_max_lag()))
+                    .observe(raw, now)
+            };
+            caps.current_extent.width = w;
+            caps.current_extent.height = h;
             crate::android::trace(format_args!(
                 "wayland: vkGetPhysicalDeviceSurfaceCapabilitiesKHR currentExtent was undefined \
                  (0xFFFFFFFF), reporting the window's own {}x{}",
@@ -1616,6 +2039,119 @@ extern "C" fn vk_create_android_surface_khr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_suboptimal_acquire_is_reported_as_success() {
+        assert_eq!(acquire_status_for_engine(VK_SUBOPTIMAL_KHR, false), VK_SUCCESS);
+        assert_eq!(acquire_status_for_engine(VK_SUBOPTIMAL_KHR, true), VK_SUBOPTIMAL_KHR, "the control");
+        assert_eq!(acquire_status_for_engine(VK_SUCCESS, false), VK_SUCCESS);
+        assert_eq!(acquire_status_for_engine(VK_ERROR_OUT_OF_DATE_KHR, false), VK_ERROR_OUT_OF_DATE_KHR);
+        assert_eq!(acquire_status_for_engine(VK_INCOMPLETE, false), VK_INCOMPLETE);
+    }
+
+    #[test]
+    fn present_modes_are_asked_again_on_the_schedule_and_then_given_up() {
+        let mut slept = Vec::new();
+        let mut left = 2;
+        let (rc, calls) = ask_with_retries(
+            || if left > 0 { left -= 1; -13 } else { VK_SUCCESS },
+            |ms| slept.push(ms),
+        );
+        assert_eq!((rc, calls, slept.as_slice()), (VK_SUCCESS, 3, &[100, 250][..]));
+
+        let mut slept = Vec::new();
+        let (rc, calls) = ask_with_retries(|| -13, |ms| slept.push(ms));
+        assert_eq!((rc, calls, slept.iter().sum::<u64>()), (-13, 5, 1850));
+
+        // Out of memory is not retried: a second ask cannot change it.
+        let (rc, calls) = ask_with_retries(|| -2, |_| panic!("no pause"));
+        assert_eq!((rc, calls), (-2, 1));
+    }
+
+    #[test]
+    fn driver_versions_are_read_the_vendors_way() {
+        // NVIDIA 550.163.01 packed 10.8.8.6.
+        let nv = (550 << 22) | (163 << 14) | (1 << 6);
+        assert_eq!(driver_version_text(VENDOR_NVIDIA, nv), "550.163.01");
+        // Mesa 25.1.4 packed as an API version.
+        let mesa = (25 << 22) | (1 << 12) | 4;
+        assert_eq!(driver_version_text(0x8086, mesa), "25.1.4");
+    }
+
+    const LAG: std::time::Duration = RESIZE_MAX_LAG;
+
+    fn ms(n: u64) -> std::time::Duration {
+        std::time::Duration::from_millis(n)
+    }
+
+    /// Upstream's issue #39 replayed: nine sizes 48 ms apart. The engine is
+    /// told a handful, each a size the window really had, and the last once
+    /// it holds still.
+    #[test]
+    fn a_fullscreen_storm_becomes_a_handful_of_reports() {
+        let steps = [
+            (1920, 1034), (1920, 1049), (1920, 1060), (1920, 1068), (1920, 1073),
+            (1920, 1076), (1920, 1078), (1920, 1079), (1920, 1080),
+        ];
+        let start = std::time::Instant::now();
+        let mut t = ExtentThrottle::new(steps[0], start, LAG);
+        let mut told: Vec<(u32, u32)> = Vec::new();
+        for (i, &s) in steps.iter().enumerate() {
+            let r = t.observe(s, start + ms(48 * i as u64));
+            assert!(steps.contains(&r));
+            if told.last() != Some(&r) {
+                told.push(r);
+            }
+        }
+        assert!(told.len() <= 5, "told {told:?}");
+        let still = start + ms(48 * 8) + RESIZE_SETTLE;
+        assert_eq!(t.observe(steps[8], still), steps[8]);
+    }
+
+    /// A drag sampled every 16 ms for a second is followed about every 100 ms,
+    /// each report the newest size, and ends on the final one.
+    #[test]
+    fn a_drag_is_followed_about_ten_times_a_second() {
+        let start = std::time::Instant::now();
+        let mut t = ExtentThrottle::new((800, 600), start, LAG);
+        let mut reports = Vec::new();
+        let mut last = (800, 600);
+        let mut raw = last;
+        for i in 1..63u64 {
+            raw = (800 + 8 * i as u32, 600);
+            let r = t.observe(raw, start + ms(16 * i));
+            if r != last {
+                assert_eq!(r, raw, "a report is always the newest size");
+                reports.push(16 * i);
+                last = r;
+            }
+        }
+        assert!((8..=10).contains(&reports.len()), "reported at {reports:?}");
+        assert!(reports.windows(2).all(|p| (100..=116).contains(&(p[1] - p[0]))), "{reports:?}");
+        assert_eq!(t.observe(raw, start + ms(16 * 62) + RESIZE_SETTLE), raw);
+    }
+
+    /// The control: an enormous lag is the old pure settle, which reports
+    /// nothing while a drag is moving.
+    #[test]
+    fn an_enormous_lag_reports_nothing_mid_drag() {
+        let start = std::time::Instant::now();
+        let mut t = ExtentThrottle::new((800, 600), start, ms(100_000_000));
+        for i in 1..63u64 {
+            assert_eq!(t.observe((800 + 8 * i as u32, 600), start + ms(16 * i)), (800, 600));
+        }
+    }
+
+    /// One deliberate resize after a long quiet spell is reported at once and
+    /// then stays reported.
+    #[test]
+    fn a_single_resize_after_quiet_is_reported_once() {
+        let start = std::time::Instant::now();
+        let mut t = ExtentThrottle::new((1280, 720), start, LAG);
+        assert_eq!(t.observe((1280, 720), start + ms(5000)), (1280, 720));
+        assert_eq!(t.observe((1600, 900), start + ms(5010)), (1600, 900));
+        assert_eq!(t.observe((1600, 900), start + ms(5300)), (1600, 900));
+    }
 
     /// What nothing-set resolves to. Named rather than spelled out at each
     /// use, because the whole point of these tests is that the fallback is one

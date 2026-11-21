@@ -2,9 +2,9 @@
 //
 // Roblox's Android anti-cheat (Hyperion) does not reach the kernel only through
 // libc: `libroblox.so` carries raw `syscall` (0f 05) instructions in its own
-// .text — 40 of them in this build (2.738.0.1397). Seven sit in the engine's
-// `initializeNativeCode` (a plain `mov $0xba,%eax; syscall` = gettid); the other
-// 33 are an obfuscated gateway that loads the syscall number from a computed
+// .text — 40 of them in 2.738.0.1397, 16 in 2.748.1527. Seven sit in the engine's
+// `initializeNativeCode` (a plain `mov $0xba,%eax; syscall` = gettid); the rest
+// (33, then nine) are an obfuscated gateway that loads the syscall number from a computed
 // stack slot (`movq -0xe18(%rbp),%rax; syscall`, wrapped in movabs/xor/imul/rol)
 // specifically so a static reader cannot tell which call it is — the textbook
 // shape of an anti-hook direct-syscall layer.
@@ -49,22 +49,18 @@
 // Returns libc convention (value, or -1 with errno set to a *Linux* errno).
 extern long bionic_syscall(long number, ...);
 
-// Raw-syscall instruction virtual addresses in libroblox.so 2.738.0.1397
-// (build-id 5f0704edd9064f566ee3d6df2bd2fabbcc709f03), from
-//   llvm-objdump -d --section=.text libroblox.so | grep '0f 05  syscall'
+// Raw-syscall instruction virtual addresses in libroblox.so 2.748.1527
+// (build-id 00ce2627eafafafe6257fdf5a544879fa2da7424), from
+//   llvm-objdump -d --no-show-raw-insn libroblox.so | grep -E ':\s+syscall$'
+// 16 sites in this build against 40 in 2.738.0.1397: the seven gettid sites
+// are unchanged in shape, the obfuscated gateway is down from 33 to nine.
 // Virtual addresses == runtime offset from the load base (first PT_LOAD at
 // vaddr 0). Each is verified to still read `0f 05` before it is touched.
 static const unsigned long CORDIAL_RAW_SYSCALL_VADDRS[] = {
-    0x29e140bUL, 0x29e142eUL, 0x29e15adUL, 0x29e15fcUL,
-    0x29e1626UL, 0x29e16abUL, 0x29e1b39UL, 0x35963feUL,
-    0x359a77dUL, 0x359ae48UL, 0x359bf53UL, 0x359e8baUL,
-    0x35a0054UL, 0x35a2357UL, 0x35a4c2aUL, 0x35a6cbcUL,
-    0x35ac87dUL, 0x35ac8f7UL, 0x35adee4UL, 0x35ae6deUL,
-    0x35af0b9UL, 0x35b2114UL, 0x35b228aUL, 0x35b2e16UL,
-    0x35b3b76UL, 0x35b4020UL, 0x35b5498UL, 0x35b765dUL,
-    0x35b7e2dUL, 0x35b9fceUL, 0x35bd066UL, 0x35c429cUL,
-    0x35c6221UL, 0x35c6873UL, 0x35c92c6UL, 0x35c9b9dUL,
-    0x35cb2dbUL, 0x35cda69UL, 0x35cfafcUL, 0x35d0f1eUL,
+    0x2b8ecbbUL, 0x2b8ecdeUL, 0x2b8eeadUL, 0x2b8eefcUL,
+    0x2b8ef26UL, 0x2b8efabUL, 0x2b8f439UL, 0x636de4aUL,
+    0x636debeUL, 0x636df68UL, 0x636ee4dUL, 0x636ef38UL,
+    0x636f008UL, 0x636f093UL, 0x636fc05UL, 0x63705bdUL,
 };
 #define CORDIAL_RAW_SYSCALL_COUNT \
     (sizeof(CORDIAL_RAW_SYSCALL_VADDRS) / sizeof(CORDIAL_RAW_SYSCALL_VADDRS[0]))

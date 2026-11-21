@@ -27,6 +27,7 @@ char *__strncpy_chk(char *d, const char *s, size_t n, size_t dlen) { (void)dlen;
 
 ssize_t __read_chk(int fd, void *buf, size_t n, size_t blen) { (void)blen; return read(fd, buf, n); }
 ssize_t __pread64_chk(int fd, void *buf, size_t n, off_t off, size_t blen) { (void)blen; return pread(fd, buf, n, off); }
+ssize_t __pread_chk(int fd, void *buf, size_t n, off_t off, size_t blen) { (void)blen; return pread(fd, buf, n, off); }
 
 ssize_t __sendto_chk(int fd, const void *buf, size_t len, size_t blen, int flags,
                      const struct sockaddr *to, socklen_t tolen) {

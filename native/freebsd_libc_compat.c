@@ -24,6 +24,36 @@
 // not, but its MB_CUR_MAX macro yields the same value for the current locale.
 size_t __ctype_get_mb_cur_max(void) { return MB_CUR_MAX; }
 
+// ── long double is not the same type ────────────────────────────────────────
+// bionic x86-64 makes `long double` IEEE binary128, passed in %xmm0; FreeBSD
+// amd64 makes it x87 80-bit, passed on the stack. Routing roundl/llroundl to
+// the host libm would read garbage for the argument, so these take the value as
+// __float128, which clang lays out and passes exactly as bionic does.
+// 2^112: every binary128 at or above this magnitude is already an integer.
+#define BIONIC_LD_INTEGRAL 5192296858534827628530496329220096.0Q
+
+__float128 bionic_roundl(__float128 x) {
+    __float128 a = x < 0 ? -x : x;
+    if (!(a < BIONIC_LD_INTEGRAL)) {
+        return x;  // already integral, or inf/NaN
+    }
+    __float128 t = (__float128)(__int128)x;  // truncates toward zero
+    if (a - (t < 0 ? -t : t) >= 0.5Q) {
+        t += x < 0 ? -1 : 1;  // halfway cases round away from zero
+    }
+    return t == 0 && x < 0 ? -0.0Q : t;
+}
+
+long long bionic_llroundl(__float128 x) {
+    __float128 r = bionic_roundl(x);
+    // Out of range or NaN: bionic's result is unspecified; match x86's
+    // "integer indefinite" rather than invoke undefined behaviour.
+    if (!(r >= -9223372036854775808.0Q && r < 9223372036854775808.0Q)) {
+        return (long long)(1ULL << 63);
+    }
+    return (long long)r;
+}
+
 // ── posix_fallocate on ZFS ──────────────────────────────────────────────────
 // FreeBSD's posix_fallocate() returns EINVAL on ZFS (and EOPNOTSUPP/ENODEV on
 // some other filesystems): those filesystems have no block-preallocation

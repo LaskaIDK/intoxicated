@@ -86,6 +86,9 @@ pub fn function_overrides() -> Vec<(&'static str, *mut c_void)> {
             fn __strcat_chk();
             fn __strncpy_chk();
             fn __pread64_chk();
+            fn __pread_chk();
+            fn bionic_roundl();
+            fn bionic_llroundl();
             fn __fwrite_chk();
             fn __vsnprintf_chk();
             fn __vsprintf_chk();
@@ -187,6 +190,10 @@ pub fn function_overrides() -> Vec<(&'static str, *mut c_void)> {
             f!("__strcat_chk", __strcat_chk),
             f!("__strncpy_chk", __strncpy_chk),
             f!("__pread64_chk", __pread64_chk),
+            f!("__pread_chk", __pread_chk),
+            // bionic's long double is binary128; see native/freebsd_libc_compat.c.
+            f!("roundl", bionic_roundl),
+            f!("llroundl", bionic_llroundl),
             f!("__fwrite_chk", __fwrite_chk),
             f!("__vsnprintf_chk", __vsnprintf_chk),
             f!("__vsprintf_chk", __vsprintf_chk),

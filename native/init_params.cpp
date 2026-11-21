@@ -1623,6 +1623,32 @@ public:
         p->displayResolution = S(res);
         p->displayPhysicalWidthPixels = width;
         p->displayPhysicalHeightPixels = height;
+        // The real installed RAM rather than the 8192 the field defaults to.
+        // The User-Agent above has carried the real figure since it was found
+        // that a low one draws bottom-tier assets, but this field stayed at a
+        // mid-range phone's 8 GB, so the engine was told two different sizes for
+        // the same machine. A current flagship (e.g. ROG Phone 8 Pro, 16-24 GB),
+        // on which the same places render with full meshes, reports its own.
+        // INFERRED that the engine tiers on it; CORDIAL_DEVICE_RAM_MB sets a
+        // value and `off` restores 8192 as the control.
+        {
+            const char* forced = getenv("CORDIAL_DEVICE_RAM_MB");
+            if (forced && strcmp(forced, "off") == 0) {
+                // keep the default
+            } else if (forced && atoi(forced) > 0) {
+                p->deviceTotalMemoryMB = atoi(forced);
+            } else {
+#if defined(__FreeBSD__)
+                unsigned long physmem = 0;
+                size_t len = sizeof physmem;
+                if (sysctlbyname("hw.physmem", &physmem, &len, nullptr, 0) == 0 && physmem > 0) {
+                    p->deviceTotalMemoryMB = static_cast<jint>(physmem / (1024UL * 1024UL));
+                }
+#endif
+            }
+            fprintf(stderr, "[device] DeviceParams.deviceTotalMemoryMB = %d\n",
+                    static_cast<int>(p->deviceTotalMemoryMB));
+        }
         // Prime the class. Without this the object reaches Roblox with a null
         // clazz, GetObjectClass falls back to FindClass("Invalid"), and every
         // field read against it returns nothing.

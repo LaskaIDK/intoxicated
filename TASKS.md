@@ -44,7 +44,15 @@ pinned by tag.
 
 ## Tier 1 — no code, testable immediately
 
-### T1. `FStringGraphicsTextureManager2DenyPattern2 = ".*"` — DONE, unverified
+### T1. `FStringGraphicsTextureManager2DenyPattern2 = ".*"` — REVERTED, do not reapply
+
+**Corrected:** this shipped as a default and was pulled. Denying every pattern
+drops the engine from TextureManager 2 to the legacy TM1 path (`[FLog::Graphics]
+Using TM1`), and in play that cost a lobby that would not render and slow
+loading; see the note above `BUILTIN` in `crates/cordial-runtime/src/flags.rs`.
+Upstream cordial's ADR-042 (`6fee13b`) records that forcing TM1 also regressed
+mesh LOD. What remains of the texture gap on NVIDIA is the missing ETC1/ETC2
+support (T3), not this flag.
 
 **This is the "fix low resolution textures" commit** (`e161fec`), and it is one
 line of configuration, not code.

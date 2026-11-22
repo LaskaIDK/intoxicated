@@ -134,8 +134,6 @@ unsafe fn make_cond(p: *mut c_void, attr: *const c_void) {
             pthread_cond_init(p, std::ptr::null());
         }
     }
-    #[cfg(not(target_os = "freebsd"))]
-    pthread_cond_init(p, attr);
 }
 
 unsafe fn resolve(
@@ -395,8 +393,6 @@ sem_op!(semaphore_trywait, sem_trywait);
 
 // glibc's. Renamed so the forwarding wrappers below can carry bionic's names.
 extern "C" {
-    #[link_name = "pthread_once"]
-    fn host_pthread_once(control: *mut c_int, init_routine: Option<extern "C" fn()>) -> c_int;
     #[link_name = "pthread_key_create"]
     fn host_pthread_key_create(
         key: *mut c_uint,
@@ -468,11 +464,6 @@ pub extern "C" fn once(control: *mut c_int, init_routine: Option<extern "C" fn()
         }
         return unsafe { bionic_pthread_once(control, init_routine) };
     }
-    #[cfg(not(target_os = "freebsd"))]
-    // SAFETY: `control` points at 4 bytes in both libcs, and a bionic
-    // once-control that has never been passed to bionic's implementation holds
-    // a state glibc's understands. `init_routine` is a plain `void (*)(void)`.
-    unsafe { host_pthread_once(control, init_routine) }
 }
 
 /// `pthread_key_create`. bionic's `pthread_key_t` is signed, glibc's is not,

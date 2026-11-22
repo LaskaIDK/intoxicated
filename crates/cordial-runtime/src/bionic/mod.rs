@@ -659,7 +659,6 @@ extern "C" fn system_property_get(name: *const c_char, value: *mut c_char) -> c_
 
 // ---------------------------------------------------------------------- sysconf
 
-pub mod sysconf_table;
 
 extern "C" {
     fn sysconf(name: c_int) -> i64;
@@ -693,35 +692,14 @@ extern "C" fn bionic_sysconf(name: c_int) -> i64 {
             // SAFETY: `sel` is a valid FreeBSD selector.
             return unsafe { sysconf(sel) };
         }
-        // An unmapped selector must NOT fall through to the glibc-valued table
-        // below: querying FreeBSD's sysconf with a glibc number is the exact
-        // wrong-question failure this function exists to prevent, and can return
-        // worse-than-nothing garbage. Report unknown, and name it so a real caller
-        // gets the selector added to the FreeBSD table above. (Verified not to
-        // affect the current boot either way.)
+        // An unmapped selector is reported unknown rather than passed through:
+        // bionic's numbers are not FreeBSD's, so forwarding one asks FreeBSD's
+        // sysconf the wrong question and can return worse-than-nothing garbage.
+        // Name it so a real caller gets the selector added to the table above.
+        // (Verified not to affect the current boot either way.)
         eprintln!("[bionic] sysconf({name}) has no FreeBSD mapping; returning -1");
         return -1;
     }
-
-    #[cfg(not(target_os = "freebsd"))]
-    if let Some(&(_, glibc, _)) = sysconf_table::SYSCONF_MAP
-        .iter()
-        .find(|(bionic, _, _)| *bionic == name)
-    {
-        // SAFETY: `glibc` came from the generated table and is a valid selector.
-        return unsafe { sysconf(glibc) };
-    }
-
-    if let Some((_, sym)) = sysconf_table::UNSUPPORTED
-        .iter()
-        .find(|(bionic, _)| *bionic == name)
-    {
-        eprintln!("[bionic] sysconf({sym}) has no glibc equivalent; returning -1");
-        return -1;
-    }
-
-    eprintln!("[bionic] sysconf({name}) is not a selector bionic defines; returning -1");
-    -1
 }
 
 // ----------------------------------------------------------------------- liblog

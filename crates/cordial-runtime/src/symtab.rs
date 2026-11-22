@@ -177,19 +177,9 @@ pub fn build(host_libc: bool) -> SymbolTable {
     // throws during static initialisation; with it stubbed the unwinder cannot
     // find a handler, calls std::terminate, and the whole load aborts inside
     // DT_INIT_ARRAY. The ABI is standard, so the host's is the right one.
-    #[cfg(not(target_os = "freebsd"))]
-    let candidates: &[(&'static str, &'static str)] = &[
-        ("libm.so.6", "libm.so"),
-        ("libz.so.1", "libz.so"),
-        ("libGLESv2.so.2", "libGLESv2.so"),
-        ("libEGL.so.1", "libEGL.so"),
-        ("libstdc++.so.6", "libc.so"),
-        ("libgcc_s.so.1", "libc.so"),
-    ];
     // FreeBSD spells the libc-family sonames differently, and the Itanium C++
     // ABI personality (__gxx_personality_v0) lives in libcxxrt, not libstdc++.
     // GLESv2/EGL keep their sonames (mesa/nvidia use the same).
-    #[cfg(target_os = "freebsd")]
     let candidates: &[(&'static str, &'static str)] = &[
         ("libm.so.5", "libm.so"),
         ("libz.so.6", "libz.so"),
@@ -213,23 +203,15 @@ pub fn build(host_libc: bool) -> SymbolTable {
             None => missing_host_libs.push(*soname),
         }
     }
-    #[cfg(target_os = "freebsd")]
     let host_libc_soname = "libc.so.7";
-    #[cfg(not(target_os = "freebsd"))]
-    let host_libc_soname = "libc.so.6";
     // On FreeBSD the host libm does not re-export libc through dlsym the way
     // glibc's does, so the ABI-safe generics (memset, newlocale, mbtowc, …) have
     // nowhere to resolve from. Open the host libc unconditionally and let the
     // Generic fall-through below consult it, minus an ABI-unsafe denylist.
-    #[cfg(target_os = "freebsd")]
     let libc = HostLib::open(host_libc_soname, "libc.so").or_else(|| {
         let _ = host_libc;
         None
     });
-    #[cfg(not(target_os = "freebsd"))]
-    let libc = host_libc
-        .then(|| HostLib::open(host_libc_soname, "libc.so"))
-        .flatten();
 
     // FreeBSD 15 moved the system-call wrappers -- munmap, mprotect, getpid,
     // mmap and the rest -- out of libc.so.7 into a separate libsys.so.7 (the
@@ -240,10 +222,7 @@ pub fn build(host_libc: bool) -> SymbolTable {
     // fall-through consult it after libc. On FreeBSD 14 and earlier the file does
     // not exist, the open returns None, and nothing changes -- the wrappers are
     // still found in libc exactly as before, so a working 14 setup is untouched.
-    #[cfg(target_os = "freebsd")]
     let libsys = HostLib::open("libsys.so.7", "libsys.so");
-    #[cfg(not(target_os = "freebsd"))]
-    let libsys: Option<HostLib> = None;
 
     let mut table = SymbolTable {
         libraries: BTreeMap::new(),
@@ -405,7 +384,6 @@ pub fn build(host_libc: bool) -> SymbolTable {
 /// these to a stub returning 0, turning `pthread_mutex_lock` into a no-op and
 /// silently corrupting every engine lock. So off FreeBSD this must be empty and
 /// the symbols pass through to the (ABI-compatible) host libc normally.
-#[cfg(target_os = "freebsd")]
 fn abi_unsafe_generic(symbol: &str) -> bool {
     matches!(
         symbol,
@@ -426,10 +404,6 @@ fn abi_unsafe_generic(symbol: &str) -> bool {
     )
 }
 
-#[cfg(not(target_os = "freebsd"))]
-fn abi_unsafe_generic(_symbol: &str) -> bool {
-    false
-}
 
 fn lookup(libs: &[HostLib], symbol: &str) -> Option<(&'static str, *mut c_void)> {
     libs.iter()

@@ -7,7 +7,7 @@
 //! `nativeSetUserId`. So the identity is told three times, and the three must
 //! agree:
 //!
-//! 1. the mirrors in `native/android_classes.cpp`, filled by [`restore`]
+//! 1. the mirrors in `native/jni_values.cpp`, filled by [`restore`]
 //!    before the engine library is even loaded, and again on every login;
 //! 2. `StartAppParams`, which the native side fills from those mirrors when
 //!    the app starts, which is why the mirrors are filled first;

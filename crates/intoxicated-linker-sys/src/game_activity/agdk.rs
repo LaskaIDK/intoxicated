@@ -2,7 +2,7 @@
 //!
 //! On Android the Java `GameActivity` calls these natives as the platform
 //! drives the activity. Intoxicated has no platform to do that, so the C side
-//! (`native/game_activity.cpp`) builds the objects they expect and calls the
+//! (`native/activity.cpp`) builds the objects they expect and calls the
 //! natives the engine registered on `com/google/androidgamesdk/GameActivity`
 //! itself.
 
@@ -25,11 +25,13 @@ pub struct TouchContact {
 /// Installs, or clears with `None`, the hook the Java-side
 /// `GameActivity.bootstrapTheApp()` runs.
 ///
-/// The engine calls that from inside `initializeNativeCode` and reads the
-/// flags it depends on immediately afterwards, so the hook has to be in place
-/// before [`initialize`]; it then runs on the thread that called
-/// [`initialize`]. A plain store on the C side: install it during
-/// single-threaded start-up.
+/// The engine reads the flags it depends on as soon as `initializeNativeCode`
+/// has set itself up, so the hook has to be in place before [`initialize`].
+/// Measured on 2.748: the engine calls it after [`initialize`] has returned,
+/// from one of its own threads, while the host goes on with the bring-up, so
+/// the hook must be safe to run concurrently with the host's own calls. The
+/// C side keeps it in an atomic; the engine calls it twice a launch and the
+/// hook is expected to deliver once.
 pub fn set_bootstrap(hook: Option<extern "C" fn()>) {
     // SAFETY: stores a function pointer with static lifetime.
     unsafe { ffi::cordial_set_bootstrap(hook) }
@@ -57,7 +59,7 @@ pub fn initialize(native: *mut c_void, internal: &str, obb: &str, external: &str
 /// window focus through the registered GameActivity natives.
 ///
 /// A missing native here is a failure, not `None`. The native-side variables
-/// `CORDIAL_SKIP_AGDK_SURFACE`, `_LIFECYCLE`, `_STATE` and `_FOCUS` skip
+/// `INTOXICATED_SKIP_AGDK_SURFACE`, `_LIFECYCLE`, `_STATE` and `_FOCUS` skip
 /// parts of it.
 pub fn start(handle: i64, width: i32, height: i32, format: i32) -> Result<(), String> {
     // SAFETY: plain values and the helper's buffer.

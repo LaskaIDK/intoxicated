@@ -563,7 +563,7 @@ const PROPERTIES: &[(&str, &str)] = &[
     ("ro.build.version.sdk", "33"),
     ("ro.build.version.release", "13"),
     // Galaxy S21 (SM-G991B), kept identical to the Java `android.os.Build` fields
-    // in `android_classes.cpp` and `DeviceStaticParams`. The emulator check reads
+    // in `jni_framework.cpp` and `DeviceStaticParams`. The emulator check reads
     // the device identity across all three surfaces; a mismatch between them (e.g.
     // Build.MANUFACTURER=samsung while ro.product.manufacturer=Cordial) is itself a
     // tell, so every surface must agree.

@@ -5,7 +5,7 @@
 //!
 //! - [`user_agent`]: the User-Agent `setWebviewUserAgent` is told. It is read
 //!   back from the native builder (`cordial_build_user_agent` in
-//!   `native/init_params.cpp`) that also fills `InitParams.userAgent`, so the
+//!   `native/jni_values.cpp`) that also fills `InitParams.userAgent`, so the
 //!   web view and the engine's HTTP client cannot disagree. Its exact shape
 //!   per device identity is pinned by the tests below, because roblox.com
 //!   decides what to serve from it.
@@ -536,14 +536,14 @@ mod tests {
         let app = if parts.len() == 4 { format!("{}.{}.{}", parts[0], parts[1], parts[3]) } else { "0.0.0".into() };
         match identity {
             "pc-windows-11" => format!(
-                "Mozilla/5.0 ({ram_mb}MB; {w}x{h}; 160x160; {w}x{h}; Cordial) AppleWebKit/537.36 (KHTML, like Gecko)  \
-                 ROBLOX Windows App {app} Desktop Hybrid()  Cordial RobloxApp/{app} (GlobalDist; Cordial)"
+                "Mozilla/5.0 ({ram_mb}MB; {w}x{h}; 160x160; {w}x{h}; Intoxicated) AppleWebKit/537.36 (KHTML, like Gecko)  \
+                 ROBLOX Windows App {app} Desktop Hybrid()  Intoxicated RobloxApp/{app} (GlobalDist; Intoxicated)"
             ),
             "android-tablet" => format!(
-                "Mozilla/5.0 ({ram_mb}MB; {w}x{h}; 160x160; {w}x{h}; Cordial; 33) AppleWebKit/537.36 (KHTML, like Gecko)  \
+                "Mozilla/5.0 ({ram_mb}MB; {w}x{h}; 160x160; {w}x{h}; Intoxicated; 33) AppleWebKit/537.36 (KHTML, like Gecko)  \
                  ROBLOX Android App {app} Tablet Hybrid()  GooglePlayStore RobloxApp/{app} (GlobalDist; GooglePlayStore)"
             ),
-            "roblox-app" => format!("RobloxApp/{app}(GlobalDist; Cordial)"),
+            "roblox-app" => format!("RobloxApp/{app}(GlobalDist; Intoxicated)"),
             other => panic!("no identity {other}"),
         }
     }
@@ -552,16 +552,16 @@ mod tests {
     fn the_documented_formats_match_the_measured_strings() {
         assert_eq!(
             documented("pc-windows-11", 32003, 1280, 720, "2.748.0.1527"),
-            "Mozilla/5.0 (32003MB; 1280x720; 160x160; 1280x720; Cordial) AppleWebKit/537.36 (KHTML, like Gecko)  \
-             ROBLOX Windows App 2.748.1527 Desktop Hybrid()  Cordial RobloxApp/2.748.1527 (GlobalDist; Cordial)"
+            "Mozilla/5.0 (32003MB; 1280x720; 160x160; 1280x720; Intoxicated) AppleWebKit/537.36 (KHTML, like Gecko)  \
+             ROBLOX Windows App 2.748.1527 Desktop Hybrid()  Intoxicated RobloxApp/2.748.1527 (GlobalDist; Intoxicated)"
         );
         assert_eq!(
             documented("android-tablet", 32003, 1280, 720, "2.748.0.1527"),
-            "Mozilla/5.0 (32003MB; 1280x720; 160x160; 1280x720; Cordial; 33) AppleWebKit/537.36 (KHTML, like Gecko)  \
+            "Mozilla/5.0 (32003MB; 1280x720; 160x160; 1280x720; Intoxicated; 33) AppleWebKit/537.36 (KHTML, like Gecko)  \
              ROBLOX Android App 2.748.1527 Tablet Hybrid()  GooglePlayStore RobloxApp/2.748.1527 (GlobalDist; GooglePlayStore)"
         );
-        assert_eq!(documented("roblox-app", 32003, 1280, 720, "2.748.0.1527"), "RobloxApp/2.748.1527(GlobalDist; Cordial)");
-        assert_eq!(documented("roblox-app", 1, 1, 1, "2.748.1527"), "RobloxApp/0.0.0(GlobalDist; Cordial)");
+        assert_eq!(documented("roblox-app", 32003, 1280, 720, "2.748.0.1527"), "RobloxApp/2.748.1527(GlobalDist; Intoxicated)");
+        assert_eq!(documented("roblox-app", 1, 1, 1, "2.748.1527"), "RobloxApp/0.0.0(GlobalDist; Intoxicated)");
     }
 
     /// Run as a child by `the_native_user_agent_has_the_exact_format_per_identity`:
@@ -580,8 +580,8 @@ mod tests {
             .args(["--exact", "webview::tests::print_native_user_agent_for_parent", "--nocapture", "--test-threads=1"])
             .env("INTOXICATED_UA_CHILD", "1")
             .env_remove("INTOXICATED_UA")
-            .env_remove("CORDIAL_DEVICE_PROFILE")
-            .env_remove("CORDIAL_ENGINE_VERSION");
+            .env_remove("INTOXICATED_DEVICE_PROFILE")
+            .env_remove("INTOXICATED_ENGINE_VERSION");
         for (k, v) in env {
             child.env(k, v);
         }
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn the_native_user_agent_has_the_exact_format_per_identity() {
-        let version = ("CORDIAL_ENGINE_VERSION", "2.748.0.1527");
+        let version = ("INTOXICATED_ENGINE_VERSION", "2.748.0.1527");
         for (profile, identity) in [
             (None, "pc-windows-11"),
             (Some("windows"), "pc-windows-11"),
@@ -613,16 +613,16 @@ mod tests {
         ] {
             let mut env = vec![version];
             if let Some(p) = profile {
-                env.push(("CORDIAL_DEVICE_PROFILE", p));
+                env.push(("INTOXICATED_DEVICE_PROFILE", p));
             }
             let ua = native_user_agent(&env);
             let ram = if identity == "roblox-app" { 0 } else { ram_in(&ua) };
             assert!(identity == "roblox-app" || ram > 0, "a real memory figure: {ua}");
             assert_eq!(ua, documented(identity, ram, 1280, 720, "2.748.0.1527"), "{profile:?}");
         }
-        assert_eq!(native_user_agent(&[("CORDIAL_DEVICE_PROFILE", "roblox"), ("CORDIAL_ENGINE_VERSION", "2.748.1527")]),
-            "RobloxApp/0.0.0(GlobalDist; Cordial)");
-        assert_eq!(native_user_agent(&[("CORDIAL_DEVICE_PROFILE", "app")]), "RobloxApp/0.0.0(GlobalDist; Cordial)");
+        assert_eq!(native_user_agent(&[("INTOXICATED_DEVICE_PROFILE", "roblox"), ("INTOXICATED_ENGINE_VERSION", "2.748.1527")]),
+            "RobloxApp/0.0.0(GlobalDist; Intoxicated)");
+        assert_eq!(native_user_agent(&[("INTOXICATED_DEVICE_PROFILE", "app")]), "RobloxApp/0.0.0(GlobalDist; Intoxicated)");
         assert_eq!(native_user_agent(&[("INTOXICATED_UA", "Roblox/WinInet"), version]), "Roblox/WinInet");
     }
 }

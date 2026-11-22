@@ -93,7 +93,7 @@ public:
     std::shared_ptr<Integer> voltage;
 
     /// `<init>()V`, in libjnivm's static-factory form; see
-    /// `NativeFlagsInitResult` in init_params.cpp for why.
+    /// `NativeFlagsInitResult` in jni_params.cpp for why.
     static std::shared_ptr<BatteryStatus> ctor(ENV* env, Class*) {
         auto p = std::make_shared<BatteryStatus>();
         to_jni(env, p);

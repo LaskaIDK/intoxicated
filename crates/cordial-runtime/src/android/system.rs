@@ -42,12 +42,12 @@ pub fn set_maps_sources(lib_dir: &str, apk: Option<&str>) {
 
 /// Tell the framework layer which files directory this profile uses.
 ///
-/// `native/android_classes.cpp`'s `files_dir()` computed
-/// `cordial/instances/default/data` — the layout ADR-012 replaced — and followed
-/// no `--profile`, so `Context.getFilesDir()` answered about a directory the
-/// client was not using, identically for every profile. Call this with the same
-/// path handed to `nativeSetFilesDirectory`, and before anything asks: the C++
-/// side caches on first use.
+/// Without it the framework layer (`native/jni_values.cpp`) falls back to
+/// `intoxicated/instances/default/data`, a layout ADR-012 replaced that follows
+/// no `--profile`, so `getFilesDir()` would answer about a directory the client
+/// is not using, identically for every profile. Call this with the same path
+/// handed to `nativeSetFilesDirectory`, and before anything asks: the C++ side
+/// latches it on first use.
 pub fn set_files_dir(dir: &Path) {
     if let Ok(c) = CString::new(dir.to_string_lossy().as_bytes()) {
         // SAFETY: the callee copies the string; `c` need not outlive the call.

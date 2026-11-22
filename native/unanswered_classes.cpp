@@ -45,6 +45,8 @@
 #include <memory>
 #include <string>
 
+#include "jni_values.h"
+
 namespace cordial {
 
 using jnivm::Class;
@@ -52,21 +54,9 @@ using jnivm::ENV;
 using jnivm::Object;
 using jnivm::String;
 
-/// Device profile from `init_params.cpp` — one source of truth for brand /
-/// model / build fields. Declared rather than shared through a header because
-/// the framework layer's cross-file surface is declarations like `S_pub`.
-struct DeviceProfile {
-    const char* brand;
-    const char* manufacturer;
-    const char* model;
-    const char* device;
-    const char* product;
-    const char* build_id;
-    const char* build_type;
-    const char* build_release;
-    const char* sdk_version;
-};
-const DeviceProfile& device_profile();
+/// The device record of this process's profile (jni_values.cpp), the one
+/// source of the brand, model and build fields.
+using intoxicated::device_record;
 
 namespace {
 
@@ -226,8 +216,8 @@ public:
 /// static-vs-instance, and a mismatch fails silently — the same failure that
 /// hit `NetworkUtils.getPublicIPv4Addresseses` above.
 ///
-/// Answers come from `device_profile()` in `init_params.cpp` (declared just
-/// outside this anonymous namespace), so `CORDIAL_DEVICE_PROFILE=pc-windows-11`
+/// Answers come from `device_record()` in `jni_values.cpp` (brought in just
+/// outside this anonymous namespace), so `INTOXICATED_DEVICE_PROFILE=pc-windows-11`
 /// changes BuildInfo in the same run as InitParams and the User-Agent. Nothing
 /// has been observed calling these yet (the engine resolves the class and
 /// stops); they are hooked so a future call cannot invent a second device
@@ -236,7 +226,7 @@ class WebRtcBuildInfo : public Object {
 public:
 #define BUILDINFO_GETTER(name, field)                                          \
     static std::shared_ptr<String> name(ENV*, Class*) {                        \
-        return S(device_profile().field);                                      \
+        return S(device_record().field);                                       \
     }
     BUILDINFO_GETTER(getBrand, brand)
     BUILDINFO_GETTER(getDeviceManufacturer, manufacturer)
@@ -291,7 +281,7 @@ public:
 } // namespace
 
 /// Registered from `register_platform_classes`, which already runs at the
-/// right point in `android_classes.cpp`'s bring-up.
+/// right point in `jni_framework.cpp`'s bring-up.
 ///
 /// **Every class above is its own C++ type, and that is load-bearing.**
 /// libjnivm keys one class per C++ type on `typeid`, so registering two names

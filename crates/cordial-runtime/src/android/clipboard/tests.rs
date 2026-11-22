@@ -355,7 +355,7 @@ fn a_cut_whose_copy_fails_leaves_the_field_unchanged() {
 
 // ------------------------------------------------------------ against X
 
-// Seams in `native/android_classes.cpp` that focus and blur a text box the
+// Seams in `native/jni_values.cpp` that focus and blur a text box the
 // way the engine's `showKeyboard` does, for the live test.
 extern "C" {
     fn cordial_textbox_focused(handle: i64, text: *const c_char, info: *const c_void);

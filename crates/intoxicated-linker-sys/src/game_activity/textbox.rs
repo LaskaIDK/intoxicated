@@ -121,7 +121,7 @@ mod tests {
     use crate::call::field_offset;
     use std::ffi::{c_char, c_int};
 
-    // Test seams in native/android_classes.cpp. Declared here only: the
+    // Test seams in native/jni_values.cpp. Declared here only: the
     // runtime has no business focusing a text box.
     extern "C" {
         fn cordial_textbox_test_focus(

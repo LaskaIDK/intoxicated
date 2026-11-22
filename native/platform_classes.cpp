@@ -89,10 +89,10 @@ using jnivm::Object;
 using jnivm::String;
 
 // Every other file in this directory carries its own copy of this rather than
-// sharing a header -- see the comment on `to_jni` in `init_params.cpp` for
-// what it does that a raw `jnivm::JNITypes<...>::ToJNIType` call would skip
-// silently (the class pointer, and keeping the object alive in the local
-// frame). Kept identical here on purpose.
+// sharing a header (`jni_world.h` has the same helper for the Java-world
+// files): it binds the class pointer and keeps the object alive in the local
+// frame, which a bare object pointer handed over would skip silently. Kept
+// identical here on purpose.
 template <class T>
 static auto to_jni(jnivm::ENV* env, const std::shared_ptr<T>& p) {
     return jnivm::JNITypes<std::shared_ptr<T>>::ToJNIType(env, p);
@@ -120,9 +120,9 @@ std::shared_ptr<String> S(const char* v) {
 /// inheritance relationship through `Class::GetBaseClasses`; two unrelated
 /// `jnivm::Object` registrations under different Java class names, which is
 /// what `Context`, `Activity` and this `Application` all are, share nothing
-/// and the walk finds nothing. `android_classes.cpp`'s own
-/// `register_shared_preferences` already hooks `getSharedPreferences` on both
-/// `android/content/Context` and `android/app/Activity` for exactly this
+/// and the walk finds nothing. `jni_framework.cpp` hooks
+/// `getSharedPreferences` on `android/content/Context`,
+/// `android/app/Activity` and this class for exactly this
 /// reason ("the engine resolved the method against Context but calls it on
 /// whatever object it is holding"); `getApplication()` below hands the engine
 /// a third kind of object capable of being asked the same question, so it is
@@ -197,8 +197,7 @@ void register_platform_classes(ENV* env) {
     Application::Register(env);
     ActivityThread::Register(env);
     // Piggy-backed on this call site rather than given its own in
-    // `android_classes.cpp`, because that file was being edited by other work
-    // in flight and parallel agents have collided in `native/` more than once.
+    // `jni_framework.cpp`'s bring-up, which calls this one at the right point.
     register_unanswered_classes(env);
 }
 

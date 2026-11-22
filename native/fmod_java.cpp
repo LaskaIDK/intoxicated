@@ -138,7 +138,7 @@ public:
 
 } // namespace
 
-/// Called once from android_classes.cpp's class bring-up.
+/// Called once from jni_framework.cpp's class bring-up.
 void register_fmod_classes(ENV* env) {
     FmodGate::Register(env);
     FmodAudioDevice::Register(env);

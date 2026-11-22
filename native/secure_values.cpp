@@ -374,7 +374,7 @@ namespace {
 std::shared_ptr<PlatformLocalStorageHandler> g_handler;
 } // namespace
 
-/// Called from `android_classes.cpp` during class registration.
+/// Called from `jni_framework.cpp` during class registration.
 void register_local_storage_classes(jnivm::ENV* env) {
     env->GetClass<Object>("java/lang/Object");
     WeakReference::Register(env);

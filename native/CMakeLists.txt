@@ -158,7 +158,18 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libjnivm
 
 # `fmod_java.cpp` is the org.fmod Java side; it calls into oss_device.cpp in
 # cordial_liblog for the device probe and the AudioDevice fallback.
-add_library(cordial_jni_shim STATIC jni_shim.cpp android_classes.cpp game_activity.cpp init_params.cpp cookies.cpp fmod_java.cpp deeplink.cpp message_bus.cpp secure_values.cpp legacy_stdio.cpp platform_classes.cpp battery_status.cpp unanswered_classes.cpp)
+#
+# The Java world the engine sees: `jni_framework.cpp`, `activity.cpp` and
+# `jni_params.cpp` register its classes, `jni_world.cpp` holds what they
+# share, and `jni_values.cpp` the values and state behind them, with no
+# libjnivm in it so `jni_values_test.cpp` can check it on every build.
+add_library(cordial_jni_shim STATIC jni_shim.cpp jni_values.cpp jni_world.cpp jni_framework.cpp activity.cpp jni_params.cpp cookies.cpp fmod_java.cpp deeplink.cpp message_bus.cpp secure_values.cpp legacy_stdio.cpp platform_classes.cpp battery_status.cpp unanswered_classes.cpp)
 target_link_libraries(cordial_jni_shim PUBLIC jnivm)
+
+add_executable(intoxicated_jni_values_test EXCLUDE_FROM_ALL jni_values_test.cpp jni_values.cpp)
+add_custom_command(TARGET intoxicated_jni_values_test POST_BUILD
+  COMMAND intoxicated_jni_values_test
+  COMMENT "Running the Java-world value checks")
+add_dependencies(cordial_jni_shim intoxicated_jni_values_test)
 
 install(TARGETS cordial_jni_shim jnivm logger ARCHIVE DESTINATION lib)

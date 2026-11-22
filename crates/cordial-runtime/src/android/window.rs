@@ -701,6 +701,9 @@ pub struct HostWindow {
     /// yet known, 1 focused, 2 not. See [`focus_change_is_real`] for which
     /// focus events count, and `sync_pointer_lock` for what reads it.
     focused: std::sync::atomic::AtomicU8,
+    /// Where the window was placed, in root coordinates, which is what
+    /// [`HostWindow::physical_mm`] matches against the monitors.
+    origin: (c_int, c_int),
 }
 
 /// Buttons and timing carried across calls to `pump_input_events`, the way a
@@ -1291,6 +1294,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
         xi,
         xim,
         focused: std::sync::atomic::AtomicU8::new(0),
+        origin: (ox, oy),
     };
     // No touchscreen, and that is a statement about this backend rather than
     // about the machine: X11 core input has no touch at all, and XInput2 --
@@ -1615,6 +1619,20 @@ impl HostWindow {
     pub fn geometry(&self) -> (i32, i32, i32) {
         let g = *self.buffers.lock().unwrap_or_else(|e| e.into_inner());
         (g.width, g.height, g.format)
+    }
+
+    /// The physical size in millimetres of the monitor this window is on, as
+    /// the X server reports it, and where the figure came from. `(0, 0)` when
+    /// nothing reports one. See [`super::physical_size`].
+    pub fn physical_mm(&self) -> (i32, i32, super::physical_size::Source) {
+        let (width, height, _) = self.geometry();
+        // SAFETY: the display is open for the life of the process, and this
+        // is called from the thread that owns it, like every other Xlib call
+        // here.
+        unsafe {
+            let root = (self.xlib.default_root_window)(self.display);
+            super::physical_size::measure(self.display, root, (self.origin.0, self.origin.1, width, height))
+        }
     }
 
     /// Ask the window manager to add or remove `_NET_WM_STATE_FULLSCREEN`, the
@@ -2092,7 +2110,7 @@ unsafe fn set_compositor_bypass(xlib: &Xlib, display: Display, window: Window, o
 // `GameActivity` natives real Android input goes through -- `onTouchEventNative`
 // and `onKeyDownNative`/`onKeyUpNative` -- via `intoxicated-linker-sys`'s
 // `game_activity` module and the synthesised `MotionEvent`/`KeyEvent` objects in
-// `native/game_activity.cpp`.
+// `native/activity.cpp`.
 //
 // The design constraint is that this must never block: it runs inside
 // `looper::pump`'s own ~50ms-timeout loop, on the thread that also owns the
@@ -3048,7 +3066,7 @@ impl HostWindow {
     /// just discovered on the resize path rather than the launch one. Calling
     /// it here as well closes that gap for `AConfiguration` specifically.
     ///
-    /// **What this does not close.** `native/init_params.cpp`'s own
+    /// **What this does not close.** The Java world's own
     /// `DisplayMetrics`/`Configuration`/`InitParams` objects are a separate
     /// path, and `DisplayMetrics` still reports a compiled 1280x720 at
     /// density 1.0 whatever the window is doing.
@@ -3056,7 +3074,7 @@ impl HostWindow {
     /// **This used to say `set_display_size` "has no caller anywhere in this
     /// tree", and that was wrong.** It has one: `bin/load.rs:2353` calls
     /// `linker::game_activity::set_display_size`, through
-    /// `cordial_set_display_size` into `init_params.cpp`. The path is real and
+    /// `cordial_set_display_size` into `native/jni_values.cpp`. The path is real and
     /// it runs. Corrected on 2026-08-30 after the false claim was repeated into
     /// a bug report as though it were established.
     ///

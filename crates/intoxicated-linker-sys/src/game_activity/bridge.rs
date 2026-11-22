@@ -1,7 +1,7 @@
 //! Settings, flags, storage and app-bridge natives, by raw native address.
 //!
 //! Static natives on the engine's Java bridge classes. The C side
-//! (`native/init_params.cpp`) builds whatever Java objects each one takes and
+//! (`native/jni_params.cpp`) builds whatever Java objects each one takes and
 //! passes the class as receiver; where a row takes a class name, the caller
 //! supplies it slash-separated, as JNI spells it
 //! (`com/roblox/engine/jni/NativeSettingsInterface`).

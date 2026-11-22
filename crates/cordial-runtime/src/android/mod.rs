@@ -23,6 +23,7 @@ pub mod glcount;
 pub mod image_reader;
 pub mod input;
 pub mod looper;
+pub mod physical_size;
 pub mod system;
 pub mod vulkan;
 pub mod vulkan_etc;

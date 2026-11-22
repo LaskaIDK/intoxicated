@@ -96,9 +96,9 @@ env:
                                      window manager for fullscreen
   CORDIAL_RESOLUTION=<w>x<h>         render resolution (default 1280x720);
                                      CORDIAL_FULLSCREEN overrides it
-  CORDIAL_DPI_SCALE=<f>              UI density Roblox lays out against.
+  INTOXICATED_DPI_SCALE=<f>          UI density Roblox lays out against.
                                      1.0 is a low-density phone; try 1.5-2
-  CORDIAL_PLATFORM_NAME=<name>       what Cordial answers when the engine asks
+  INTOXICATED_PLATFORM_NAME=<name>   what Intoxicated answers when the engine asks
                                      which platform it is on. Defaults to Linux,
                                      one of the engine's own Enum.Platform
                                      names; =Android is the control run. See
@@ -1869,15 +1869,18 @@ fn main() -> ExitCode {
                                             width as i32,
                                             height as i32,
                                         );
-                                        // And the same display in millimetres,
-                                        // for `DeviceUtils`. The X11 window
-                                        // does not track the output's physical
-                                        // size, so this is `(0, 0)`, which the
-                                        // engine reads as null and already
-                                        // handles. The alternative is not
-                                        // calling this at all, which leaves the
-                                        // same zeroes and says less.
-                                        linker::game_activity::set_display_physical_mm(0, 0);
+                                        // And the display in millimetres, for
+                                        // `DeviceUtils.getScreenPhysicalSizeInMillimeters`:
+                                        // the monitor the window is on, as the
+                                        // X server reports it. `(0, 0)` when
+                                        // nothing does, which the engine reads
+                                        // as null and already handles.
+                                        let (mm_w, mm_h, mm_source) = w.physical_mm();
+                                        println!(
+                                            "  display: {mm_w}x{mm_h} mm ({})",
+                                            mm_source.describe()
+                                        );
+                                        linker::game_activity::set_display_physical_mm(mm_w, mm_h);
 
                                         // The engine's own init sequence, in the
                                         // order MainGameActivity.onCreate runs it.
@@ -2020,10 +2023,11 @@ fn main() -> ExitCode {
                                         let assets_now = asset_folder(&opt.apk);
                                         let engine_ver = engine_version(&opt.lib_dir)
                                             .unwrap_or_default();
-                                        // Read by `build_user_agent` on the C++
-                                        // side, which has no other route to it.
+                                        // Read by the User-Agent builder in
+                                        // `native/jni_values.cpp`, which has no
+                                        // other route to it.
                                         if !engine_ver.is_empty() {
-                                            std::env::set_var("CORDIAL_ENGINE_VERSION", &engine_ver);
+                                            std::env::set_var("INTOXICATED_ENGINE_VERSION", &engine_ver);
                                         }
                                         if engine_ver.is_empty() {
                                             println!("  engine version not readable from libroblox.so; not setting one");
@@ -2267,15 +2271,15 @@ fn main() -> ExitCode {
                                         // just above was built with --
                                         // `cordial_runtime::webview::user_agent`
                                         // reads it back out of
-                                        // `native/init_params.cpp`'s
-                                        // `build_user_agent` rather than
+                                        // `native/jni_values.cpp`'s
+                                        // User-Agent builder rather than
                                         // recomputing it, so the engine's
                                         // web view and its HTTP client cannot
                                         // disagree about what this client
                                         // claims to be. `getWebViewUserAgent()V` on
                                         // `NativeGLJavaInterface` is the
                                         // engine's own *request* for this
-                                        // value (`native/android_classes.cpp`,
+                                        // value (`native/jni_framework.cpp`,
                                         // still unanswered there, correctly —
                                         // see that hook's own doc) and this
                                         // call does not wait for it: nothing
@@ -2288,7 +2292,7 @@ fn main() -> ExitCode {
                                         match cordial_runtime::webview::user_agent() {
                                             None => println!(
                                                 "  webview: could not read the User-Agent back from \
-                                                 native/init_params.cpp; not calling setWebviewUserAgent"
+                                                 native/jni_values.cpp; not calling setWebviewUserAgent"
                                             ),
                                             Some(ua) => match lib.symbol(
                                                 "Java_com_roblox_engine_jni_NativeGLInterface_setWebviewUserAgent",
@@ -2394,10 +2398,10 @@ fn main() -> ExitCode {
                                         // every later call asserted on it.
                                         // `native/secure_values.cpp` now
                                         // answers `WeakReference` and
-                                        // `System.identityHashCode`, and
-                                        // `native/android_classes.cpp` no
-                                        // longer leaves `jnivm::Object` mapped
-                                        // to `android/app/Application`, which
+                                        // `System.identityHashCode`, and the
+                                        // framework classes no longer leave
+                                        // `jnivm::Object` mapped to
+                                        // `android/app/Application`, which
                                         // was corrupting the signature every
                                         // such hook is registered under. §40
                                         // records the measurement.
@@ -2469,11 +2473,10 @@ fn main() -> ExitCode {
                                         // did not. Cordial already knows the
                                         // window size and, from it, whether
                                         // the window is landscape -- the same
-                                        // comparison `Configuration::Create`
-                                        // in init_params.cpp already makes
-                                        // for `getResources().getConfiguration()`,
-                                        // so this tells the engine the same
-                                        // thing through its own dedicated
+                                        // comparison Android's
+                                        // `Configuration.orientation` encodes
+                                        // -- so this tells the engine that
+                                        // through its own dedicated
                                         // entry point rather than leaving it
                                         // to infer the answer from a class it
                                         // may not read this early.
@@ -3141,7 +3144,7 @@ fn main() -> ExitCode {
                                         //
                                         // Measured, because filling the mirrors
                                         // in was not enough on its own:
-                                        // `CORDIAL_TRACE_IDENTITY=1` shows the
+                                        // `INTOXICATED_TRACE_IDENTITY=1` shows the
                                         // engine asking all six of
                                         // `NativeUserJavaInterface`'s methods
                                         // four times each, being told a real

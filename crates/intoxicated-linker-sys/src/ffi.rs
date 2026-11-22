@@ -35,7 +35,8 @@ extern "C" {
     pub fn cordial_jni_call_onload(on_load: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
     pub fn cordial_jni_dump_classes(path: *const c_char) -> c_int;
 
-    // game_activity.cpp: AGDK GameActivity, by engine handle.
+    // activity.cpp: AGDK GameActivity, by engine handle (the bootstrap hook
+    // itself is kept in jni_values.cpp).
     pub fn cordial_set_bootstrap(hook: Option<extern "C" fn()>);
     pub fn cordial_game_activity_init(
         native: *mut c_void,
@@ -128,7 +129,7 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
 
-    // game_activity.cpp: Roblox's own input natives, by raw native address.
+    // activity.cpp: Roblox's own input natives, by raw native address.
     pub fn cordial_input_key_event(
         native: *mut c_void,
         down: c_int,
@@ -202,13 +203,13 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
 
-    // game_activity.cpp: native-side state, no engine call.
+    // jni_values.cpp and activity.cpp: native-side state, no engine call.
     pub fn cordial_ime_state_generation() -> u32;
     pub fn cordial_ime_state_text(buf: *mut c_char, len: c_int) -> c_int;
     pub fn cordial_ime_state_selection(start: *mut c_int, end: *mut c_int);
     pub fn cordial_registered_natives(class_name: *const c_char, out: *mut c_char, out_len: usize) -> c_int;
 
-    // init_params.cpp: settings, flags and the app bridge.
+    // jni_params.cpp: settings, flags and the app bridge.
     pub fn cordial_set_init_params(
         native: *mut c_void,
         assets: *const c_char,
@@ -346,7 +347,7 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
 
-    // init_params.cpp: display and platform setters.
+    // jni_values.cpp: display and platform setters.
     pub fn cordial_set_ui_mode_night(night: c_int);
     pub fn cordial_set_display_size(width: c_int, height: c_int);
     pub fn cordial_set_display_physical_mm(width_mm: c_int, height_mm: c_int);
@@ -395,7 +396,7 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
 
-    // android_classes.cpp: notification sinks, identity, text boxes, loads.
+    // jni_values.cpp: notification sinks, identity, text boxes, loads.
     pub fn cordial_app_ready_set_sink(sink: Option<extern "C" fn(*const c_char)>);
     pub fn cordial_home_interactive_set_sink(sink: Option<extern "C" fn()>);
     pub fn cordial_identity_set_sinks(

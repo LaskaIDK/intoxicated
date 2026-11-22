@@ -1,8 +1,8 @@
 //! What the native side reports about the display and the device.
 //!
-//! No engine call: these set values `native/init_params.cpp` hands out later
-//! when the engine asks for DisplayMetrics, an AConfiguration or the
-//! User-Agent. They cannot fail.
+//! No engine call: these set values `native/jni_values.cpp` holds for the
+//! Java world to hand out later, when the engine asks for DisplayMetrics,
+//! the User-Agent or the screen's physical size. They cannot fail.
 
 use std::ffi::c_int;
 

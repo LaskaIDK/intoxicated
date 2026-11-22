@@ -2,7 +2,7 @@
 //!
 //! These bypass AGDK: `NativeGLInterface` and `NativeInputInterface` are the
 //! engine's own Java bridge, and it registers a static native on them for
-//! each kind of input. The C side (`native/game_activity.cpp`) supplies the
+//! each kind of input. The C side (`native/activity.cpp`) supplies the
 //! class as receiver and passes booleans as 0 or 1.
 
 use std::ffi::{c_int, c_void};

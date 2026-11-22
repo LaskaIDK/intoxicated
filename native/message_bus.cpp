@@ -189,7 +189,7 @@ void keep(const std::shared_ptr<Object>& object) {
 
 } // namespace
 
-/// Called once from `cordial_register_android_classes`. A second call does
+/// Called once from `register_framework_classes` (jni_framework.cpp). A second call does
 /// nothing: registering a class again under the same name would replace it
 /// and drop its hooks.
 void register_message_bus_classes(jnivm::ENV* env) {

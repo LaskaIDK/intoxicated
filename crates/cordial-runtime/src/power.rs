@@ -398,9 +398,145 @@ pub fn tick() {
     *last = Some(now);
 }
 
+// ------------------------------------------------------------- the sysfs view
+
+/// Android `BatteryManager.BATTERY_PLUGGED_USB` and `_WIRELESS`.
+const PLUGGED_USB: i32 = 2;
+const PLUGGED_WIRELESS: i32 = 4;
+
+/// What the engine was told last, or before it was told anything, one
+/// reading taken for the purpose and kept. sysfs reads come from the
+/// engine's threads, and the sysctls behind a fresh reading evaluate ACPI
+/// methods under Giant, so they are not read again per file.
+fn current_report() -> Report {
+    if let Some(r) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return r;
+    }
+    static EARLY: OnceLock<Report> = OnceLock::new();
+    EARLY.get_or_init(|| report(&read())).clone()
+}
+
+/// The word Linux's `status` attribute uses for a `BATTERY_STATUS_*` code.
+fn status_word(code: i32) -> &'static str {
+    match code {
+        STATUS_CHARGING => "Charging",
+        STATUS_DISCHARGING => "Discharging",
+        STATUS_NOT_CHARGING => "Not charging",
+        STATUS_FULL => "Full",
+        _ => "Unknown",
+    }
+}
+
+/// The text of `/sys/class/power_supply/<supply>/<attribute>` for `r`, so the
+/// synthetic sysfs (`native/system_paths.cpp`) tells the engine what
+/// `BatteryManager` does: a desktop has no battery (`battery/present` is 0,
+/// its other attributes do not exist) and is on AC (`ac/online` is 1); a
+/// laptop reports its real capacity and state. `None` is a node this machine
+/// would not have, and the open fails with ENOENT.
+pub fn power_supply_text(r: &Report, path: &str) -> Option<String> {
+    let (supply, attr) = path.strip_prefix("/sys/class/power_supply/")?.split_once('/')?;
+    if attr.contains('/') {
+        return None;
+    }
+    let s = &r.status;
+    let supply = supply.to_ascii_lowercase();
+    let value = if supply.starts_with("bat") {
+        match (attr, s.present) {
+            ("present", Some(p)) => Some(if p { "1" } else { "0" }.to_string()),
+            ("type", Some(_)) => Some("Battery".to_string()),
+            (_, Some(true)) => match attr {
+                "capacity" => s.percentage.map(|p| p.to_string()),
+                "status" => s.status.map(|c| status_word(c).to_string()),
+                "voltage_now" => s.voltage_mv.map(|v| (i64::from(v) * 1000).to_string()),
+                "power_now" => s.power_now_uw.map(|p| p.to_string()),
+                "technology" => s.technology.clone(),
+                _ => None,
+            },
+            _ => None,
+        }
+    } else {
+        let (kind, name) = match supply.as_str() {
+            "ac" | "mains" => (PLUGGED_AC, "Mains"),
+            "usb" => (PLUGGED_USB, "USB"),
+            "wireless" => (PLUGGED_WIRELESS, "Wireless"),
+            _ => return None,
+        };
+        match attr {
+            "online" => s.plugged.map(|p| if p == kind { "1" } else { "0" }.to_string()),
+            "type" if s.plugged.is_some() => Some(name.to_string()),
+            _ => None,
+        }
+    };
+    value.map(|v| v + "\n")
+}
+
+/// [`power_supply_text`] for C: the text and its length into `buf` (NUL
+/// terminated, truncated to `cap - 1`), or -1 for a node that does not exist.
+/// `bionic::system_path_overrides` hands it to `native/system_paths.cpp`.
+pub extern "C" fn intoxicated_power_supply_text(path: *const std::ffi::c_char, buf: *mut std::ffi::c_char, cap: usize) -> isize {
+    if path.is_null() || buf.is_null() || cap == 0 {
+        return -1;
+    }
+    // SAFETY: a NUL-terminated path from the caller.
+    let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+    let Some(text) = power_supply_text(&current_report(), &path) else {
+        return -1;
+    };
+    let n = text.len().min(cap - 1);
+    // SAFETY: `buf` holds `cap` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), buf.cast::<u8>(), n);
+        *buf.add(n) = 0;
+    }
+    n as isize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sysfs_tells_what_battery_manager_tells() {
+        let at = |r: &Reading, node: &str| power_supply_text(&report(r), &format!("/sys/class/power_supply/{node}"));
+        // This desktop: no battery, on AC.
+        let desk = Reading { acpi: true, chassis: Some("Desktop".into()), ..Default::default() };
+        assert_eq!(at(&desk, "battery/present").as_deref(), Some("0\n"));
+        assert_eq!(at(&desk, "battery/capacity"), None, "a desktop has no capacity to read");
+        assert_eq!(at(&desk, "battery/status"), None);
+        assert_eq!(at(&desk, "ac/online").as_deref(), Some("1\n"));
+        assert_eq!(at(&desk, "usb/online").as_deref(), Some("0\n"));
+        // A laptop on battery.
+        let lap = Reading { voltage_mv: Some(11_900), ..reading(Some(0), node(1, 55, 120, 9000, 1)) };
+        assert_eq!(at(&lap, "battery/present").as_deref(), Some("1\n"));
+        assert_eq!(at(&lap, "battery/capacity").as_deref(), Some("55\n"));
+        assert_eq!(at(&lap, "BAT0/status").as_deref(), Some("Discharging\n"));
+        assert_eq!(at(&lap, "battery/voltage_now").as_deref(), Some("11900000\n"));
+        assert_eq!(at(&lap, "ac/online").as_deref(), Some("0\n"));
+        // Charging and full on AC.
+        assert_eq!(at(&reading(Some(1), node(1, 73, -1, 15000, 2)), "battery/status").as_deref(), Some("Charging\n"));
+        assert_eq!(at(&reading(Some(1), node(1, 100, -1, 0, 0)), "battery/status").as_deref(), Some("Full\n"));
+        // Nothing known, nothing invented.
+        let blank = Reading::default();
+        assert_eq!(at(&blank, "battery/present"), None);
+        assert_eq!(at(&blank, "ac/online"), None);
+        assert_eq!(power_supply_text(&report(&desk), "/sys/class/power_supply/battery"), None);
+    }
+
+    #[test]
+    fn the_c_entry_writes_text_or_answers_absent() {
+        let mut buf = [0 as std::ffi::c_char; 16];
+        let n = intoxicated_power_supply_text(c"/sys/class/power_supply/nonesuch/online".as_ptr(), buf.as_mut_ptr(), buf.len());
+        assert_eq!(n, -1);
+        // Whatever this machine is, `battery/present` agrees with the report.
+        let n = intoxicated_power_supply_text(c"/sys/class/power_supply/battery/present".as_ptr(), buf.as_mut_ptr(), buf.len());
+        match current_report().status.present {
+            Some(p) => {
+                assert_eq!(n, 2);
+                assert_eq!(buf[0] as u8, if p { b'1' } else { b'0' });
+            }
+            None => assert_eq!(n, -1),
+        }
+    }
 
     fn node(units: i32, life: i32, time: i32, rate: i32, state: i32) -> Option<BatteryNode> {
         Some(BatteryNode {

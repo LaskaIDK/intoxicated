@@ -18,7 +18,7 @@
 //
 // `fprintf` is variadic. Rust cannot define a variadic `extern "C"` function, and
 // AGENTS.md records that Cordial's one previous attempt to wrap variadics
-// unsafely -- `CORDIAL_TRACE=1` -- aborts the engine outright. Forwarding through
+// unsafely -- `INTOXICATED_TRACE=1` -- aborts the engine outright. Forwarding through
 // `va_list` is ordinary C and is safe here, so the wrappers live on this side.
 //
 // ## What this deliberately does not do

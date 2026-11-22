@@ -5,7 +5,7 @@
 // confirmed on a single profile, so it is not the `flock` in `profile.rs`
 // handing out a different directory.
 //
-// The measurement that explains it. A complete `CORDIAL_TRACE_PATHS=1`
+// The measurement that explains it. A complete `INTOXICATED_TRACE_PATHS=1`
 // inventory of every non-system file the engine opens contains no cookie jar
 // and no credential store of any kind, and `grep -rl ROBLOSECURITY` over a
 // real profile tree finds nothing. **The engine never writes its cookies to

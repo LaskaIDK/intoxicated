@@ -82,9 +82,9 @@ usage: cordial-load --lib-dir <dir> [options]
 
 env:
   MCPELAUNCHER_LINKER_VERBOSITY=<n>  bionic linker tracing (try 1 or 2)
-  CORDIAL_STUB_ABORT=1               abort on the first unimplemented call
-  CORDIAL_STUB_QUIET=1               do not report stub hits as they happen
-  CORDIAL_TRACE=1                    log libc calls (WARNING: wraps variadic
+  INTOXICATED_STUB_ABORT=1           abort on the first unimplemented call
+  INTOXICATED_STUB_QUIET=1           do not report stub hits as they happen
+  INTOXICATED_TRACE=1                log libc calls (WARNING: wraps variadic
                                      functions with fixed-arity ones, which is
                                      not ABI-safe — it changes behaviour)
   CORDIAL_ANDROID_TRACE=1            log Android API calls (safe; no variadics)
@@ -1215,7 +1215,7 @@ fn main() -> ExitCode {
     let totals = table.totals();
 
     println!(
-        "symbol table: {} cordial, {} host, {} stub, {} total across {} libraries",
+        "symbol table: {} intoxicated, {} host, {} stub, {} total across {} libraries",
         totals.cordial,
         totals.host,
         totals.stub,
@@ -1224,7 +1224,7 @@ fn main() -> ExitCode {
     );
     for (lib, s) in &table.stats {
         println!(
-            "  {lib:<20} cordial={:<4} host={:<5} stub={}",
+            "  {lib:<20} intoxicated={:<4} host={:<5} stub={}",
             s.cordial, s.host, s.stub
         );
     }
@@ -1342,6 +1342,11 @@ fn main() -> ExitCode {
         let sites = cordial_runtime::syscall_sites::for_load(
             &std::path::Path::new(&opt.lib_dir).join(&opt.library),
         );
+        // The trap chains a SIGILL that is not one of its sites to the handler
+        // it replaces. Make that the bionic layer's dispatch, so the engine's
+        // own SIGILL handler still runs for those whenever it installs one;
+        // the trap's handler stays the one the kernel calls.
+        cordial_runtime::bionic::signal::prepare_for_raw_syscall_trap();
         let n = intoxicated_install_raw_syscall_trap(lib.base(), sites.as_ptr(), sites.len());
         println!("  [rawsys] install_raw_syscall_trap -> {n}");
     }
@@ -1635,7 +1640,7 @@ fn main() -> ExitCode {
                         // once, during `postClientSettingsLoadedInitialization3`
                         // — which the engine calls from `bootstrapTheApp`,
                         // inside the `initializeNativeCode` below — and then
-                        // keeps it. A `CORDIAL_TRACE_PATHS=1` run shows
+                        // keeps it. A `INTOXICATED_TRACE_PATHS=1` run shows
                         // `fopen("cache/tombstone.dat") = null` 667 ms before
                         // `nativeSetCacheDirectory ok`, and that same relative
                         // path written again 5.2 s after it, while
@@ -1681,7 +1686,7 @@ fn main() -> ExitCode {
                         // path once, during
                         // `postClientSettingsLoadedInitialization3` inside the
                         // `initializeNativeCode` below, and then keeps it. A
-                        // `CORDIAL_TRACE_PATHS=1` run shows
+                        // `INTOXICATED_TRACE_PATHS=1` run shows
                         // `fopen("cache/tombstone.dat") = null` 667 ms before
                         // `nativeSetCacheDirectory ok`, and the same relative
                         // path written again 5.2 s after it, while
@@ -1943,7 +1948,7 @@ fn main() -> ExitCode {
                                         // Cordial nothing had ever created them, so
                                         // the engine stat'd a missing path and
                                         // declined to initialise, silently: a
-                                        // `CORDIAL_TRACE_PATHS=1` run intercepts
+                                        // `INTOXICATED_TRACE_PATHS=1` run intercepts
                                         // 19,296 path calls and **not one** contains
                                         // `rbx-storage`. Storage was not failing, it
                                         // was never attempting.
@@ -2327,7 +2332,7 @@ fn main() -> ExitCode {
                                         //
                                         // The engine keeps its cookie jar in
                                         // memory only — measured, not assumed:
-                                        // a full `CORDIAL_TRACE_PATHS=1`
+                                        // a full `INTOXICATED_TRACE_PATHS=1`
                                         // inventory of every file it opens has
                                         // no cookie jar in it. On Android the
                                         // Java side persists them and hands

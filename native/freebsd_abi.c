@@ -1404,7 +1404,7 @@ int intoxicated_fbsd___poll_chk(struct pollfd* fds, nfds_t n, int timeout, size_
 // `[stub] pthread_condattr_init`), so the object was never initialised, and
 // setclock went to the host with a Linux clock id (1 = MONOTONIC on Linux,
 // CLOCK_VIRTUAL on FreeBSD). The attribute is now just the FreeBSD clock id
-// the condvar should use, read back by make_cond in bionic/pthread.rs.
+// the condvar should use, read back by make_cond in bionic/threads.rs.
 // Handing the uninitialised object to the host's pthread_cond_init instead
 // crashed a game join outright, which is how the stubs were found.
 static int intoxicated_fbsd_condattr_init(long* a) {

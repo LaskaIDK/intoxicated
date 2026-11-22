@@ -7,7 +7,7 @@
 //! intercepted. That is a better instrument than a debugger here: it says what
 //! was called, with what, in order.
 //!
-//! Enabled with `CORDIAL_TRACE=1`. Off by default, and **not merely because it
+//! Enabled with `INTOXICATED_TRACE=1`. Off by default, and **not merely because it
 //! is loud**: `open64`, `openat`, `prctl` and `syscall` are variadic, and these
 //! wrappers declare them with fixed arity. That is not ABI-safe — the callee
 //! reads `al` for the vector-register count and walks the register save area

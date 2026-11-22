@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn every_translated_name_wins_in_the_final_symbol_map() {
-        // symtab.rs collects function_overrides() into a map where a later
+        // resolve.rs collects function_overrides() into a map where a later
         // duplicate replaces an earlier one. Every name this file translates
         // must end up pointing here, or the engine gets the untranslated one.
         //
@@ -178,6 +178,12 @@ mod tests {
         // (d65a4c3). Letting this file's versions win would undo both. Each
         // used to lose this file's errno translation along the way, which the
         // test below also checks for openat.
+        //
+        // A third, `__open_2`, is system_paths.cpp's `intoxicated_open_2`,
+        // registered by the aggregator after the path table: this file's
+        // only rewrote the path, so the engine's root check and its /proc
+        // reads went around the hiding and the synthesis through it.
+        // `bionic::tests` checks that one.
         const SYSTEM_PATHS_WINS: [&str; 2] = ["openat", "close"];
         let map: BTreeMap<&str, *mut c_void> =
             crate::bionic::function_overrides().into_iter().collect();
@@ -185,6 +191,7 @@ mod tests {
             crate::bionic::system_path_overrides().into_iter().collect();
         let shadowed: Vec<&str> = overrides()
             .into_iter()
+            .filter(|(name, _)| *name != "__open_2")
             .filter(|(name, addr)| {
                 let want =
                     if SYSTEM_PATHS_WINS.contains(name) { system_paths[name] } else { *addr };

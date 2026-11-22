@@ -62,9 +62,9 @@ namespace {
 char g_root[PATH_MAX];
 size_t g_root_len = 0;
 
-/// `CORDIAL_TRACE_PATHS=1`. Every function here is fixed-arity except `open`,
+/// `INTOXICATED_TRACE_PATHS=1`. Every function here is fixed-arity except `open`,
 /// which is forwarded properly, so this is safe to leave on — unlike
-/// `CORDIAL_TRACE=1`, which wraps variadics with fixed-arity declarations and
+/// `INTOXICATED_TRACE=1`, which wraps variadics with fixed-arity declarations and
 /// makes the engine abort.
 ///
 /// These wrappers are the only place the path calls are intercepted. An earlier
@@ -101,25 +101,9 @@ const char* remap(const char* path, char* buf, size_t n) {
     if (!path) {
         return nullptr;
     }
-#if defined(__FreeBSD__)
-    // The engine is an Android binary and reads Linux-format /proc: /proc/meminfo,
-    // /proc/self/maps, /proc/self/status, /proc/cpuinfo. FreeBSD's native procfs
-    // (mounted at /proc) has a different, sparser layout — /proc/meminfo does not
-    // exist there at all — so those reads return wrong data or ENOENT. The Linux
-    // layout lives under linprocfs at /compat/linux/proc. Redirect there so the
-    // engine reads the real Linux-format data it was written against. That is the
-    // whole justification: this serves linprocfs as it is, and must never be
-    // shaped to satisfy an integrity check.
-    // Independent of g_root: /proc redirection is not tied to the /system root.
-    if (std::strncmp(path, "/proc", 5) == 0 && (path[5] == '/' || path[5] == '\0')) {
-        // `path + 5` keeps the separator: "/proc/self/maps" -> ".../proc/self/maps".
-        int w = std::snprintf(buf, n, "/compat/linux/proc%s", path + 5);
-        if (w < 0 || static_cast<size_t>(w) >= n) {
-            return nullptr;
-        }
-        return buf;
-    }
-#endif
+    // `/proc` is never redirected. Every read the engine makes there is
+    // answered by the synthesis below (`INTOXICATED_FAKE_PROC`) from FreeBSD's
+    // own sysctls; nothing under /compat/linux is used, ever.
     if (g_root_len == 0) {
         return nullptr;
     }
@@ -273,18 +257,74 @@ int s_access(const char* path, int mode) {
 }
 
 #if defined(__FreeBSD__)
-// Defined further down; used by the /proc synthesis just below.
-static const char* strip_compat_prefix(const char* path);
+// Whether the /proc and /sys synthesis is on; the launcher turns it on.
+static bool fake_proc_on() {
+    return std::getenv("INTOXICATED_FAKE_PROC") != nullptr;
+}
 
-// ---------- Native /proc process enumeration (replaces the last linprocfs use)
+// `/proc/self/<leaf>` or `/proc/<this process's pid>/<leaf>`.
+static bool is_self_file(const char* path, const char* leaf) {
+    if (path == nullptr || std::strncmp(path, "/proc/", 6) != 0) {
+        return false;
+    }
+    const char* p = path + 6;
+    if (std::strncmp(p, "self/", 5) == 0) {
+        p += 5;
+    } else {
+        char pid[24];
+        int n = std::snprintf(pid, sizeof pid, "%d/", static_cast<int>(getpid()));
+        if (n <= 0 || std::strncmp(p, pid, static_cast<size_t>(n)) != 0) {
+            return false;
+        }
+        p += n;
+    }
+    return std::strcmp(p, leaf) == 0;
+}
+
+static bool is_self_maps(const char* path) {
+    return is_self_file(path, "maps");
+}
+
+// With the synthesis on, `/proc` is answered by it or not at all: a path it
+// does not serve is absent (ENOENT), never read from the host's own procfs,
+// whose FreeBSD layout the engine cannot parse and which is itself a tell.
+static bool proc_answered_only_here(const char* path) {
+    return path != nullptr && fake_proc_on() && std::strncmp(path, "/proc", 5) == 0 &&
+           (path[5] == '/' || path[5] == '\0');
+}
+
+// A stream over a copy of `data` that the stream owns and frees on fclose,
+// so a buffer the next synthesis on this thread refills cannot change what an
+// open stream still reads.
+static FILE* memstream_of(const char* data, size_t len) {
+    FILE* f = ::fmemopen(nullptr, len + 1, "w+");
+    if (f == nullptr) {
+        return nullptr;
+    }
+    if (len > 0 && ::fwrite(data, 1, len, f) != len) {
+        ::fclose(f);
+        return nullptr;
+    }
+    ::rewind(f);
+    return f;
+}
+
+// power.rs's answer for `/sys/class/power_supply/<supply>/<attribute>`: the
+// battery and AC state the engine is told through BatteryManager, or -1 for a
+// node this machine would not have. Handed over by the Rust side
+// (`bionic::system_path_overrides`) rather than linked by name, so the native
+// archives still link where the Rust crate is not part of the program.
+using PowerSupplyReader = long (*)(const char* path, char* buf, size_t cap);
+static std::atomic<PowerSupplyReader> g_power_supply_reader{nullptr};
+
+// ---------- Native /proc process enumeration
 //
 // The engine's anticheat lists /proc and reads each /proc/<pid>/cmdline to scan
 // running processes for cheat tools, plus /proc/self/fd and /proc/self/auxv.
-// Those were the only reads still falling through to linprocfs. Served here from
-// FreeBSD's own `kern.proc` sysctls and `elf_aux_info`, so the port needs no
-// /compat/linux mount at all. This is NOT faking a process list: it reports the
-// same real processes linprocfs would, so the anticheat's scan sees exactly what
-// it saw before and behaves identically. Gated on INTOXICATED_FAKE_PROC, and kept
+// Served here from FreeBSD's own `kern.proc` sysctls and `elf_aux_info`, so the
+// port needs no Linux procfs at all. This is NOT faking a process list: it
+// reports the real processes, so the anticheat's scan sees the same thing a
+// Linux procfs would show it. Gated on INTOXICATED_FAKE_PROC, and kept
 // entirely off the real-directory path RbxStorage's content cache walks -- that
 // path (the one the 304 dirent bug lived on) is untouched; a synthetic dir is a
 // distinct, registered object `s_readdir`/`s_closedir` recognise by pointer.
@@ -381,7 +421,6 @@ static const char* synth_proc_bin(const char* path, size_t* out_len) {
     if (path == nullptr || std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
-    path = strip_compat_prefix(path);
     static thread_local char buf[8192];
     if (std::strcmp(path, "/proc/self/auxv") == 0) {
         *out_len = intoxicated_proc_auxv(buf, sizeof buf);
@@ -410,7 +449,7 @@ static DIR* synth_opendir(const char* path) {
     if (path == nullptr || std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
-    const char* p = strip_compat_prefix(path);
+    const char* p = path;
     SynthDir* sd = nullptr;
     if (std::strcmp(p, "/proc") == 0 || std::strcmp(p, "/proc/") == 0) {
         sd = new SynthDir();
@@ -562,7 +601,7 @@ char* s_realpath(const char* path, char* resolved) {
         //
         // This is exactly what feeds Roblox's cURL-based HTTP stack the
         // CA-bundle path (`./exe/cacert.pem`, resolved once per connection
-        // going by `CORDIAL_TRACE_PATHS=1`): confirmed live under lldb with a
+        // going by `INTOXICATED_TRACE_PATHS=1`): confirmed live under lldb with a
         // breakpoint on this function — `resolved` is null, the host
         // `realpath` call mallocs, and the pointer it returns is the exact
         // address that later faults on the `HttpClient` thread with
@@ -596,7 +635,7 @@ char* s_realpath(const char* path, char* resolved) {
 // about than it knew about glibc's, and libroblox.so imports no `malloc` or
 // `free` and exports none either -- so there is no block the runtime could obtain
 // that the engine's `free` would accept, and refusing is the only answer that
-// is both safe and true. Both used to fall through `symtab.rs`'s Generic path
+// is both safe and true. Both used to fall through the symbol table's Generic path
 // straight to libc.so.7.
 //
 // The idea and the audit that found these two come from upstream cordial's
@@ -683,27 +722,76 @@ ssize_t s_readlink(const char* path, char* buf, size_t n) {
 }
 
 #if defined(__FreeBSD__)
-/// Normalise a path the engine may present either as the Android form
-/// (`/proc/self/status`) or as the already-redirected linprocfs form
-/// (`/compat/linux/proc/self/status`) — the latter happens when the engine's
-/// anti-cheat `realpath()`s the node first and then opens the resolved path, which
-/// otherwise slips past every `/proc`/`/sys` synth matcher below and reads the raw
-/// FreeBSD linprocfs (full of ZFS mounts, FreeBSD status fields, host map paths).
-/// Returns the `/proc…`/`/sys…` suffix in that case, else the path unchanged.
-static const char* strip_compat_prefix(const char* path) {
-    static const char kPfx[] = "/compat/linux";
-    const size_t kLen = sizeof(kPfx) - 1;
-    if (path && std::strncmp(path, kPfx, kLen) == 0 &&
-        (std::strncmp(path + kLen, "/proc", 5) == 0 ||
-         std::strncmp(path + kLen, "/sys", 4) == 0)) {
-        return path + kLen;
-    }
-    return path;
+/// This process as Linux's /proc/self/stat and /proc/self/status report it,
+/// from `kern.proc.pid`: sizes, thread count, CPU times in USER_HZ (100)
+/// ticks, faults, process group and session, start time since boot.
+struct SelfFacts {
+    unsigned long vsize = 0;
+    long rss_pages = 0;
+    long text_pages = 0, data_pages = 0;
+    int threads = 1;
+    long utime = 0, stime = 0, cutime = 0, cstime = 0;
+    unsigned long minflt = 0, majflt = 0, cminflt = 0, cmajflt = 0;
+    int pgrp = 0, sid = 0, nice = 0, cpu = 0;
+    unsigned long long start_ticks = 0;
+};
+
+static long user_hz_ticks(const struct timeval& tv) {
+    return static_cast<long>(tv.tv_sec) * 100 + static_cast<long>(tv.tv_usec) / 10000;
 }
 
+static SelfFacts self_facts() {
+    SelfFacts f;
+    struct kinfo_proc kp;
+    size_t len = sizeof kp;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(getpid())};
+    if (sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len < sizeof kp) {
+        return f;
+    }
+    f.vsize = static_cast<unsigned long>(kp.ki_size);
+    f.rss_pages = static_cast<long>(kp.ki_rssize);
+    f.text_pages = static_cast<long>(kp.ki_tsize);
+    f.data_pages = static_cast<long>(kp.ki_dsize) + static_cast<long>(kp.ki_ssize);
+    f.threads = kp.ki_numthreads;
+    f.utime = user_hz_ticks(kp.ki_rusage.ru_utime);
+    f.stime = user_hz_ticks(kp.ki_rusage.ru_stime);
+    f.cutime = user_hz_ticks(kp.ki_rusage_ch.ru_utime);
+    f.cstime = user_hz_ticks(kp.ki_rusage_ch.ru_stime);
+    f.minflt = static_cast<unsigned long>(kp.ki_rusage.ru_minflt);
+    f.majflt = static_cast<unsigned long>(kp.ki_rusage.ru_majflt);
+    f.cminflt = static_cast<unsigned long>(kp.ki_rusage_ch.ru_minflt);
+    f.cmajflt = static_cast<unsigned long>(kp.ki_rusage_ch.ru_majflt);
+    f.pgrp = kp.ki_pgid;
+    f.sid = kp.ki_sid;
+    f.nice = kp.ki_nice;
+    f.cpu = kp.ki_lastcpu;
+    struct timeval boot {};
+    size_t blen = sizeof boot;
+    if (sysctlbyname("kern.boottime", &boot, &blen, nullptr, 0) == 0) {
+        long long d = (static_cast<long long>(kp.ki_start.tv_sec) - boot.tv_sec) * 100 +
+                      (static_cast<long long>(kp.ki_start.tv_usec) - boot.tv_usec) / 10000;
+        f.start_ticks = d > 0 ? static_cast<unsigned long long>(d) : 0;
+    }
+    return f;
+}
+
+/// /proc/self/stat in Linux's 52-field layout, under the package name the
+/// rest of the synthesis uses. Fields Linux hides from other processes
+/// (code and stack addresses, signal bitmaps) are 0.
+static const char* proc_self_stat() {
+    static thread_local char buf[512];
+    const SelfFacts f = self_facts();
+    std::snprintf(buf, sizeof buf,
+        "%ld (com.roblox.client) R %ld %d %d 0 -1 4194560 %lu %lu %lu %lu %ld %ld %ld %ld %d %d %d 0 %llu %lu %ld "
+        "18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        static_cast<long>(getpid()), static_cast<long>(getppid()), f.pgrp, f.sid, f.minflt, f.cminflt,
+        f.majflt, f.cmajflt, f.utime, f.stime, f.cutime, f.cstime, 20 + f.nice, f.nice, f.threads,
+        f.start_ticks, f.vsize, f.rss_pages, f.cpu);
+    return buf;
+}
 /// A synthetic Android `/proc/self/mounts`, served ONLY when `INTOXICATED_FAKE_PROC`
 /// is set. The engine's anti-tamper reads `/proc/self/mounts` (confirmed by
-/// `CORDIAL_TRACE_PATHS`), and the real FreeBSD ZFS mount table -- `zroot/ROOT
+/// `INTOXICATED_TRACE_PATHS`), and the real FreeBSD ZFS mount table -- `zroot/ROOT
 /// ... zfs`, `/dev/gpt/efiboot0 vfat` -- is a plain "this is not Android" tell
 /// that no `ro.product.*` / `Build.*` value can hide, because it is the mount
 /// table, not a device string. This deliberately shapes `/proc` to satisfy that
@@ -713,10 +801,29 @@ static const char* synth_proc_content(const char* path) {
     if (std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
-    path = strip_compat_prefix(path);
+    // /proc/self/stat: read several times a second in game (through
+    // `__open_2`), for its CPU times and thread count. Real values.
+    if (is_self_file(path, "stat")) {
+        return proc_self_stat();
+    }
+    // /proc/self/statm: read about 18 times a second in game for the
+    // resident size. Linux's seven page counts: size, resident, shared,
+    // text, lib (always 0), data + stack, dirty (always 0).
+    if (is_self_file(path, "statm")) {
+        static thread_local char statm[160];
+        const SelfFacts f = self_facts();
+        std::snprintf(statm, sizeof statm, "%lu %ld 0 %ld 0 %ld 0\n", f.vsize / 4096, f.rss_pages,
+                      f.text_pages, f.data_pages);
+        return statm;
+    }
+    // Read once by the allocator to learn whether the kernel overcommits.
+    // FreeBSD does by default (vm.overcommit 0), which is Linux's 0.
+    if (std::strcmp(path, "/proc/sys/vm/overcommit_memory") == 0) {
+        return "0\n";
+    }
     // The process cmdline. On Android a Roblox process's cmdline is its package
     // name, "com.roblox.client"; the client's real cmdline is "cordial-run ...",
-    // and the engine reads /proc/<pid>/cmdline (seen in CORDIAL_TRACE_PATHS as
+    // and the engine reads /proc/<pid>/cmdline (seen in INTOXICATED_TRACE_PATHS as
     // /proc/0/cmdline and /proc/self/cmdline). An anti-tamper that checks "is my
     // process the Roblox package?" fails on the binary's name. Serve the package
     // name instead. (Single arg, no trailing NUL: the reader uses the byte count
@@ -775,61 +882,60 @@ static const char* synth_proc_content(const char* path) {
     }
     // /proc/self/status. The engine parses `State:` and `Threads:` from it (binary
     // carries "State: ", "Threads8", "Threads16", ...) and anti-tamper reads
-    // `TracerPid:` here to detect a debugger. FreeBSD's /compat/linux/proc/self/
-    // status is absent/wrong (confirmed: the engine builds this path and gets
-    // nothing), so a reader sees no State/Threads/TracerPid. Serve a Linux/Android
-    // status with TracerPid:0 (not traced), State:R, a plausible thread count, and
-    // the real pids. Static buffer filled once.
+    // `TracerPid:` here to detect a debugger. FreeBSD has no Linux procfs, so
+    // without this a reader sees no State/Threads/TracerPid. Serve a Linux/Android
+    // status with TracerPid:0 (not traced), State:R, the real pids, and the real
+    // sizes and thread count, which /proc/self/stat reports as well and the two
+    // must agree on.
     if (std::strcmp(path, "/proc/self/status") == 0 ||
         (std::strncmp(path, "/proc/", 6) == 0 &&
          std::strcmp(path + std::strlen(path) - 7, "/status") == 0)) {
-        static char status_buf[2048];
-        static bool status_filled = false;
-        if (!status_filled) {
-            long pid = static_cast<long>(getpid());
-            long ppid = static_cast<long>(getppid());
-            std::snprintf(status_buf, sizeof status_buf,
-                "Name:\tcom.roblox.client\n"
-                "Umask:\t0077\n"
-                "State:\tR (running)\n"
-                "Tgid:\t%ld\n"
-                "Ngid:\t0\n"
-                "Pid:\t%ld\n"
-                "PPid:\t%ld\n"
-                "TracerPid:\t0\n"
-                "Uid:\t10234\t10234\t10234\t10234\n"
-                "Gid:\t10234\t10234\t10234\t10234\n"
-                "FDSize:\t512\n"
-                "Groups:\t3003 9997 20234 50234\n"
-                "VmPeak:\t 3200000 kB\n"
-                "VmSize:\t 2800000 kB\n"
-                "VmRSS:\t  520000 kB\n"
-                "Threads:\t42\n"
-                "SigQ:\t0/12000\n"
-                "SigPnd:\t0000000000000000\n"
-                "SigBlk:\t0000000000000000\n"
-                "SigIgn:\t0000000000000000\n"
-                "SigCgt:\t0000000000000000\n"
-                "CapInh:\t0000000000000000\n"
-                "CapPrm:\t0000000000000000\n"
-                "CapEff:\t0000000000000000\n"
-                "CapBnd:\t0000000000000000\n"
-                "Seccomp:\t0\n"
-                "Cpus_allowed:\tffff\n"
-                "Cpus_allowed_list:\t0-15\n"
-                "Mems_allowed:\t1\n"
-                "Mems_allowed_list:\t0\n",
-                pid, pid, ppid);
-            status_filled = true;
-        }
+        static thread_local char status_buf[2048];
+        long pid = static_cast<long>(getpid());
+        long ppid = static_cast<long>(getppid());
+        const SelfFacts f = self_facts();
+        const unsigned long vm_kb = f.vsize / 1024;
+        const unsigned long rss_kb = static_cast<unsigned long>(f.rss_pages) * 4;
+        std::snprintf(status_buf, sizeof status_buf,
+            "Name:\tcom.roblox.client\n"
+            "Umask:\t0077\n"
+            "State:\tR (running)\n"
+            "Tgid:\t%ld\n"
+            "Ngid:\t0\n"
+            "Pid:\t%ld\n"
+            "PPid:\t%ld\n"
+            "TracerPid:\t0\n"
+            "Uid:\t10234\t10234\t10234\t10234\n"
+            "Gid:\t10234\t10234\t10234\t10234\n"
+            "FDSize:\t512\n"
+            "Groups:\t3003 9997 20234 50234\n"
+            "VmPeak:\t%8lu kB\n"
+            "VmSize:\t%8lu kB\n"
+            "VmRSS:\t%8lu kB\n"
+            "Threads:\t%d\n"
+            "SigQ:\t0/12000\n"
+            "SigPnd:\t0000000000000000\n"
+            "SigBlk:\t0000000000000000\n"
+            "SigIgn:\t0000000000000000\n"
+            "SigCgt:\t0000000000000000\n"
+            "CapInh:\t0000000000000000\n"
+            "CapPrm:\t0000000000000000\n"
+            "CapEff:\t0000000000000000\n"
+            "CapBnd:\t0000000000000000\n"
+            "Seccomp:\t0\n"
+            "Cpus_allowed:\tffff\n"
+            "Cpus_allowed_list:\t0-15\n"
+            "Mems_allowed:\t1\n"
+            "Mems_allowed_list:\t0\n",
+            pid, pid, ppid, vm_kb, vm_kb, rss_kb, f.threads);
         return status_buf;
     }
     // /proc/meminfo. The engine sizes memory from `MemTotal` (its allocator
     // arenas and the texture-streaming budget) and `build_user_agent` reports it
-    // as the device's RAM. linprocfs would answer this; synthesising it from
-    // `hw.physmem` is what lets the port need no `/compat/linux` mount at all,
-    // and it fixes the `0MB` the User-Agent reported when the linprocfs read was
-    // missed. Real numbers, filled once: installed RAM does not change mid-run.
+    // as the device's RAM. Synthesised from `hw.physmem` and the page counts,
+    // which is what lets the port need no Linux procfs at all, and what fixed
+    // the `0MB` the User-Agent reported while nothing answered this read.
+    // Real numbers, filled once: installed RAM does not change mid-run.
     if (std::strcmp(path, "/proc/meminfo") == 0) {
         static char meminfo_buf[512];
         static bool meminfo_filled = false;
@@ -931,8 +1037,8 @@ static const char* synth_proc_content(const char* path) {
 
 #if defined(__FreeBSD__)
 /// Android-ise `/proc/self/maps`, served only under `INTOXICATED_FAKE_PROC`. The
-/// engine reads its own memory map, and the real one names `/compat/linux/usr/
-/// lib64/libc.so`, the raw-mmap'd `libroblox.so` from `~/.cache`, and the
+/// engine reads its own memory map, and the real one names FreeBSD's loader and
+/// libc, the raw-mmap'd `libroblox.so` from `~/.cache`, and the
 /// `cordial-run` binary -- every line a "not Android" tell. This reads the real
 /// map and rewrites only the path column, keeping every address, so anything that
 /// cross-checks an address against the map still matches. The same exception
@@ -942,15 +1048,14 @@ static const char* synth_proc_content(const char* path) {
 /// the engine polls `scaling_cur_freq` hundreds of times a session, so what the
 /// server's device-health report sees is a "device" whose CPU frequency, core
 /// topology and battery are all unreadable: a tell no `ro.product.*` value can
-/// cover, and the mirror of the `/proc/self/mounts` case. Under Linuxulator the
-/// same binary reads a real linsysfs; native FreeBSD gets nothing. Served only
+/// cover, and the mirror of the `/proc/self/mounts` case. FreeBSD has no sysfs,
+/// so without this every one of these reads fails. Served only
 /// under `INTOXICATED_FAKE_PROC`, the same env gate and exception as the /proc fakes.
 /// Values model a 16-core x86_64 Android device (what the client reports elsewhere).
 static const char* synth_sys_content(const char* path) {
     if (path == nullptr || std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
-    path = strip_compat_prefix(path);
     if (std::strncmp(path, "/sys/devices/system/cpu/", 24) == 0) {
         if (std::strstr(path, "/cpufreq/") != nullptr) {
             if (std::strstr(path, "time_in_state") != nullptr) {
@@ -975,16 +1080,17 @@ static const char* synth_sys_content(const char* path) {
             return "0-15\n";
         }
     }
-    if (std::strstr(path, "/sys/class/power_supply/") != nullptr) {
-        if (std::strstr(path, "capacity") != nullptr) {
-            return "87\n";
+    if (std::strncmp(path, "/sys/class/power_supply/", 24) == 0) {
+        // What power.rs tells the engine through BatteryManager, as sysfs
+        // reads it: a desktop has no battery and is on AC, a laptop has its
+        // real capacity and state. A node that machine would not have is
+        // absent, and the read fails as it would on Linux.
+        static thread_local char supply[128];
+        PowerSupplyReader read = g_power_supply_reader.load(std::memory_order_acquire);
+        if (read != nullptr && read(path, supply, sizeof supply) >= 0) {
+            return supply;
         }
-        if (std::strstr(path, "status") != nullptr) {
-            return "Charging\n";
-        }
-        if (std::strstr(path, "present") != nullptr) {
-            return "1\n";
-        }
+        return nullptr;
     }
     return nullptr;
 }
@@ -1008,24 +1114,82 @@ static intoxicated::maps::Sources maps_sources() {
     return *g_maps_sources;
 }
 
-static std::string build_synth_maps(const char* real) {
+/// This process's map in Linux's /proc/self/maps layout, built from FreeBSD's
+/// `kern.proc.vmmap`: `start-end perms offset major:minor inode`, then from
+/// column 73 the file's path, or `[stack]` for the stack that grows down.
+static std::string native_maps() {
     std::string out;
-    FILE* src = ::fopen(real, "r");
-    if (!src) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, static_cast<int>(getpid())};
+    size_t len = 0;
+    if (sysctl(mib, 4, nullptr, &len, nullptr, 0) != 0 || len == 0) {
         return out;
     }
-    const intoxicated::maps::Sources sources = maps_sources();
-    out.reserve(1 << 16);
-    char line[1024];
-    while (std::fgets(line, sizeof line, src)) {
-        out += intoxicated::maps::rewrite_line(line, sources);
+    len += len / 3;  // the map can grow between the two calls
+    std::vector<char> buf(len);
+    if (sysctl(mib, 4, buf.data(), &len, nullptr, 0) != 0) {
+        return out;
     }
-    ::fclose(src);
+    out.reserve(len / 4);
+    for (size_t off = 0; off + offsetof(struct kinfo_vmentry, kve_path) <= len;) {
+        const auto* kve = reinterpret_cast<const struct kinfo_vmentry*>(buf.data() + off);
+        if (kve->kve_structsize <= 0) {
+            break;
+        }
+        off += static_cast<size_t>(kve->kve_structsize);
+        const int t = kve->kve_type;
+        const bool file = t == KVME_TYPE_VNODE && kve->kve_path[0] != '\0';
+        const bool shared = (t == KVME_TYPE_VNODE && (kve->kve_flags & KVME_FLAG_COW) == 0) ||
+                            t == KVME_TYPE_DEVICE || t == KVME_TYPE_PHYS || t == KVME_TYPE_SG ||
+                            t == KVME_TYPE_MGTDEVICE;
+        const dev_t dev = file ? static_cast<dev_t>(kve->kve_vn_fsid) : 0;
+        char head[160];
+        int n = std::snprintf(head, sizeof head, "%08lx-%08lx %c%c%c%c %08llx %02x:%02x %llu ",
+                              static_cast<unsigned long>(kve->kve_start),
+                              static_cast<unsigned long>(kve->kve_end),
+                              (kve->kve_protection & KVME_PROT_READ) ? 'r' : '-',
+                              (kve->kve_protection & KVME_PROT_WRITE) ? 'w' : '-',
+                              (kve->kve_protection & KVME_PROT_EXEC) ? 'x' : '-', shared ? 's' : 'p',
+                              file ? static_cast<unsigned long long>(kve->kve_offset) : 0ULL,
+                              static_cast<unsigned>(major(dev) & 0xfff), static_cast<unsigned>(minor(dev) & 0xff),
+                              file ? static_cast<unsigned long long>(kve->kve_vn_fileid) : 0ULL);
+        if (n <= 0 || static_cast<size_t>(n) >= sizeof head) {
+            continue;
+        }
+        std::string line(head, static_cast<size_t>(n));
+        const char* name = file ? kve->kve_path : (kve->kve_flags & KVME_FLAG_GROWS_DOWN) ? "[stack]" : nullptr;
+        if (name != nullptr) {
+            while (line.size() < 72) {
+                line += ' ';
+            }
+            line += ' ';
+            line += name;
+        }
+        line += '\n';
+        out += line;
+    }
     return out;
 }
 
-static FILE* synth_maps(const char* real) {
-    std::string out = build_synth_maps(real);
+static std::string build_synth_maps() {
+    std::string out;
+    const std::string real = native_maps();
+    if (real.empty()) {
+        return out;
+    }
+    const intoxicated::maps::Sources sources = maps_sources();
+    out.reserve(real.size());
+    size_t pos = 0;
+    while (pos < real.size()) {
+        size_t nl = real.find('\n', pos);
+        size_t end = nl == std::string::npos ? real.size() : nl + 1;
+        out += intoxicated::maps::rewrite_line(real.substr(pos, end - pos), sources);
+        pos = end;
+    }
+    return out;
+}
+
+static FILE* synth_maps() {
+    std::string out = build_synth_maps();
     if (std::getenv("INTOXICATED_DUMP_SYNTHMAPS")) {
         if (FILE* d = ::fopen("/tmp/intoxicated_synthmaps.txt", "w")) {
             ::fwrite(out.data(), 1, out.size(), d);
@@ -1077,7 +1241,7 @@ static int fd_from_bytes(const char* data, size_t len) {
 /// open/openat that reaches a path we Android-ise — `open("/proc/self/maps")`,
 /// but also `openat(dirfd, "/proc/self/maps", …)` with a real dirfd, which the
 /// engine's anti-cheat uses and which otherwise skipped the synth and read the
-/// real linprocfs map (full of `/home/.cache`, `cordial-run`, `dconf` tells).
+/// real map (full of `/home/.cache`, `cordial-run`, `dconf` tells).
 /// `path` is the original request (pre-remap); `host_flags` are post-translation
 /// FreeBSD open flags. Returns a ready fd, or -1 to fall through to a real open.
 // Linux filesystem magics. A synthetic `/proc` or `/sys` fd is a plain regular
@@ -1137,11 +1301,8 @@ static int try_synth_fd(const char* path, int host_flags) {
         synthfd_tag(fd, INTOXICATED_SYSFS_MAGIC);
         return fd;
     }
-    if (std::getenv("INTOXICATED_FAKE_PROC") != nullptr &&
-        std::strcmp(strip_compat_prefix(path), "/proc/self/maps") == 0) {
-        char _mb[PATH_MAX];
-        const char* mreal = remap(strip_compat_prefix(path), _mb, sizeof _mb);
-        std::string m = build_synth_maps(mreal ? mreal : path);
+    if (fake_proc_on() && is_self_maps(path)) {
+        std::string m = build_synth_maps();
         if (!m.empty()) {
             int fd = fd_from_bytes(m.data(), m.size());
             synthfd_tag(fd, INTOXICATED_PROC_SUPER_MAGIC);
@@ -1187,7 +1348,7 @@ int s_fstatfs(int fd, void* out) {
 }
 
 int s_statfs(const char* path, void* out) {
-    const char* sp = strip_compat_prefix(path);
+    const char* sp = path;
     if (std::strncmp(sp, "/proc", 5) == 0)
         return intoxicated_fill_linux_statfs(INTOXICATED_PROC_SUPER_MAGIC, nullptr, out);
     if (std::strncmp(sp, "/sys", 4) == 0)
@@ -1224,25 +1385,27 @@ FILE* s_fopen(const char* path, const char* mode) {
         size_t blen = 0;
         if (const char* bsynth = synth_proc_bin(path, &blen)) {
             trace("fopen", path, "synth-proc-bin");
-            return ::fmemopen(const_cast<char*>(bsynth), blen, "r");
+            return memstream_of(bsynth, blen);
         }
     }
     if (const char* synth = synth_proc_content(path)) {
         trace("fopen", path, "synth-android");
-        return ::fmemopen(const_cast<char*>(synth), std::strlen(synth), "r");
+        return memstream_of(synth, std::strlen(synth));
     }
     if (const char* ssynth = synth_sys_content(path)) {
         trace("fopen", path, "synth-sys");
-        return ::fmemopen(const_cast<char*>(ssynth), std::strlen(ssynth), "r");
+        return memstream_of(ssynth, std::strlen(ssynth));
     }
-    if (std::getenv("INTOXICATED_FAKE_PROC") != nullptr &&
-        std::strcmp(strip_compat_prefix(path), "/proc/self/maps") == 0) {
-        char _mb[PATH_MAX];
-        const char* mreal = remap(strip_compat_prefix(path), _mb, sizeof _mb);
-        if (FILE* f = synth_maps(mreal ? mreal : path)) {
+    if (fake_proc_on() && is_self_maps(path)) {
+        if (FILE* f = synth_maps()) {
             trace("fopen", path, "synth-maps");
             return f;
         }
+    }
+    if (proc_answered_only_here(path)) {
+        errno = ENOENT;
+        trace("fopen", path, "null (not synthesised)");
+        return nullptr;
     }
 #endif
     REMAP(path);
@@ -1253,7 +1416,7 @@ FILE* s_fopen(const char* path, const char* mode) {
 
 /// `open` is variadic: the mode argument exists only for `O_CREAT`/`O_TMPFILE`.
 /// Reading it unconditionally would walk the register save area for an argument
-/// the caller never pushed, which is the mistake that makes `CORDIAL_TRACE=1`
+/// the caller never pushed, which is the mistake that makes `INTOXICATED_TRACE=1`
 /// abort the engine.
 ///
 /// On FreeBSD the flags are the engine's *Linux* O_ bits, and the test for
@@ -1285,7 +1448,7 @@ int s_open(const char* path, int flags, ...) {
     // Serve the same synthetic /proc content `s_fopen` does, but through the raw
     // `open()` path: an anti-tamper that reads /proc/self/{maps,mounts,cmdline}
     // with open()+read() instead of fopen() otherwise gets the real FreeBSD
-    // procfs here (full of /compat/linux, ~/.cache, cordial-run tells). Only the
+    // procfs here (full of ~/.cache and cordial-run tells). Only the
     // read path is synthesised; a writing/creating open falls through.
     {
         int sfd = try_synth_fd(path, flags);
@@ -1293,6 +1456,11 @@ int s_open(const char* path, int flags, ...) {
             trace_i("open", path, sfd);
             return sfd;
         }
+    }
+    if (proc_answered_only_here(path)) {
+        errno = ENOENT;
+        trace_i("open", path, -1);
+        return -1;
     }
 #endif
     REMAP(path);
@@ -1311,7 +1479,7 @@ int s_open(const char* path, int flags, ...) {
 ///
 /// **It was not path-translated.** Every other path-taking call here is; this
 /// one went straight to the host with whatever the engine built, and because it
-/// was not in the table it did not appear in `CORDIAL_TRACE_PATHS=1` output
+/// was not in the table it did not appear in `INTOXICATED_TRACE_PATHS=1` output
 /// either. A trace that cannot see a call is not evidence the call did not
 /// happen, and a conclusion in flag-init.md §23.2 -- "storage is never
 /// attempted, 19,296 path calls and none of them `rbx-storage`" -- was drawn
@@ -1402,13 +1570,18 @@ int s_openat(int dirfd, const char* path, int flags, ...) {
     // Serve synth /proc even with a real dirfd and an absolute path: the engine's
     // anti-cheat reads /proc/self/maps via openat(dirfd, "/proc/self/maps", …),
     // which never reached the AT_FDCWD→s_open synth above and so got the real
-    // host-leaking linprocfs map. Check the original (pre-remap) path.
+    // host-leaking map. Check the original (pre-remap) path.
     {
         int sfd = try_synth_fd(path, flags);
         if (sfd >= 0) {
             trace_i("openat", path, sfd);
             return sfd;
         }
+    }
+    if (proc_answered_only_here(path)) {
+        errno = ENOENT;
+        trace_i("openat", path, -1);
+        return -1;
     }
 #endif
     REMAP(path);
@@ -1422,6 +1595,30 @@ int s_openat(int dirfd, const char* path, int flags, ...) {
 #endif
     trace_i("openat", real, r);
     return r;
+}
+
+/// FORTIFY's `open(path, flags)`, which bionic's headers route an `open`
+/// with no mode to. It gets everything `open` does: the root-file hiding, the
+/// Linux flag translation, the synthetic /proc and /sys and the path rewrite.
+/// (The fixed ABI table's `__open_2`, which this replaces for the engine, only
+/// rewrote the path, so the engine's root check reached /usr/bin/su through
+/// it, and its /proc reads skipped the synthesis.) A flag word that asks for a
+/// mode cannot come from a correct caller; it is given 0.
+extern "C" void intoxicated_set_power_supply_reader(long (*read)(const char*, char*, size_t)) {
+#if defined(__FreeBSD__)
+    g_power_supply_reader.store(read, std::memory_order_release);
+#else
+    (void)read;
+#endif
+}
+
+extern "C" int intoxicated_open_2(const char* path, int flags) {
+#if defined(__FreeBSD__)
+    if (intoxicated_fbsd_open_takes_mode(flags) != 0) {
+        return s_open(path, flags, 0u);
+    }
+#endif
+    return s_open(path, flags);
 }
 
 int s_faccessat(int dirfd, const char* path, int mode, int flags) {

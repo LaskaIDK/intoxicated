@@ -19,8 +19,8 @@
 // what it was actually asked to do, so it is also an answer to "what does it
 // do first" in every trace this produces.
 //
-// Gated behind `CORDIAL_TRACE_THREADS=1`, matching `CORDIAL_TRACE_PATHS` and
-// `CORDIAL_TRACE_PROPS`: off by default, and a plain `fprintf(stderr, …)` per
+// Gated behind `INTOXICATED_TRACE_THREADS=1`, matching `INTOXICATED_TRACE_PATHS` and
+// `INTOXICATED_TRACE_PROPS`: off by default, and a plain `fprintf(stderr, ...)` per
 // creation, not the `printf`-to-stdout libjnivm uses — §29's own instrument
 // warning about the two streams buffering differently under redirection
 // applies here as much as it did there.
@@ -194,8 +194,8 @@ extern "C" int cordial_pthread_create(pthread_t* thread, const pthread_attr_t* a
     return rc;
 }
 
-/// Turn on the thread-creation log. `CORDIAL_TRACE_THREADS=1` — see the file
-/// comment for why this is a separate flag from `CORDIAL_TRACE_PATHS` rather
+/// Turn on the thread-creation log. `INTOXICATED_TRACE_THREADS=1` -- see the file
+/// comment for why this is a separate flag from `INTOXICATED_TRACE_PATHS` rather
 /// than folding into it.
 extern "C" void cordial_set_thread_trace(int on) {
     g_trace = on != 0;

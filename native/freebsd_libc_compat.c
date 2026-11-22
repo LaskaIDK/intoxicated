@@ -19,6 +19,9 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <locale.h>
+#include <math.h>
+#include <xlocale.h>
 
 // glibc's locale-aware MB_CUR_MAX accessor. bionic exports it too; FreeBSD does
 // not, but its MB_CUR_MAX macro yields the same value for the current locale.
@@ -52,6 +55,153 @@ long long bionic_llroundl(__float128 x) {
         return (long long)(1ULL << 63);
     }
     return (long long)r;
+}
+
+// powl, fmal and strtold_l cross the same boundary, so they take and return
+// the binary128 bionic passes, as __float128, like roundl above. FreeBSD has
+// no binary128 maths library; each is computed here in binary128 where that
+// can be done exactly, and through the host's x87 version (64-bit mantissa)
+// with the result widened exactly where it cannot.
+
+// x - x is 0 only for a finite x: inf - inf and NaN - NaN are NaN.
+static int bionic_ld_finite(__float128 x) { return x - x == 0; }
+
+// 10^n, exact for 0 <= n <= 48 (5^48 < 2^113), by repeated squaring.
+static __float128 bionic_ld_pow10(int n) {
+    __float128 r = 1, b = 10;
+    for (; n > 0; n >>= 1, b *= b) {
+        if (n & 1) r *= b;
+    }
+    return r;
+}
+
+// An integer exponent of modest size is raised by repeated squaring in
+// binary128, which is exact while the intermediate values fit 113 bits
+// (powers of ten up to 10^48, of two everywhere) and otherwise off by a few
+// units in the 113th bit. Everything else goes through the host powl.
+__float128 bionic_powl(__float128 x, __float128 y) {
+    __float128 ay = y < 0 ? -y : y;
+    if (bionic_ld_finite(x) && ay <= 4096 && (__float128)(long long)ay == ay) {
+        long long n = (long long)ay;
+        __float128 r = 1, b = x;
+        for (; n > 0; n >>= 1, b *= b) {
+            if (n & 1) r *= b;
+        }
+        return y < 0 ? 1 / r : r;
+    }
+    return (__float128)powl((long double)x, (long double)y);
+}
+
+// a * b as p + e exactly (Dekker's product with Veltkamp's split at 57
+// bits), for operands far enough from overflow that the split cannot
+// overflow.
+static void bionic_ld_two_prod(__float128 a, __float128 b, __float128 *p, __float128 *e) {
+    const __float128 split = 144115188075855873.0Q;  // 2^57 + 1
+    __float128 t = split * a;
+    __float128 ah = t - (t - a), al = a - ah;
+    t = split * b;
+    __float128 bh = t - (t - b), bl = b - bh;
+    *p = a * b;
+    *e = ((ah * bh - *p) + ah * bl + al * bh) + al * bl;
+}
+
+// a * b + c with one rounding in all but the rarest double-rounding cases:
+// the exact product (p + e) and the exact sum (s + t) of p and c, then
+// s + (t + e). Infinities, NaNs and products near the overflow threshold take
+// the plain expression, which is what IEEE prescribes for them anyway.
+__float128 bionic_fmal(__float128 a, __float128 b, __float128 c) {
+    const __float128 big = 1.0e4000Q;
+    __float128 aa = a < 0 ? -a : a, ab = b < 0 ? -b : b;
+    if (!bionic_ld_finite(a) || !bionic_ld_finite(b) || !bionic_ld_finite(c) || aa > big || ab > big) {
+        return a * b + c;
+    }
+    __float128 p, e;
+    bionic_ld_two_prod(a, b, &p, &e);
+    if (!bionic_ld_finite(p)) {
+        return a * b + c;
+    }
+    __float128 s = p + c;
+    __float128 bb = s - p;
+    __float128 t = (p - (s - bb)) + (c - bb);
+    __float128 r = s + (t + e);
+    // An exact zero keeps the sign IEEE gives a * b + c.
+    return r == 0 ? p + c : r;
+}
+
+// Decimal text in the form [sign] digits [. digits] [e [sign] digits] with
+// at most 34 significant digits and a power of ten within 10^+-48 converts
+// exactly: the digits fit 113 bits, the power is exact, and one
+// multiplication or division rounds once (Clinger's fast path). Anything
+// else (more digits, larger exponents, hexadecimal, inf, nan, a locale whose
+// decimal point is not '.') is the host's x87 parse, widened exactly.
+// Returns 1 and sets *out when the fast path applies to [s, end).
+static int bionic_ld_parse_exact(const char *s, const char *end, __float128 *out) {
+    while (s < end && (*s == ' ' || (*s >= '\t' && *s <= '\r'))) s++;
+    int neg = 0;
+    if (s < end && (*s == '+' || *s == '-')) neg = *s++ == '-';
+    unsigned __int128 m = 0;
+    int digits = 0, frac = 0, seen = 0, point = 0, trailing = 0;
+    for (; s < end; s++) {
+        if (*s == '.' && !point) {
+            point = 1;
+            continue;
+        }
+        if (*s < '0' || *s > '9') break;
+        seen = 1;
+        if (*s == '0' && digits == 0) {
+            if (point) frac++;
+            continue;  // leading zeros carry no significance
+        }
+        if (*s == '0') {
+            trailing++;  // zeros held back until a nonzero digit follows
+            if (point) frac++;
+            continue;
+        }
+        for (; trailing > 0; trailing--) {
+            if (++digits > 34) return 0;
+            m *= 10;
+        }
+        if (++digits > 34) return 0;
+        m = m * 10 + (unsigned)(*s - '0');
+        if (point) frac++;
+    }
+    if (!seen) return 0;
+    long e10 = trailing;  // held-back zeros are a power of ten
+    if (s < end && (*s == 'e' || *s == 'E')) {
+        s++;
+        int eneg = 0;
+        if (s < end && (*s == '+' || *s == '-')) eneg = *s++ == '-';
+        if (s >= end || *s < '0' || *s > '9') return 0;
+        long x = 0;
+        for (; s < end && *s >= '0' && *s <= '9'; s++) {
+            if (x < 100000) x = x * 10 + (*s - '0');
+        }
+        e10 += eneg ? -x : x;
+    }
+    if (s != end) return 0;
+    e10 -= frac;
+    __float128 v = (__float128)m;  // exact: m < 10^34 < 2^113
+    if (m == 0) {
+        *out = neg ? -0.0Q : 0.0Q;
+        return 1;
+    }
+    if (e10 > 48 || e10 < -48) return 0;
+    v = e10 >= 0 ? v * bionic_ld_pow10((int)e10) : v / bionic_ld_pow10((int)-e10);
+    *out = neg ? -v : v;
+    return 1;
+}
+
+__float128 bionic_strtold_l(const char *s, char **end, locale_t loc) {
+    char *stop = NULL;
+    long double host = strtold_l(s, &stop, loc);
+    if (end) *end = stop;
+    const struct lconv *lc = localeconv_l(loc);
+    __float128 exact;
+    if (stop != s && lc && lc->decimal_point && strcmp(lc->decimal_point, ".") == 0 &&
+        bionic_ld_parse_exact(s, stop, &exact)) {
+        return exact;
+    }
+    return (__float128)host;
 }
 
 // ── posix_fallocate on ZFS ──────────────────────────────────────────────────

@@ -4028,3 +4028,16 @@ Fix pieces:
 VERIFIED: Brookhaven (free, placeId 4924922222), CORDIAL_FAKE_PROC=1, trap ON:
 session alive & onSessionHeartbeat at engine t=202s, world rendered, NO 304 — matching
 mocktail. CORDIAL_SYSCALL_TRAP=off is the control.
+
+## Raw syscall sites are discovered, not tabled
+The site list in native/syscall_trap.c used to be a hardcoded table for one build, so
+every Roblox update silently broke the fix (`[rawsys] neutralised 0/40`, 304 back).
+Now crates/cordial-runtime/src/syscall_sites.rs finds the sites in the file at load:
+it reads the ELF section headers, linear-sweeps every SHF_EXECINSTR section with the
+iced-x86 decoder and keeps each decoded SYSCALL (a byte scan for 0f 05 would also hit
+immediates and displacements). The list is cached per GNU build-id in
+$XDG_CACHE_HOME/intoxicated/syscall-sites/<build-id>.txt and passed to
+cordial_install_raw_syscall_trap(base, vaddrs, count), which still checks each site
+reads 0f 05 before patching. 2.748.1527: 16 sites, identical to llvm-objdump's; the
+scan takes about 0.3 s in release, a cache hit well under 1 ms. A failed discovery
+prints `[rawsys] WARNING ... anticheat kicks (304) likely` and the client still starts.

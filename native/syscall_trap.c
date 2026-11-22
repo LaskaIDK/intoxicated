@@ -32,9 +32,10 @@
 // `CORDIAL_RX_TEXT` downgrade), and only rewrites addresses that still read as
 // `0f 05`, reporting any that do not.
 //
-// `CORDIAL_SYSCALL_TRAP=off` disables the whole thing (control). The address
-// table is specific to this libroblox build; a different build needs it
-// regenerated (tools/find_raw_syscalls, from llvm-objdump -d).
+// `CORDIAL_SYSCALL_TRAP=off` disables the whole thing (control). The sites are
+// not listed here: they move with every Roblox build, so the loader finds them
+// in the library file at load (crates/cordial-runtime/src/syscall_sites.rs) and
+// passes the list in.
 #if defined(__FreeBSD__)
 
 #include <errno.h>
@@ -48,22 +49,6 @@
 // The libc `syscall()` the engine imports: a Linux-number -> FreeBSD translator.
 // Returns libc convention (value, or -1 with errno set to a *Linux* errno).
 extern long bionic_syscall(long number, ...);
-
-// Raw-syscall instruction virtual addresses in libroblox.so 2.748.1527
-// (build-id 00ce2627eafafafe6257fdf5a544879fa2da7424), from
-//   llvm-objdump -d --no-show-raw-insn libroblox.so | grep -E ':\s+syscall$'
-// 16 sites in this build against 40 in 2.738.0.1397: the seven gettid sites
-// are unchanged in shape, the obfuscated gateway is down from 33 to nine.
-// Virtual addresses == runtime offset from the load base (first PT_LOAD at
-// vaddr 0). Each is verified to still read `0f 05` before it is touched.
-static const unsigned long CORDIAL_RAW_SYSCALL_VADDRS[] = {
-    0x2b8ecbbUL, 0x2b8ecdeUL, 0x2b8eeadUL, 0x2b8eefcUL,
-    0x2b8ef26UL, 0x2b8efabUL, 0x2b8f439UL, 0x636de4aUL,
-    0x636debeUL, 0x636df68UL, 0x636ee4dUL, 0x636ef38UL,
-    0x636f008UL, 0x636f093UL, 0x636fc05UL, 0x63705bdUL,
-};
-#define CORDIAL_RAW_SYSCALL_COUNT \
-    (sizeof(CORDIAL_RAW_SYSCALL_VADDRS) / sizeof(CORDIAL_RAW_SYSCALL_VADDRS[0]))
 
 static struct sigaction g_prev_sigill;
 static unsigned char g_seen[512];
@@ -126,11 +111,14 @@ static void cordial_raw_syscall_handler(int sig, siginfo_t* si, void* ucv) {
 }
 
 // Patch libroblox's raw `syscall` sites to `ud2` and install the trap. `base` is
-// the library's load base (lib.base() on the Rust side). Must be called while
-// the text mapping is still writable. Returns the number of sites patched, or
-// -1 if the handler could not be installed. No-op (returns 0) under
-// CORDIAL_SYSCALL_TRAP=off.
-int cordial_install_raw_syscall_trap(unsigned long base) {
+// the library's load base (lib.base() on the Rust side); `vaddrs` holds `count`
+// site virtual addresses, which for this library (first PT_LOAD at vaddr 0) are
+// offsets from `base`. Each is verified to still read `0f 05` before it is
+// touched. Must be called while the text mapping is still writable. Returns the
+// number of sites patched, or -1 if the handler could not be installed. No-op
+// (returns 0) under CORDIAL_SYSCALL_TRAP=off.
+int cordial_install_raw_syscall_trap(unsigned long base, const unsigned long* vaddrs,
+                                     size_t count) {
     const char* off = getenv("CORDIAL_SYSCALL_TRAP");
     if (off && strcmp(off, "off") == 0) {
         fprintf(stderr, "[rawsys] disabled (CORDIAL_SYSCALL_TRAP=off)\n");
@@ -148,8 +136,8 @@ int cordial_install_raw_syscall_trap(unsigned long base) {
     }
 
     int patched = 0, mismatch = 0;
-    for (size_t i = 0; i < CORDIAL_RAW_SYSCALL_COUNT; i++) {
-        unsigned char* p = (unsigned char*)(uintptr_t)(base + CORDIAL_RAW_SYSCALL_VADDRS[i]);
+    for (size_t i = 0; i < count; i++) {
+        unsigned char* p = (unsigned char*)(uintptr_t)(base + vaddrs[i]);
         if (p[0] == 0x0f && p[1] == 0x05) {
             p[1] = 0x0b;  // 0f 05 (syscall) -> 0f 0b (ud2)
             patched++;
@@ -160,14 +148,14 @@ int cordial_install_raw_syscall_trap(unsigned long base) {
             if (getenv("CORDIAL_TRACE_RAWSYS")) {
                 fprintf(stderr,
                         "[rawsys] site %zu @%#lx reads %02x %02x, not a syscall; skipped\n",
-                        i, base + CORDIAL_RAW_SYSCALL_VADDRS[i], p[0], p[1]);
+                        i, base + vaddrs[i], p[0], p[1]);
             }
         }
     }
     fprintf(stderr,
             "[rawsys] neutralised %d/%zu raw syscall sites (base=%#lx%s)\n",
-            patched, CORDIAL_RAW_SYSCALL_COUNT, base,
-            mismatch ? ", some sites did not match — table may be stale for this build" : "");
+            patched, count, base,
+            mismatch ? ", some sites did not read 0f 05 and were skipped" : "");
     return patched;
 }
 

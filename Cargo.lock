@@ -345,6 +345,7 @@ dependencies = [
  "cordial-shell",
  "cordial-update",
  "gtk4",
+ "iced-x86",
  "libmimalloc-sys",
  "serde_json",
  "ureq",
@@ -1056,6 +1057,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "707114b52a152fa7bdb290cd7cd5912d9467273b6d74e21b8d81aca1f8533f6b"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "iced-x86"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
+dependencies = [
+ "lazy_static",
 ]
 
 [[package]]

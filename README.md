@@ -51,7 +51,8 @@ does.
 The headline port work: Roblox's anticheat kicks for **reason 304** on FreeBSD,
 because `libroblox.so` makes raw kernel-ABI syscalls the bionic setup can't route
 cleanly. Intoxicated patches every raw syscall site in the engine to `ud2` (16 in
-Roblox 2.748.1527; the table in `native/syscall_trap.c` is per build) and catches
+Roblox 2.748.1527; the sites are found automatically at load by disassembling the
+library, and cached per build in `~/.cache/intoxicated/syscall-sites/`) and catches
 the resulting `SIGILL`, routing each through `bionic_syscall`, so the anticheat
 stops seeing the thing it was killing the client for. That fix is what makes any
 of the rest matter.

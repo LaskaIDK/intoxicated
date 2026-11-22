@@ -55,3 +55,7 @@ zbus = { version = "5.18.0", features = ["blocking"] }
 # `mi_option_get`/`mi_option_set`/`mi_version`, which is the shape the option
 # dump in the DFLog line implies the engine queries by.
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+# syscall_sites decodes libroblox's code to find its raw `syscall`
+# instructions. Decoder only: no formatter, encoder or instruction tables.
+# syscall_sites::DECODER names this version in its cache files.
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder"] }

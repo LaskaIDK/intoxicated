@@ -1854,9 +1854,18 @@ fn main() -> ExitCode {
     #[cfg(target_os = "freebsd")]
     unsafe {
         extern "C" {
-            fn cordial_install_raw_syscall_trap(base: usize) -> i32;
+            fn cordial_install_raw_syscall_trap(
+                base: usize,
+                vaddrs: *const core::ffi::c_ulong,
+                count: usize,
+            ) -> i32;
         }
-        let n = cordial_install_raw_syscall_trap(lib.base());
+        // The sites move with every Roblox build: find them in the file
+        // (cached per build-id) rather than trusting a fixed list.
+        let sites = cordial_runtime::syscall_sites::for_load(
+            &std::path::Path::new(&opt.lib_dir).join(&opt.library),
+        );
+        let n = cordial_install_raw_syscall_trap(lib.base(), sites.as_ptr(), sites.len());
         println!("  [rawsys] install_raw_syscall_trap -> {n}");
     }
 

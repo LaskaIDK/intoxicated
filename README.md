@@ -17,32 +17,23 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.gg/qJzU3Xfr9b">
-    <img src="https://img.shields.io/badge/Discord-cordial%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white"
-         alt="Cordial / Intoxicated Discord">
-  </a>
-</p>
-
-<p align="center">
-  Bugs and feature requests for the FreeBSD port go on
-  <a href="https://github.com/neoppix/intoxicated/issues">this repo's issues</a>,
-  not in chat, so they don't get lost. The <a href="https://discord.gg/qJzU3Xfr9b">cordial
-  Discord</a> is the shared community for both.
+  Bugs and feature requests go on
+  <a href="https://github.com/neoppix/intoxicated/issues">this repo's issues</a>.
 </p>
 
 <p align="center"><em>A hobby project, not a commercial one. Please don't DMCA it.</em></p>
 
-## What it is 
+## What it is
 
 Intoxicated loads Roblox's official **Android x86-64** engine directly on FreeBSD
-through cordial's purpose-built runtime: the AOSP bionic linker, a bionic/libc
-shim, a JNI VM in place of Android's, and a framework layer that answers the
-client's calls.
+through its own runtime: the AOSP bionic linker, a bionic-to-FreeBSD libc shim, a
+JNI VM (libjnivm) in place of Android's, and a framework layer that answers the
+engine's calls into Android.
 
 **It runs native, all the way down.** The `cordial-run` binary is a native
 FreeBSD ELF, not a linuxulator program. The graphics go through native FreeBSD
 Vulkan or GLES2. The input goes through native X11. And `libroblox.so` itself, the
-Linux/Android engine, is loaded and executed by cordial's **own** bionic linker as
+Linux/Android engine, is loaded and executed by the AOSP bionic linker as
 native FreeBSD code, with FreeBSD-specific shims wherever the two ABIs disagree
 (syscalls, `pthread`, `environ`, `/proc`, futexes). Nothing emulates Roblox and
 nothing runs it under the Linux ABI. It talks to your GPU the way any native app

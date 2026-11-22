@@ -72,8 +72,13 @@ Linux-compat filesystem mount to set up. Verified: a run makes **0** reads under
 **1. Prerequisites** (as root):
 
 ```sh
-# Rust, native X11, native Vulkan loader, jq (the launcher edits flags.json)
-pkg install rust libX11 libXi libXinerama vulkan-loader jq
+# Build tools, native X11, native Vulkan loader, epoll for the engine's event
+# loop, and jq (the launcher edits flags.json)
+pkg install git rust cmake pkgconf libepoll-shim libX11 libXi libXinerama vulkan-loader jq
+
+# Audio: at least one of these. PulseAudio is what most desktops run; the
+# others are picked up automatically if their headers are present at build time.
+pkg install pulseaudio             # or: pipewire, alsa-lib
 
 # Native GPU driver (this is what provides the real Vulkan ICD)
 pkg install nvidia-driver          # NVIDIA; use the Mesa drivers for AMD/Intel
@@ -122,8 +127,9 @@ only if it is missing so a value you set by hand wins:
 - `FIntRenderForceVideoMemorySize` raises the Android build's fixed 64 MB video
   memory budget to 1.5 GiB. `INTOXICATED_VIDEO_MEMORY=<bytes>` or `=off`.
 
-A new Roblox build can need new symbols and a regenerated syscall table before it
-loads; if `intoxicated` reports `cannot locate symbol`, that is what happened.
+A new Roblox build can import symbols Intoxicated does not answer yet; if
+`intoxicated` reports `cannot locate symbol`, that is what happened. The raw
+syscall sites the anticheat fix needs are found automatically for every build.
 
 ## Status: early, but it plays
 

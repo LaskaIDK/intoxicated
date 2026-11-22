@@ -614,6 +614,12 @@ std::atomic<void (*)()> g_identity_logout_sink{nullptr};
 // flag here and does its work from the looper thread, which is the thread every
 // other native call in this process is made from.
 std::atomic<void (*)(const char*)> g_app_ready_sink{nullptr};
+
+// `HOME_PAGE_INTERACTIVE`, the same shape as `APP_READY` above. `deeplink.rs`
+// holds a join link back until this fires: on 2.748 a `Linking.detectURL`
+// published before the signed-in home page is up is not acted on, and every
+// later one is ignored too (measured; see `deeplink.rs`).
+std::atomic<void (*)()> g_home_interactive_sink{nullptr};
 } // namespace
 
 jlong identity_user_id() {
@@ -956,6 +962,11 @@ public:
         if (kind == "APP_READY") {
             if (auto* sink = g_app_ready_sink.load(std::memory_order_acquire)) {
                 sink(payload.c_str());
+            }
+        }
+        if (kind == "HOME_PAGE_INTERACTIVE") {
+            if (auto* sink = g_home_interactive_sink.load(std::memory_order_acquire)) {
+                sink();
             }
         }
     }
@@ -1522,6 +1533,11 @@ extern "C" void cordial_identity_set_sinks(void (*on_login)(const char*),
 /// be mistaken for "the engine never called".
 extern "C" void cordial_app_ready_set_sink(void (*on_ready)(const char*)) {
     cordial::g_app_ready_sink.store(on_ready, std::memory_order_release);
+}
+
+/// Where `HOME_PAGE_INTERACTIVE` is reported, or null to stop reporting it.
+extern "C" void cordial_home_interactive_set_sink(void (*on_home)()) {
+    cordial::g_home_interactive_sink.store(on_home, std::memory_order_release);
 }
 
 namespace cordial {

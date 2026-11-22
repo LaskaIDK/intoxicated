@@ -4604,7 +4604,9 @@ fn main() -> ExitCode {
                                         // before `StartLuaAppDM`, which is
                                         // where `ActivityNativeMain` consults
                                         // `isColdStartDeeplinkToGame()` on
-                                        // Android.
+                                        // Android. Since 2.748 the publish
+                                        // itself waits for the home page;
+                                        // `deeplink::deliver` says why.
                                         if let Some(url) = &opt.join_url {
                                             let outcome =
                                                 cordial_runtime::deeplink::deliver(lib, url);
@@ -5218,6 +5220,7 @@ fn main() -> ExitCode {
                                                 // clipboard's but after the
                                                 // same precondition holds.
                                                 cordial_runtime::webview::arm(|name| lib.symbol(name));
+                                                cordial_runtime::deeplink::arm_live(lib);
                                                 // Same precondition, same
                                                 // moment: the bus exists, so
                                                 // the outbound half of

@@ -214,7 +214,16 @@ fn handle(line: &str) -> String {
             None => "err natives <java/class/Name>".into(),
         },
         "loopers" => loopers_line(),
-        "move" => match (num(it.next()), num(it.next())) {
+        // `buslast <id>`, `bussub <id>` and `deeplink <url>`: the engine's
+        // message bus, read and written from the looper the way
+        // `deeplink::tick` does it. What a join link publishes and what the
+        // Play button publishes could not be compared without them; see
+        // `deeplink::dev_request`.
+        "buslast" | "bussub" | "deeplink" => {
+            let rest: Vec<&str> = it.collect();
+            crate::deeplink::dev_request(verb, &rest.join(" "))
+        }
+        "move" =>match (num(it.next()), num(it.next())) {
             (Some(x), Some(y)) => {
                 push(Cmd::Move { x, y });
                 "ok".into()

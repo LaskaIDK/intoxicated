@@ -81,10 +81,14 @@
 //! Cordial says which parameter stopped it and warns that the link is not going
 //! to reach an experience, rather than waiting for the silence to speak.
 //!
-//! **Not verified: an actual join.** Reaching `Game.launch` is the engine
-//! asking to launch an experience; whether it then joins one needs a signed-in
-//! account, and no account was used here. Every run above ends at
-//! `app ready: Landing`, which is where a signed-out client belongs.
+//! **On 2.748.1527 that stopped joining, and the publish now waits.** The
+//! delivery above is still the one that works, but made at cold start it no
+//! longer joins, and a `JNIBaseUrlProtocol.init` call this module used to make
+//! left the engine ignoring every link for the rest of the run. [`deliver`] has
+//! the measurements and `docs/analysis/deep-links.md` §5.1 the whole table. A
+//! join is now verified, signed in, by the engine's own join line: three cold
+//! launches out of three, with `CORDIAL_DEEPLINK_COLD_START=1` (the old path) as
+//! the control that stays on the home page.
 //!
 //! **The URL is hostile input.** It arrives from a browser, which got it from a
 //! page, which got it from anywhere. It is length-capped, checked for one of
@@ -614,7 +618,7 @@ fn percent_decode(s: &str) -> Result<String, String> {
 ///
 /// Deliberately not a verdict on whether the link worked. Nothing at this point
 /// in a launch knows that: the app shell does not exist yet, and the answer
-/// arrives at `APP_READY`, which is [`tick`]'s job to report. An enum that said
+/// arrives once the home page is up, which is [`tick`]'s job to report. An enum that said
 /// "not handled" here would be a lie with a thirty-second head start on the
 /// truth, and that is exactly the shape of report this path exists to avoid.
 #[derive(Debug, PartialEq, Eq)]
@@ -622,8 +626,9 @@ pub enum Outcome {
     /// A `maybeHandleColdStartProtocolLaunch` claimed the URL outright. Nothing
     /// further is published and nothing further is expected.
     Claimed(&'static str),
-    /// On the engine's message bus. Whether the app shell acts on it is
-    /// reported later, by [`tick`].
+    /// Waiting for the signed-in home page, or (with
+    /// `CORDIAL_DEEPLINK_COLD_START=1`) already on the engine's message bus.
+    /// Whether the app shell acts on it is reported later, by [`tick`].
     Published,
     /// The build exports none of it — a Roblox update moved the natives, which
     /// is a different problem from a link nobody wanted.
@@ -632,16 +637,36 @@ pub enum Outcome {
 
 /// Hand the URL to the engine.
 ///
-/// Called during bring-up rather than after the app shell settles. That is
-/// measured rather than assumed: publishing at cold start produces nothing
-/// immediately and a `Game.launch` by the first `APP_READY`, so the bus holds
-/// the message until there is something to act on it. Publishing again after
-/// the shell is up produces a *second* `Game.launch` with a second
-/// `joinAttemptId`, so it is done once, here.
+/// Called during bring-up, after `nativeAppBridgeV2InitWithParams` for the same
+/// reason the cookie restore is: the protocol machinery it talks to does not
+/// exist until that call has built it. The two `maybeHandleColdStartProtocolLaunch`
+/// natives are asked here, because they are cold-start natives.
 ///
-/// Placed after `nativeAppBridgeV2InitWithParams` for the same reason the
-/// cookie restore is: the protocol machinery it talks to does not exist until
-/// that call has built it.
+/// **Two things changed on 2.748.1527, and both were measured** with a tap on
+/// the bus (`devctl bussub`) rather than `getLastRaw`, which answers empty on
+/// this build for everything (see [`LAUNCHED`]).
+///
+/// *`JNIBaseUrlProtocol.init` is no longer called.* A client started without a
+/// link and given `Linking.detectURL` once the home page is interactive answers
+/// at once with `Linking.handleEngineURL` and `Game.launch` (`referralPage:
+/// DeepLink`) and joins, 2 of 2. A `--join-url` client given the same live
+/// publish at the same point answered with nothing at all, in every one of five
+/// runs that had made that call, and the difference is that one call; the loop
+/// below has the bisection. It is also
+/// why `CORDIAL_DEEPLINK_RETRY`'s forty re-publishes after `DID_LOG_IN` never
+/// produced a launch: nothing was listening any more.
+///
+/// *The publish waits for `HOME_PAGE_INTERACTIVE`.* It used to be made here, on
+/// the strength of a measurement on an older build: a cold-start publish
+/// produced a `Game.launch` by the first `APP_READY`. With the init left out
+/// it still does on 2.748 -- before `DID_LOG_IN` and before the app shell has
+/// finished starting -- and no join followed: in the one run tried, the client
+/// signed in again and sat on the home page.
+/// So the link is held, and [`tick`] publishes it once, when the signed-in home
+/// page says it is interactive.
+///
+/// `CORDIAL_DEEPLINK_COLD_START=1` is the control: it restores both, the init
+/// and the cold-start publish, and changes nothing else.
 ///
 /// Everything below [`translate`] works on the translated link rather than the
 /// one that arrived, which is deliberate: a desktop link's `gameinfo` ticket
@@ -704,15 +729,33 @@ pub fn deliver(lib: linker::Library, url: &JoinUrl) -> Outcome {
         probe(lib);
     }
 
-    // `init(Context)` first on each class that has one. Whether it is required
-    // before `maybeHandleColdStartProtocolLaunch` is not established; it is
+    // `init(Context)` first on each class that has one, except
+    // `JNIBaseUrlProtocol`'s. Whether either is required before
+    // `maybeHandleColdStartProtocolLaunch` is not established; they were
     // driven because a native that needs setting up and did not get it is the
-    // kind of silence this path cannot afford, and because a failure here is
-    // printed rather than assumed away.
+    // kind of silence this path cannot afford.
+    //
+    // **`JNIBaseUrlProtocol.init` is what broke join links on 2.748.1527**,
+    // measured by leaving each call out in turn and publishing the same link
+    // live after the home page was interactive: with every cold-start native
+    // called, nothing answered; with `JNIBaseUrlProtocol.init` alone left out,
+    // `Linking.handleEngineURL` and `Game.launch` followed and the client
+    // joined; with only `JNIWebLoginProtocol.init` left out, nothing answered
+    // again. After that one call the engine takes a `Linking.detectURL` and
+    // never acts on it, for the rest of the run. Nothing else in Cordial calls
+    // it, which is why the Play button kept working on the same launches. Why
+    // it does that is not established; that it does is. `maybeHandle…` on the
+    // same class is still asked, and still answers false for a game link.
+    let cold_start = cold_start_path();
     let mut any_surface = false;
     for (class, tag) in [(BASE_URL, "JNIBaseUrlProtocol"), (WEB_LOGIN, "JNIWebLoginProtocol")] {
         let sym = format!("Java_{}_init", class.replace('/', "_"));
-        if let Some(f) = lib.symbol(&sym) {
+        if class == BASE_URL && !cold_start {
+            println!(
+                "[deeplink] not calling {tag}.init: on this engine it stops every later link \
+                 being acted on (CORDIAL_DEEPLINK_COLD_START=1 calls it)"
+            );
+        } else if let Some(f) = lib.symbol(&sym) {
             match linker::game_activity::protocol_init(f, class) {
                 Ok(()) => println!("[deeplink] {tag}.init ok"),
                 Err(e) => println!("[deeplink] {tag}.init failed: {e}"),
@@ -745,104 +788,338 @@ pub fn deliver(lib: linker::Library, url: &JoinUrl) -> Outcome {
     // `experiences/start?`, carrying `placeid`, `linkCode`, `accessCode`,
     // `launchData` and the rest — so the URL is parsed inside the engine and
     // Cordial does not have to understand it.
-    if publish_url(lib, url, "cold start") {
+    //
+    // Not yet, though: see this function's doc for why the publish waits for
+    // the home page. The control publishes here, as this used to.
+    if lib.symbol("Java_com_roblox_universalapp_messagebus_MessageBus_publishRaw").is_some() {
         any_surface = true;
+    }
+    if cold_start && publish_url(lib, url, "cold start, CORDIAL_DEEPLINK_COLD_START") {
+        PUBLISHED.store(1, std::sync::atomic::Ordering::Release);
     }
 
     if !any_surface {
         return Outcome::NoSurface;
     }
 
-    // Reading the result back is deferred, not the publish. The bus takes the
-    // message at cold start and the app shell acts on it when it comes up, so
-    // the answer does not exist yet at this point in the sequence; [`tick`]
-    // reports it once `APP_READY` arrives.
     arm(lib, url);
-    println!("[deeplink] handed to the engine; the app shell will act on it when it starts");
+    if !cold_start {
+        println!(
+            "[deeplink] holding the link until the home page is interactive; it is published \
+             once, then"
+        );
+    }
     Outcome::Published
 }
 
-/// The link, waiting for something to confirm the engine acted on it.
+/// `CORDIAL_DEEPLINK_COLD_START=1` -- deliver the way Cordial did before
+/// 2.748: `JNIBaseUrlProtocol.init` called, and the link published at cold
+/// start. The control for both of [`deliver`]'s changes; see its doc.
+fn cold_start_path() -> bool {
+    std::env::var_os("CORDIAL_DEEPLINK_COLD_START").is_some()
+}
+
+/// The link, waiting to be published and then for something to confirm the
+/// engine acted on it.
 ///
 /// A `Mutex` rather than a channel because there is exactly one of these per
 /// process and it is consumed once: the looper takes it, reports, and leaves
-/// `None` behind, so the second and third `APP_READY` of an ordinary launch
-/// (`PlatformAccountRouter`, `Startup`, `Landing` — all three fire) cannot
-/// report the same link three times.
+/// `None` behind, so a second `HOME_PAGE_INTERACTIVE` -- coming back to the
+/// home page after leaving the game -- cannot publish the same link again.
 static ARMED: std::sync::Mutex<Option<(linker::Library, JoinUrl)>> = std::sync::Mutex::new(None);
 
-/// Set by the engine's own `APP_READY`, read by the looper thread.
-static APP_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many times the link has been put on the bus. One, normally; more only
+/// under `CORDIAL_DEEPLINK_RETRY`, and never once [`LAUNCHED`] is set.
+static PUBLISHED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Retry bookkeeping for `CORDIAL_DEEPLINK_RETRY`. The cold-start publish can
-/// land before sign-in completes, in which case the app shell ignores it and the
-/// join is lost. Because that failure produces no launch, re-publishing cannot
-/// double a join, so we retry with a backoff until it takes.
-static DEEPLINK_RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Set by the engine's own `HOME_PAGE_INTERACTIVE`, read by the looper thread.
+static HOME_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set by the engine's `APP_READY Landing`: the signed-out page, where a join
+/// cannot proceed and the link waits for a sign-in.
+static LANDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set when the app shell publishes `Game.launch`, seen through Cordial's own
+/// subscription to it.
+///
+/// A subscription rather than `MessageBus.getLastRaw`, which is what this used
+/// to read, because on 2.748.1527 `getLastRaw` answers empty for every id
+/// tried: `Game.launch` after a Play press that joined, and `Linking.detectURL`
+/// immediately after Cordial itself published one. So it could not tell a
+/// launch from no launch. A subscriber does not change the join -- Play from
+/// the experience page joined with it in place, 2 of 2.
+static LAUNCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `Game.launch` payload, kept for `CORDIAL_DEEPLINK_PROBE` only. It names
+/// the place and a join attempt id the engine minted.
+static LAUNCH_PAYLOAD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Whether the `Game.launch` subscription is live. Re-publishing is only ever
+/// allowed when it is, because without it a launch could not be seen and a
+/// retry could double a join.
+static LAUNCH_TAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When the verdict clock started: the first tick with the link on the bus and
+/// the home page up.
+static VERDICT_FROM: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Bookkeeping for `CORDIAL_DEEPLINK_RETRY`'s once-a-second re-publish.
 static DEEPLINK_LAST_RETRY: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
-/// The engine's thread calls this from inside its own notification callback, so
-/// it does nothing but raise a flag. Every JNI call this module makes is made
-/// from the looper thread, which is where [`tick`] runs.
-extern "C" fn on_app_ready(_state: *const std::ffi::c_char) {
-    APP_READY.store(true, std::sync::atomic::Ordering::Release);
+/// How long after the publish a `Game.launch` may take before the link is
+/// reported as not having reached an experience. Measured, it arrives inside
+/// the same publish call, so this is generous.
+const VERDICT_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The engine's thread calls these from inside its own callbacks, so they do
+/// nothing but raise a flag. Every JNI call this module makes is made from the
+/// looper thread, which is where [`tick`] runs.
+extern "C" fn on_app_ready(state: *const std::ffi::c_char) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: the engine passes a NUL-terminated string for the call.
+    if unsafe { std::ffi::CStr::from_ptr(state) }.to_bytes() == b"Landing" {
+        LANDING.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+extern "C" fn on_home_interactive() {
+    HOME_READY.store(true, std::sync::atomic::Ordering::Release);
+}
+
+extern "C" fn on_game_launch(json: *const std::ffi::c_char) {
+    if !json.is_null() && std::env::var_os("CORDIAL_DEEPLINK_PROBE").is_some() {
+        // SAFETY: the bus passes a NUL-terminated string for the call.
+        let s = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        *LAUNCH_PAYLOAD.lock().expect("no other thread panics holding this") = Some(s);
+    }
+    LAUNCHED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+unsafe extern "C" {
+    fn cordial_messagebus_subscribe(
+        f: *mut std::ffi::c_void,
+        message_id: *const std::ffi::c_char,
+        sink: Option<extern "C" fn(*const std::ffi::c_char)>,
+        err: *mut std::ffi::c_char,
+        n: usize,
+    ) -> std::ffi::c_int;
 }
 
 fn arm(lib: linker::Library, url: &JoinUrl) {
     *ARMED.lock().expect("no other thread panics holding this") = Some((lib, url.clone()));
     linker::game_activity::app_ready_set_sink(Some(on_app_ready));
+    linker::game_activity::home_interactive_set_sink(Some(on_home_interactive));
+
+    let Some(subscribe) = lib.symbol("Java_com_roblox_universalapp_messagebus_MessageBus_doSubscribeRaw")
+    else {
+        println!("[deeplink] MessageBus.doSubscribeRaw is not exported; a launch cannot be seen");
+        return;
+    };
+    let id = std::ffi::CString::new(GAME_LAUNCH).expect("literal");
+    let mut err = vec![0u8; 512];
+    // SAFETY: resolved under its own name, so it is the native the C side's
+    // signature describes; every buffer outlives the call.
+    let rc = unsafe {
+        cordial_messagebus_subscribe(
+            subscribe,
+            id.as_ptr(),
+            Some(on_game_launch),
+            err.as_mut_ptr().cast(),
+            err.len(),
+        )
+    };
+    if rc == 0 {
+        LAUNCH_TAP.store(true, std::sync::atomic::Ordering::Release);
+    } else {
+        let end = err.iter().position(|&b| b == 0).unwrap_or(err.len());
+        println!(
+            "[deeplink] could not subscribe to {GAME_LAUNCH} ({}); a launch cannot be seen",
+            String::from_utf8_lossy(&err[..end])
+        );
+    }
 }
 
-/// Called from the looper each pass. Does nothing at all until the engine has
-/// reported `APP_READY` and a link is waiting.
+/// The loaded engine, for the development control surface's bus verbs, which
+/// arrive long after [`deliver`]'s own `lib` argument has gone out of scope.
+static LIVE_LIB: std::sync::Mutex<Option<linker::Library>> = std::sync::Mutex::new(None);
+
+/// Called once from `load.rs`, once the message bus exists.
+pub fn arm_live(lib: linker::Library) {
+    *LIVE_LIB.lock().expect("no other thread panics holding this") = Some(lib);
+}
+
+type DevReply = std::sync::mpsc::Sender<String>;
+static DEV_QUEUE: std::sync::Mutex<Vec<(String, String, DevReply)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// `devctl`'s `buslast <id>`, `bussub <id>` and `deeplink <url>`, queued for
+/// the looper and answered from it. The bus is only ever touched from the
+/// looper thread here.
 ///
-/// This reports; it does not re-deliver. Publishing a second time produces a
-/// second `Game.launch` with a second `joinAttemptId` — measured — and two join
-/// attempts for one click is a worse failure than a slow one.
-pub fn tick() {
-    if !APP_READY.load(std::sync::atomic::Ordering::Acquire) {
+/// They are how the 2.748 join-link failure was found: `bussub` is a passive
+/// subscriber that reports what the engine publishes on an id, and `deeplink`
+/// publishes a link into a running client the way [`tick`] does, so the same
+/// publish can be compared across launches. `buslast` is `getLastRaw`, kept
+/// because on this build it answers empty and that is worth being able to
+/// check on the next one. `native/clipboard.cpp` keeps one subscription per
+/// id, so `bussub` on an id Cordial already listens to (`Game.launch` during a
+/// join link, `ExternalContentSharing.setClipboardText`) takes it over.
+pub fn dev_request(verb: &str, arg: &str) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    DEV_QUEUE
+        .lock()
+        .expect("no other thread panics holding this")
+        .push((verb.to_string(), arg.to_string(), tx));
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|_| "err the looper did not answer in 5 s".into())
+}
+
+fn dev_drain() {
+    let queued = std::mem::take(&mut *DEV_QUEUE.lock().expect("no other thread panics holding this"));
+    if queued.is_empty() {
         return;
     }
+    let lib = *LIVE_LIB.lock().expect("no other thread panics holding this");
+    for (verb, arg, reply) in queued {
+        let answer = match lib {
+            None => "err no engine armed yet".to_string(),
+            Some(lib) => dev_answer(lib, &verb, &arg),
+        };
+        let _ = reply.send(answer);
+    }
+}
+
+fn dev_answer(lib: linker::Library, verb: &str, arg: &str) -> String {
+    match verb {
+        "buslast" => {
+            match lib.symbol("Java_com_roblox_universalapp_messagebus_MessageBus_getLastRaw") {
+                None => "err getLastRaw is not exported".into(),
+                Some(f) => match read_last(f, arg.trim()) {
+                    None => "ok none".into(),
+                    Some(v) => format!("ok {v}"),
+                },
+            }
+        }
+        "bussub" => {
+            extern "C" fn sink(json: *const std::ffi::c_char) {
+                if json.is_null() {
+                    return;
+                }
+                // SAFETY: the bus passes a NUL-terminated string for the call.
+                let s = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy();
+                // Payloads can carry an identity or a private-server code, so
+                // the content is shown only when the probe is asked for.
+                if std::env::var_os("CORDIAL_DEEPLINK_PROBE").is_some() {
+                    println!("[devctl bus] payload {s}");
+                } else {
+                    println!("[devctl bus] a payload of {} bytes (CORDIAL_DEEPLINK_PROBE shows it)", s.len());
+                }
+            }
+            let Some(f) = lib.symbol("Java_com_roblox_universalapp_messagebus_MessageBus_doSubscribeRaw")
+            else {
+                return "err doSubscribeRaw is not exported".into();
+            };
+            let id = std::ffi::CString::new(arg.trim()).unwrap_or_default();
+            let mut err = vec![0u8; 512];
+            // SAFETY: resolved under its own name; buffers outlive the call.
+            let rc = unsafe {
+                cordial_messagebus_subscribe(f, id.as_ptr(), Some(sink), err.as_mut_ptr().cast(), err.len())
+            };
+            if rc == 0 { "ok subscribed".into() } else { "err subscribe failed".into() }
+        }
+        "deeplink" => match validate(arg.trim()) {
+            Ok(url) => {
+                if publish_url(lib, &url, "devctl") {
+                    "ok published".into()
+                } else {
+                    "err not published".into()
+                }
+            }
+            Err(e) => format!("err {e}"),
+        },
+        _ => "err unknown".into(),
+    }
+}
+
+/// Called from the looper each pass. Does nothing at all while no link is
+/// waiting, which is every ordinary launch.
+///
+/// Publishes the held link once, when the home page is interactive, then
+/// reports whether the app shell asked to launch an experience.
+///
+/// **One publish per click.** Publishing a second time produces a second
+/// `Game.launch` with a second `joinAttemptId` -- measured -- and two join
+/// attempts for one click is a worse failure than a slow one. The only
+/// re-publish is `CORDIAL_DEEPLINK_RETRY`'s, and it stops the moment a
+/// `Game.launch` is seen and never starts without a live subscription to see
+/// one with.
+pub fn tick() {
+    use std::sync::atomic::Ordering;
+    dev_drain();
     let taken = ARMED.lock().expect("no other thread panics holding this").take();
     let Some((lib, url)) = taken else { return };
+    let rearm = |lib, url| {
+        *ARMED.lock().expect("no other thread panics holding this") = Some((lib, url));
+    };
 
-    let launched = lib
-        .symbol("Java_com_roblox_universalapp_messagebus_MessageBus_getLastRaw")
-        .and_then(|f| read_last(f, GAME_LAUNCH));
-    // The payload names a place and carries a join attempt id the engine
-    // minted, so it is diagnostic output rather than something every launch
-    // should print.
-    if std::env::var_os("CORDIAL_DEEPLINK_PROBE").is_some() {
-        println!("[deeplink] (app ready) {GAME_LAUNCH} is: {launched:?}");
-    }
-
-    if launched.is_some() {
+    if LAUNCHED.load(Ordering::Acquire) {
+        if let Some(p) = LAUNCH_PAYLOAD.lock().expect("no other thread panics holding this").take() {
+            println!("[deeplink] {GAME_LAUNCH} is: {p}");
+        }
         println!(
-            "[deeplink] the app shell asked to launch an experience; the link reached the engine"
+            "[deeplink] the app shell asked to launch an experience ({GAME_LAUNCH}); the link \
+             reached the engine"
         );
         return;
     }
 
-    // Nothing launched. The cold-start publish can land before sign-in completes,
-    // in which case the app shell ignores it and the link is lost — the flaky-join
-    // race. With `CORDIAL_DEEPLINK_RETRY`, re-publish with a ~1s backoff until the
-    // now-signed-in shell accepts it. Safe: no launch means there is no join to
-    // duplicate, which is the exact case the "never re-deliver" rule guards. The
-    // default (report once, give up) is unchanged.
-    if std::env::var_os("CORDIAL_DEEPLINK_RETRY").is_some() {
+    if !HOME_READY.load(Ordering::Acquire) {
+        // Signed out. The link stays held: signing in brings the home page up,
+        // and that is when it goes.
+        if LANDING.swap(false, Ordering::AcqRel) && PUBLISHED.load(Ordering::Acquire) == 0 {
+            println!(
+                "[deeplink] the app shell is on the sign-in page; the link is held and will be \
+                 published once you are signed in and the home page is up"
+            );
+        }
+        rearm(lib, url);
+        return;
+    }
+
+    if PUBLISHED.load(Ordering::Acquire) == 0 {
+        PUBLISHED.store(1, Ordering::Release);
+        publish_url(lib, &url, "home page interactive");
+        rearm(lib, url);
+        return;
+    }
+
+    let now = std::time::Instant::now();
+    let since = *VERDICT_FROM
+        .lock()
+        .expect("no other thread panics holding this")
+        .get_or_insert(now);
+    if now.duration_since(since) < VERDICT_AFTER {
+        rearm(lib, url);
+        return;
+    }
+
+    // Nothing launched. `CORDIAL_DEEPLINK_RETRY` re-publishes once a second,
+    // forty times at most, and only while a launch could be seen: with no
+    // launch there is no join to duplicate, which is the case the
+    // one-publish rule guards.
+    if std::env::var_os("CORDIAL_DEEPLINK_RETRY").is_some() && LAUNCH_TAP.load(Ordering::Acquire) {
         const MAX_RETRIES: u32 = 40;
-        let n = DEEPLINK_RETRIES.load(std::sync::atomic::Ordering::Relaxed);
+        let n = PUBLISHED.load(Ordering::Acquire).saturating_sub(1);
         if n < MAX_RETRIES {
-            let now = std::time::Instant::now();
             let due = {
                 let mut last = DEEPLINK_LAST_RETRY
                     .lock()
                     .expect("no other thread panics holding this");
                 match *last {
-                    Some(t)
-                        if now.duration_since(t) < std::time::Duration::from_millis(1000) =>
-                    {
+                    Some(t) if now.duration_since(t) < std::time::Duration::from_millis(1000) => {
                         false
                     }
                     _ => {
@@ -852,29 +1129,29 @@ pub fn tick() {
                 }
             };
             if due {
-                publish_url(lib, &url, "post-app-ready retry");
-                DEEPLINK_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                println!(
-                    "[deeplink] re-published the link after app-ready (retry {}/{MAX_RETRIES}); \
-                     waiting for the signed-in app shell to accept it",
-                    n + 1
-                );
+                publish_url(lib, &url, "retry");
+                PUBLISHED.fetch_add(1, Ordering::AcqRel);
+                println!("[deeplink] re-published the link (retry {}/{MAX_RETRIES})", n + 1);
             }
-            // Keep it armed for the next looper pass.
-            *ARMED.lock().expect("no other thread panics holding this") = Some((lib, url));
+            rearm(lib, url);
             return;
         }
     }
 
-    if let Some(true) = cold_start_flag(lib) {
+    if !LAUNCH_TAP.load(Ordering::Acquire) {
+        println!(
+            "[deeplink] the link was published, and with no subscription to {GAME_LAUNCH} \
+             nothing here can say whether the app shell asked to launch an experience"
+        );
+    } else if let Some(true) = cold_start_flag(lib) {
         println!(
             "[deeplink] the engine registered a deep link, but has not asked to launch an \
              experience"
         );
     } else {
         println!(
-            "[deeplink] the app shell is up and nothing asked to launch an experience — this \
-             link did not reach an experience. Signing in is required before a join can proceed"
+            "[deeplink] the home page is up and nothing asked to launch an experience -- this \
+             link did not reach an experience"
         );
     }
 }

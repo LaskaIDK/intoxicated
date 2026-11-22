@@ -25,6 +25,11 @@ MessageBus.publishRaw("Linking.detectURL", "{\"url\":\"roblox://…\"}")
 after which the app shell answers on `Game.launch` with the place named in the
 link. Everything else that looked like the entry point is not.
 
+**On 2.748.1527 the delivery is the same and the moment is not** -- see §5.1.
+Published at cold start, as §5 describes, it no longer joins, and a
+`JNIBaseUrlProtocol.init` call Cordial used to make stops every later publish
+being acted on at all.
+
 ---
 
 ## 1. The engine asks for nothing
@@ -160,6 +165,68 @@ publishes once and reads back later rather than publishing twice.
 consults on Android between initialising the app bridge and starting the app
 shell, goes `false -> true` across the same delivery. It is a second, independent
 witness to the same event.
+
+### 5.1 What changed on 2.748.1527, measured signed in
+
+**Status:** established by running, 2026-11-22, on Roblox 2.748.1527 with a
+signed-in test account, against FRONTLINES (place 5938036553). The observable is
+the engine's own join line, `[intoxicated] game: joining server … of place …`,
+and a passive subscriber on the bus (`devctl bussub <id>`) rather than
+`getLastRaw`.
+
+**`MessageBus.getLastRaw` answers empty on this build for everything tried.**
+`Game.launch` read empty after a Play press that joined, and
+`Linking.detectURL` read empty immediately after Cordial published one. The
+"`Game.launch` before/after publishing" lines §5 quotes print `None` whatever
+happens, so they cannot tell a launch from no launch here. A subscriber can: it
+received the publish, and it does not disturb a join (Play joined with one in
+place).
+
+**The Play button publishes `Game.launch` too**, as
+`{"placeId":…,"joinAttemptOrigin":"ExperienceDetailsPage","joinAttemptId":…}`.
+A link that works publishes `Linking.handleEngineURL` (carrying the matched
+pattern and the link) and then `Game.launch` with `referralPage: "DeepLink"`,
+both inside the one `detectURL` publish.
+
+**A link published live works.** A client started without a link, given
+`Linking.detectURL` once the home page was interactive, answered with
+`handleEngineURL` and `Game.launch` and joined, 2 of 2. Lower-case `placeid`
+and camel-case `placeId` both worked; case is not the cause.
+
+**`JNIBaseUrlProtocol.init(Context)` is the cause of the silence.** Every
+`--join-url` launch made it, before the cold-start publish. Left out one call at
+a time, with the link held back and published live five seconds after
+`HOME_PAGE_INTERACTIVE`:
+
+| Cold-start natives called | Live publish answered |
+|---|---|
+| all four (both `init`s, both `maybeHandle…`) | nothing, 2 of 2, and 2 of 2 more that had also published at cold start |
+| none | `handleEngineURL`, `Game.launch`, joined |
+| both `maybeHandle…`, neither `init` | `handleEngineURL`, `Game.launch`, joined |
+| all but `JNIBaseUrlProtocol.init` | `handleEngineURL`, `Game.launch`, joined |
+| all but `JNIWebLoginProtocol.init` | nothing |
+
+Every row but the first is one run.
+
+After that one call the engine takes a `detectURL` and never acts on it, for
+the rest of the run. Nothing else in Cordial calls it, which is why the Play
+button kept working on the same launches, and why forty re-publishes after
+`DID_LOG_IN` (`CORDIAL_DEEPLINK_RETRY`) never produced a launch. Why it does
+that is **not established**.
+
+**A cold-start publish is now too early.** With the cold-start natives left out
+and the link published at cold start as §5 does, `Game.launch` did fire --
+before `DID_LOG_IN`, while the app shell was still starting -- and no join
+followed; the shell signed in again and sat on the home page. One run.
+
+**So Cordial now** skips `JNIBaseUrlProtocol.init`, still asks both
+`maybeHandle…` natives at cold start, holds the link, and publishes it once when
+`HOME_PAGE_INTERACTIVE` arrives, watching `Game.launch` through its own
+subscription. Three cold launches out of three joined, each with one
+`Game.launch` and one join line; a fourth, against place 11379739543, joined
+that place. The control, `CORDIAL_DEEPLINK_COLD_START=1` (the init and the
+cold-start publish restored, nothing else changed), stayed on the home page with
+nothing launched.
 
 ## 6. What the engine will not take: `roblox-player://`, and what is done about it
 
@@ -323,8 +390,10 @@ the other crate.
   sufficient one. The three siblings were published immediately after it in one
   run and produced no further `Game.launch`, which is consistent with detectURL
   having already done the work, and does not prove the others are inert.
-- That `JNIBaseUrlProtocol.init(Context)` needs calling at all. It is driven
-  with a bare object stand-in, succeeds, and asks nothing of it.
+- ~~That `JNIBaseUrlProtocol.init(Context)` needs calling at all. It is driven
+  with a bare object stand-in, succeeds, and asks nothing of it.~~ Answered on
+  2.748.1527, in the other direction: calling it is what stopped join links
+  working (§5.1), and it is no longer called.
 
 **Not established:**
 
@@ -332,7 +401,7 @@ the other crate.
   shell *asking*. A join needs a signed-in account, and no account was used —
   every run here ends at `app ready: Landing`, which is where a signed-out
   client belongs. This is the single largest gap and it cannot be closed without
-  an account.
+  an account. *Closed on 2.748.1527 with a signed-in test account; see §5.1.*
 - **Whether a translated desktop link joins without its `gameinfo` ticket.**
   Same gap, and it is the honest objection to §6.1: the ticket is dropped on the
   reasoning that this engine is the Android client and has none, which is an

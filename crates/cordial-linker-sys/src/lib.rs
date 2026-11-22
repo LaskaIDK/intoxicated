@@ -610,6 +610,7 @@ pub mod game_activity {
             n: usize,
         ) -> c_int;
         fn cordial_app_ready_set_sink(on_ready: Option<extern "C" fn(*const c_char)>);
+        fn cordial_home_interactive_set_sink(on_home: Option<extern "C" fn()>);
         fn cordial_report_battery_state_changed(
             f: *mut c_void,
             status: c_int,
@@ -1078,6 +1079,13 @@ pub mod game_activity {
         // SAFETY: the far side stores the pointer in an atomic and calls it
         // from the engine's thread; a null clears it.
         unsafe { cordial_app_ready_set_sink(on_ready) }
+    }
+
+    /// Install the sink `HOME_PAGE_INTERACTIVE` is reported to, or clear it.
+    /// Called on the engine's thread, from inside its own callback.
+    pub fn home_interactive_set_sink(on_home: Option<extern "C" fn()>) {
+        // SAFETY: as `app_ready_set_sink`.
+        unsafe { cordial_home_interactive_set_sink(on_home) }
     }
 
     /// Hand the framework layer the identity its Java mirrors answer from.

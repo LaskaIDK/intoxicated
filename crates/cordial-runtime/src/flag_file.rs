@@ -8,10 +8,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// `<profile>/flags.json`, unless `CORDIAL_FLAGS` names a file outright (a
+/// The variable that names the flags file outright.
+pub const PATH_VARIABLE: &str = "INTOXICATED_FLAGS";
+
+/// `<profile>/flags.json`, unless `INTOXICATED_FLAGS` names a file outright (a
 /// development switch: one file for every profile).
 pub fn path_in(profile_dir: &Path) -> PathBuf {
-    match std::env::var_os("CORDIAL_FLAGS") {
+    match std::env::var_os(PATH_VARIABLE) {
         Some(p) => PathBuf::from(p),
         None => profile_dir.join("flags.json"),
     }

@@ -16,25 +16,26 @@ pub fn window_title(backend: &str) -> String {
     format!("Intoxicated {} ({backend})", env!("CARGO_PKG_VERSION"))
 }
 
+pub mod account;
 pub mod android;
-pub mod game_log;
 pub mod battery;
-pub mod client_settings;
-pub mod cookies;
+pub mod cookie_jar;
 pub mod deeplink;
 pub mod desktop;
 pub mod devctl;
 pub mod engine;
+pub mod engine_log;
 pub mod extract_stamp;
 pub mod flag_file;
-pub mod flags;
+pub mod flag_layers;
 pub mod graphics;
-pub mod identity;
 pub mod linking;
 pub mod net;
 pub mod profile;
 pub mod profile_lock;
+pub mod roblox_settings;
 pub mod secrets;
+pub mod secure_values;
 pub mod bionic;
 pub mod mimalloc_lib;
 pub mod storage;

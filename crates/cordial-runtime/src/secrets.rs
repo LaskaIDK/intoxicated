@@ -1,7 +1,7 @@
 //! Where a session is kept: a `0600` file in the profile.
 //!
-//! [`crate::cookies`] made the client the custodian of a live `.ROBLOSECURITY`,
-//! a bearer token that is whole-account access, and [`crate::identity`] added
+//! [`crate::cookie_jar`] made the client the custodian of a live `.ROBLOSECURITY`,
+//! a bearer token that is whole-account access, and [`crate::account`] added
 //! the username and user id beside it. Both are kept as plaintext files in the
 //! profile directory, which is itself `0700`.
 //!

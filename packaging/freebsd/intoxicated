@@ -20,7 +20,7 @@ ENGINE="$APKDIR/lib/x86_64/libroblox.so"
 DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/intoxicated"
 
 # DISPLAY/XAUTHORITY are inherited from the terminal's X session, not hard-coded.
-export CORDIAL_EARLY_SETTINGS=1
+export INTOXICATED_EARLY_SETTINGS=1
 export INTOXICATED_FAKE_PROC=1
 export CORDIAL_THROTTLE=off
 export INTOXICATED_SET_BASE_URL='https://www.roblox.com,https://apis.roblox.com'
@@ -112,7 +112,7 @@ fetch_apk() {
 # alone and a new or reset profile gets them too. cordial-run re-sends the
 # document every five seconds, so the engine's own flag reloader cannot revert
 # them mid-session.
-FLAGS_FILE="${CORDIAL_FLAGS:-$DATADIR/profiles/default/flags.json}"
+FLAGS_FILE="${INTOXICATED_FLAGS:-$DATADIR/profiles/default/flags.json}"
 
 # ensure_flag NAME VALUE WHAT
 ensure_flag() {

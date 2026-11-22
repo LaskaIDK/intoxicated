@@ -1,7 +1,7 @@
 //! What ADR-013 claims about a *running* client, checked by running one half of
 //! it rather than by reading the code.
 //!
-//! `flags::collect` migrates the legacy overrides file behind a
+//! `flag_layers::collect` migrates the legacy overrides file behind a
 //! `std::sync::Once`, and the profile is fixed through `profile::set_active`,
 //! a `OnceLock`. Both are per-process facts, so this needs a process that has
 //! not already decided them, which is what an integration test is.
@@ -16,7 +16,7 @@ fn a_launch_reads_its_flags_from_the_profile_it_was_given() {
     std::fs::create_dir_all(config.join("cordial")).unwrap();
 
     std::env::set_var("XDG_CONFIG_HOME", &config);
-    std::env::remove_var("CORDIAL_FLAGS");
+    std::env::remove_var("INTOXICATED_FLAGS");
 
     // The profile arrives as one decision, the way `--profile` hands it over,
     // and everything below is resolved from it.
@@ -29,9 +29,9 @@ fn a_launch_reads_its_flags_from_the_profile_it_was_given() {
     // The legacy overrides file moves on the first read of the user's flags,
     // and the moved values are actually in the layer that comes back -- not
     // merely present on disk somewhere.
-    let layers = cordial_runtime::flags::collect();
+    let layers = cordial_runtime::flag_layers::collect();
     assert!(!legacy_flags.exists(), "the legacy overrides file should have moved");
-    let resolved = cordial_runtime::flags::resolve(layers);
+    let resolved = cordial_runtime::flag_layers::resolve(layers);
     assert_eq!(
         resolved["FIntTaskSchedulerAutoThreadLimit"].value, "8",
         "the moved overrides must still be in effect"

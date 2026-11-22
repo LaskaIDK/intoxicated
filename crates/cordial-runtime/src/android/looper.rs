@@ -1390,8 +1390,9 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
         // down. Driven from here rather than from the engine's own `Set-Cookie`
         // callback because that callback arrives on the engine's HTTP thread
         // and reading the jar back from inside it would re-enter the engine on
-        // its own thread. Cheap when nothing has changed: one relaxed load.
-        crate::cookies::flush_if_dirty();
+        // its own thread. Between saves this is one atomic load and a clock
+        // read; see `cookie_jar::tick` for when a save is due.
+        crate::cookie_jar::tick();
 
         // What the engine's own log says it is doing. Here rather than in the
         // input branch above for the same reason as the cookie flush: it is
@@ -1399,7 +1400,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
         // background, and it is cheap when nothing has changed -- one
         // `read_dir` a second, and between those a metadata read that usually
         // finds the file no longer than it was.
-        crate::game_log::poll();
+        crate::engine_log::poll();
 
         // A deep link waiting for the app shell to exist, here for the same
         // reason and on the same thread: `APP_READY` arrives on the engine's
@@ -1437,7 +1438,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
     // left to read it out of. Unconditional rather than dirty-gated, because
     // the engine only notifies on `Set-Cookie` and a session that was restored
     // at startup and never changed would otherwise not be written back.
-    crate::cookies::flush("teardown");
+    crate::cookie_jar::save("teardown");
     if let Some(handle) = game_activity_handle {
         teardown(handle);
     }

@@ -446,7 +446,7 @@ struct BootstrapPlan {
     /// Where `settings` came from, or why it is empty. Printed by
     /// `run_bootstrap`, because the explicit fallback call site already prints
     /// a byte count and the default path did not print anything at all --
-    /// see `client_settings::Source` for why that gap mattered.
+    /// see `roblox_settings::Origin`.
     settings_source: String,
     flag_names: String,
     /// The engine object this plan resolved its natives against.
@@ -601,8 +601,8 @@ extern "C" fn run_bootstrap() {
         // document at all has never been tested here -- so the honest order is
         // to find out before building a button that claims to do it.
         //
-        // The question is narrower than it looks, because `client_settings`
-        // already measured what happens to the two families over a run:
+        // The question is narrower than it looks, because an earlier
+        // measurement already showed what happens to the two families over a run:
         // Roblox's own reloader lands at 1.6-2.3 s and reapplies Roblox's
         // document over the top, so a `DF*` key Roblox ships is reverted
         // within seconds however it was set, while `FFlag`/`FInt`/`FString`
@@ -624,11 +624,11 @@ extern "C" fn run_bootstrap() {
             let native = plan.settings_native as usize;
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
-                // Re-read from disk: `load` goes through `apply_overrides`,
-                // which calls `flags::collect`, which reads the profile's
-                // `flags.json` afresh. That is what makes this a test of
-                // applying an edit made *while the client was running*.
-                let settings = cordial_runtime::client_settings::load(None).unwrap_or_default();
+                // Re-read from disk: `document` resolves the flag layers
+                // again, which reads the profile's `flags.json` afresh. That
+                // is what makes this a test of applying an edit made *while
+                // the client was running*.
+                let settings = cordial_runtime::roblox_settings::document();
                 println!(
                     "  [experiment] re-calling nativeInitClientSettings after {ms} ms \
                      ({} bytes)",
@@ -646,78 +646,12 @@ extern "C" fn run_bootstrap() {
             });
         }
 
-        // Keep Cordial's launch flags applied, so the engine's own flag
-        // reloader cannot quietly revert them mid-session.
-        //
-        // **This fixes the "240 drops to 60 after a couple of minutes and never
-        // comes back" report, root cause confirmed by measurement 2026-10-02.**
-        // The fps unlock rides `DFIntTaskSchedulerTargetFps=9999`, a *dynamic*
-        // flag. The engine runs its own `DynamicFastVariableReloader`, which
-        // re-fetches Roblox's document ~2 minutes in (and every
-        // `FIntScheduledFlagFetchPeriodMinutes`, 180, after). That document does
-        // not carry `DFIntTaskSchedulerTargetFps`, so on each re-fetch the
-        // engine resets it to its own compiled-in default -- 60, the Android
-        // handheld target -- and the TaskScheduler pins there for the rest of
-        // the run. It reads as a tab-out bug only because that is where a player
-        // happens to be at the two-minute mark; it reproduces with nobody
-        // touching the window, and the refresh rate, focus, the compositor,
-        // the GPU clock and the present mode were each ruled out first.
-        //
-        // The fix is to re-send the merged document on a cadence shorter than
-        // any dip a player would notice. Re-sending is cheap and side-effect
-        // free: `client_settings.rs` establishes a second
-        // `nativeInitClientSettings` is accepted mid-run (returns 0 and takes
-        // effect), the document is identical every time so the engine's
-        // `writeFlagCache` sees a matching signature and skips the disk write,
-        // and the call that proved this out drove no shader recompile and left
-        // no dent in the present rate -- 60.0/s stepped straight to 239.8/s in
-        // the next window. The reverted value is only ever restored, never
-        // changed, so a run that was already at its target sees nothing happen.
-        //
-        // Default on, because the drop hits every build on every display and
-        // the cost is a flag re-send every five seconds on a thread of its own.
-        // Five seconds is the measured sweet spot: a 30 s present-rate window
-        // straddling the revert still read 237.1/s with it, so the blip never
-        // surfaces, while the re-send stayed free -- the identical document
-        // skips the cache write and drives no GPU work. `INTOXICATED_KEEP_FLAGS=off`
-        // disables it for an A/B against the bug; `INTOXICATED_KEEP_FLAGS_MS` tunes
-        // the cadence (floored at 1 s so a typo cannot spin the engine's flag
-        // path).
-        let keep_flags = !matches!(
-            std::env::var("INTOXICATED_KEEP_FLAGS").as_deref(),
-            Ok("off") | Ok("0")
-        );
-        if keep_flags {
-            let interval_ms = std::env::var("INTOXICATED_KEEP_FLAGS_MS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .filter(|&ms| ms >= 1000)
-                .unwrap_or(5_000);
-            // The merged launch document, cached once rather than re-read: it
-            // does not change within a run, and re-reading would only reopen the
-            // live-edit question `CORDIAL_EXPERIMENT_RESETTLE_MS` exists to ask.
-            let doc = plan.settings.clone();
-            // Crossed as an integer for the same reason the experiment above
-            // does: a raw pointer is not `Send`, and this one points at a symbol
-            // in a library that stays mapped for the life of the process.
-            let native = plan.settings_native as usize;
-            println!(
-                "  [intoxicated] keep-flags: re-applying launch flags every {interval_ms} ms so \
-                 the engine's reloader cannot revert the fps cap (INTOXICATED_KEEP_FLAGS=off to disable)"
-            );
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(interval_ms));
-                if let Err(e) = linker::game_activity::init_client_settings(
-                    native as *mut std::ffi::c_void,
-                    &doc,
-                    "",
-                    "",
-                ) {
-                    eprintln!("[intoxicated] keep-flags: re-apply failed, stopping: {e}");
-                    break;
-                }
-            });
-        }
+        // Keep the launch flags applied, so the engine's own flag reloader
+        // cannot revert the fps cap mid-session. The loop, its switches and
+        // the measurement behind it are in `roblox_settings::keep_applied`.
+        // Started here, after the first delivery whatever its result, and
+        // only on this path: the early and late deliveries do not start it.
+        cordial_runtime::roblox_settings::keep_applied(plan.settings_native, plan.settings.clone());
     }
     // `post` immediately after `settings`, and the flag names last.
     //
@@ -945,23 +879,12 @@ fn engine_version(lib_dir: &str) -> Option<String> {
     cordial_runtime::engine::installed_version(std::path::Path::new(lib_dir))
 }
 
-// `native/local_storage.cpp`'s two exported callers. Declared directly here
-// rather than through `intoxicated_linker_sys::game_activity` -- that module is
-// the usual home for a wrapper like this, and it was off limits to the task
-// that added these two, on the reasoning that a crate several agents rely on
-// as a stable interface should not gain new surface mid-session. The symbols
-// still link in exactly the same way: `native/CMakeLists.txt` compiles
-// `local_storage.cpp` into the same `libcordial_jni_shim.a`
-// `intoxicated-linker-sys`'s `build.rs` already tells `cordial-run` to link, so a
-// bare `extern "C"` here resolves at the same final link step every other
-// wrapper in that crate does.
+// `native/secure_values.cpp` also answers the screen orientation native.
+// Declared here rather than through `intoxicated_linker_sys::game_activity`,
+// which has no `(int)` call shape; it links from the same
+// `libcordial_jni_shim.a` that crate already tells `cordial-run` to link.
 extern "C" {
-    fn cordial_local_storage_set_platform_impl(
-        f: *mut std::ffi::c_void,
-        err: *mut std::os::raw::c_char,
-        err_len: usize,
-    ) -> std::os::raw::c_int;
-    fn cordial_update_screen_orientation(
+    fn intox_update_screen_orientation(
         f: *mut std::ffi::c_void,
         width: std::os::raw::c_int,
         height: std::os::raw::c_int,
@@ -975,27 +898,15 @@ fn take_c_err(err: Vec<u8>) -> String {
     String::from_utf8_lossy(&err[..end]).into_owned()
 }
 
-/// `ILocalStorageHandlerCore.setPlatformImpl(IPlatformLocalStorageHandler)`.
-/// See `native/local_storage.cpp` for what the object handed over answers and
-/// why the call is believed to be static.
-fn local_storage_set_platform_impl(f: *mut std::ffi::c_void) -> Result<(), String> {
-    let mut err = vec![0u8; 512];
-    // SAFETY: `f` is the exported JNI native the caller resolved by name;
-    // `err` is a live buffer for the duration of this call.
-    let rc = unsafe {
-        cordial_local_storage_set_platform_impl(f, err.as_mut_ptr() as *mut std::os::raw::c_char, err.len())
-    };
-    if rc == 0 { Ok(()) } else { Err(take_c_err(err)) }
-}
-
 /// `NativeInputInterface.nativeUpdateScreenOrientation(I)V` -- the one call
 /// `docs/analysis/flag-init.md` §16 found mocktail makes between
 /// `initializeNativeCode` and the settings handshake that Cordial did not.
 fn update_screen_orientation(f: *mut std::ffi::c_void, width: i32, height: i32) -> Result<(), String> {
     let mut err = vec![0u8; 512];
-    // SAFETY: as above.
+    // SAFETY: `f` is the exported JNI native the caller resolved by name;
+    // `err` is a live buffer for the duration of this call.
     let rc = unsafe {
-        cordial_update_screen_orientation(
+        intox_update_screen_orientation(
             f,
             width,
             height,
@@ -1349,9 +1260,9 @@ fn main() -> ExitCode {
     // The cookie alone was never enough: with a real session restored and the
     // engine confirmed holding it, `PlatformAccountRouter` still routed to
     // Landing, because it asks these mirrors and they said user 0. See
-    // `cordial_runtime::identity` and docs/design/sign-in.md §9.
-    cordial_runtime::identity::listen();
-    cordial_runtime::identity::restore();
+    // `cordial_runtime::account`.
+    cordial_runtime::account::listen();
+    cordial_runtime::account::restore();
 
 
     // The audio output node and its probe, before the table is built, so the
@@ -1678,6 +1589,9 @@ fn main() -> ExitCode {
                                 println!("  could not create {d}: {e}");
                             }
                         }
+                        // The engine writes its own log under this same tree;
+                        // the looper reports joins and leaves from it.
+                        cordial_runtime::engine_log::watch(data_root.join("appData/logs"));
                         // Android's framework prepares the UI thread's looper
                         // before any app code runs, and AGDK's
                         // initializeNativeCode bails out with a zero handle if
@@ -1709,7 +1623,7 @@ fn main() -> ExitCode {
                             .symbol(
                                 "Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings",
                             )
-                            // `CORDIAL_EARLY_SETTINGS=1` decouples this from
+                            // `INTOXICATED_EARLY_SETTINGS=1` decouples this from
                             // the bootstrap switch, which is a combination
                             // nobody has run.
                             //
@@ -1731,16 +1645,20 @@ fn main() -> ExitCode {
                             // out. Off by default: it is an experiment, and
                             // shipping an inference as a default is a mistake
                             // this file has made once already.
+                            //
+                            // `CORDIAL_EARLY_SETTINGS`, the name before the
+                            // rename, is still honoured so a launcher installed
+                            // before it keeps the early delivery: without it
+                            // the engine can abort on FreeBSD before its flags
+                            // are loaded.
                             .filter(|_| {
                                 (std::env::var_os("CORDIAL_NO_BOOTSTRAP").is_some()
+                                    || std::env::var_os("INTOXICATED_EARLY_SETTINGS").is_some()
                                     || std::env::var_os("CORDIAL_EARLY_SETTINGS").is_some())
                                     && std::env::var_os("CORDIAL_LATE_SETTINGS").is_none()
                             })
                         {
-                            let settings = cordial_runtime::client_settings::load(
-                                opt.client_settings.as_deref(),
-                            )
-                            .unwrap_or_default();
+                            let settings = cordial_runtime::roblox_settings::document();
                             match linker::game_activity::init_client_settings(
                                 f, &settings, "", "",
                             ) {
@@ -1941,9 +1859,7 @@ fn main() -> ExitCode {
                             // from this one call and a struct literal cannot
                             // share a `let` between two of its own fields.
                             let (settings_body, settings_source) =
-                                cordial_runtime::client_settings::load_reporting(
-                                    opt.client_settings.as_deref(),
-                                );
+                                cordial_runtime::roblox_settings::document_and_origin();
                             let plan = BootstrapPlan {
                                 settings_native: lib
                                     .symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings")
@@ -1959,7 +1875,7 @@ fn main() -> ExitCode {
                                 )
                                 .display()
                                 .to_string(),
-                                settings: settings_body.unwrap_or_default(),
+                                settings: settings_body,
                                 settings_source: settings_source.to_string(),
                                 flag_names: FLAG_NAMES.to_string(),
                             };
@@ -2267,7 +2183,7 @@ fn main() -> ExitCode {
                                                 // application it is because
                                                 // nothing told it. `AndroidApp` is
                                                 // not a guess: it is the name
-                                                // `client_settings.rs` established
+                                                // `roblox_settings.rs` asks for, established
                                                 // by experiment, where
                                                 // AndroidClient, AndroidPlayer,
                                                 // AndroidClientSettings and
@@ -2488,57 +2404,13 @@ fn main() -> ExitCode {
                                         // that does it sits after the app
                                         // bridge with the measurement that put
                                         // it there.
-                                        if cordial_runtime::cookies::enabled() {
-                                            match lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetMultipleCookies",
-                                            ) {
-                                                None => println!(
-                                                    "  [cookies] nativeSetMultipleCookies not exported; a saved session cannot be restored"
-                                                ),
-                                                // SAFETY: the symbol resolved
-                                                // under its own name, so it is
-                                                // the static native this
-                                                // signature describes.
-                                                Some(f) => unsafe {
-                                                    cordial_runtime::cookies::set_push(f)
-                                                },
-                                            }
-                                            match lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeGetCookiesForDomain",
-                                            ) {
-                                                None => println!(
-                                                    "  [cookies] nativeGetCookiesForDomain not exported; a session cannot be saved"
-                                                ),
-                                                // SAFETY: as above.
-                                                Some(f) => unsafe {
-                                                    cordial_runtime::cookies::set_pull(f)
-                                                },
-                                            }
-
-                                            // The engine's own notification that
-                                            // its jar changed. Verified firing
-                                            // four times in the Waydroid capture
-                                            // on a logged-out start — the device
-                                            // and tracking cookies exercise the
-                                            // identical plumbing an auth cookie
-                                            // does.
-                                            match lib.symbol(
+                                        cordial_runtime::cookie_jar::attach(
+                                            lib.symbol("Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetMultipleCookies"),
+                                            lib.symbol("Java_com_roblox_engine_jni_NativeSettingsInterface_nativeGetCookiesForDomain"),
+                                            lib.symbol(
                                                 "Java_com_roblox_universalapp_cookie_JNICookieProtocol_updateOnSetCookieHandler",
-                                            ) {
-                                                None => println!(
-                                                    "  [cookies] updateOnSetCookieHandler not exported; cookie changes will not be noticed"
-                                                ),
-                                                Some(f) => match linker::game_activity::cookies_register_handler(
-                                                    f,
-                                                    cordial_runtime::cookies::observe_host,
-                                                ) {
-                                                    Ok(()) => println!("  [cookies] OnSetCookieHandler registered"),
-                                                    Err(e) => println!("  [cookies] updateOnSetCookieHandler failed: {e}"),
-                                                },
-                                            }
-                                        } else {
-                                            println!("  [cookies] persistence off (CORDIAL_SKIP_COOKIES)");
-                                        }
+                                            ),
+                                        );
 
                                         let files = files.clone();
                                         let cache = cache.clone();
@@ -2592,7 +2464,7 @@ fn main() -> ExitCode {
                                         // for, so the constructor was an
                                         // invented stub returning null and
                                         // every later call asserted on it.
-                                        // `native/local_storage.cpp` now
+                                        // `native/secure_values.cpp` now
                                         // answers `WeakReference` and
                                         // `System.identityHashCode`, and
                                         // `native/android_classes.cpp` no
@@ -2632,7 +2504,7 @@ fn main() -> ExitCode {
                                             "Java_com_roblox_protocols_localstorageplatforminterface_generated_ILocalStorageHandlerCore_setPlatformImpl",
                                         ) {
                                             None => println!("  setPlatformImpl not exported"),
-                                            Some(f) => match local_storage_set_platform_impl(f) {
+                                            Some(f) => match cordial_runtime::secure_values::hand_over(f) {
                                                 Ok(()) => println!("  setPlatformImpl ok"),
                                                 Err(e) => {
                                                     println!("  setPlatformImpl failed: {e}")
@@ -2743,11 +2615,7 @@ fn main() -> ExitCode {
                                             // would do. Cached on disk, so a
                                             // repeat launch is not a repeat
                                             // request.
-                                            let settings =
-                                                cordial_runtime::client_settings::load(
-                                                    opt.client_settings.as_deref(),
-                                                )
-                                                .unwrap_or_default();
+                                            let settings = cordial_runtime::roblox_settings::document();
                                             println!(
                                                 "  client settings: {} bytes",
                                                 settings.len()
@@ -2773,7 +2641,7 @@ fn main() -> ExitCode {
                                                 // Established by experiment:
                                                 // the document goes first, and
                                                 // 0 comes back. See
-                                                // client_settings.rs.
+                                                // roblox_settings.rs.
                                                 _ => (settings.as_str(), "", ""),
                                             };
                                             match linker::game_activity::init_client_settings(
@@ -2907,7 +2775,7 @@ fn main() -> ExitCode {
                                             // values itself. Feeding the
                                             // document here was a bug once
                                             // already, so it is deliberately
-                                            // NOT client_settings::load().
+                                            // NOT roblox_settings::document().
                                             //
                                             // The list is built in because the
                                             // real client always passes it: a
@@ -3489,8 +3357,8 @@ fn main() -> ExitCode {
                                         // right and the position was wrong:
                                         // called that early the native returns
                                         // cleanly and does nothing at all.
-                                        // `CORDIAL_COOKIE_PROBE=1` sets a marker
-                                        // and reads it straight back at four
+                                        // A marker cookie set and read straight
+                                        // back at four
                                         // points in this sequence, and the
                                         // answer is 0 bytes at startup, 0 after
                                         // init params, and 51 from here onwards
@@ -3505,41 +3373,12 @@ fn main() -> ExitCode {
                                         // `authenticated/*` request, so the
                                         // ordering the design doc wanted is
                                         // preserved.
-                                        if cordial_runtime::cookies::enabled() {
-                                            match lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetMultipleCookies",
-                                            ) {
-                                                None => {}
-                                                Some(f) => {
-                                                    let n = cordial_runtime::cookies::restore(f);
-                                                    println!(
-                                                        "  [cookies] restored {n} domain(s) from {}",
-                                                        cordial_runtime::cookies::where_kept()
-                                                    );
-                                                    // Whether the two natives
-                                                    // agree on what a domain is,
-                                                    // and whether they are up
-                                                    // yet. Off by default: it
-                                                    // puts a marker cookie in
-                                                    // the engine's jar, which is
-                                                    // fine for a diagnostic run
-                                                    // and not for an ordinary
-                                                    // launch.
-                                                    if std::env::var_os("CORDIAL_COOKIE_PROBE").is_some() {
-                                                        if let Some(g) = lib.symbol(
-                                                            "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeGetCookiesForDomain",
-                                                        ) {
-                                                            cordial_runtime::cookies::probe(f, g, "restore");
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        cordial_runtime::cookie_jar::restore();
 
                                         // And the engine's own copy of who is
                                         // signed in, which is a third place
                                         // and not a duplicate of the two
-                                        // mirrors `identity::restore` fills.
+                                        // mirrors `account::restore` fills.
                                         //
                                         // Measured, because filling the mirrors
                                         // in was not enough on its own:
@@ -3560,20 +3399,9 @@ fn main() -> ExitCode {
                                         // built what they write into. Still
                                         // before `StartLuaAppDM`, which is what
                                         // starts the app shell that routes.
-                                        if cordial_runtime::identity::enabled() {
-                                            match lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetUserId",
-                                            ) {
-                                                None => println!(
-                                                    "  [identity] nativeSetUserId not exported; the engine will not know who is signed in"
-                                                ),
-                                                Some(f) => {
-                                                    if cordial_runtime::identity::push_user_id(f) {
-                                                        println!("  [identity] the engine has been told which user is signed in");
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        cordial_runtime::account::tell_engine(
+                                            lib.symbol("Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetUserId"),
+                                        );
 
                                         // The deep link, if this launch is one.
                                         //
@@ -3889,10 +3717,7 @@ fn main() -> ExitCode {
                                                     // turns it back on.
                                                     if std::env::var_os("CORDIAL_LATE_SETTINGS_TOO").is_some() {
                                                         if let Some(sf) = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings") {
-                                                            let doc = cordial_runtime::client_settings::load(
-                                                                opt.client_settings.as_deref(),
-                                                            )
-                                                            .unwrap_or_default();
+                                                            let doc = cordial_runtime::roblox_settings::document();
                                                             match linker::game_activity::init_client_settings(sf, &doc, "", "") {
                                                                 Ok(code) => println!("  late settings ({} bytes) -> {code}", doc.len()),
                                                                 Err(e) => println!("  late settings failed: {e}"),
@@ -4113,216 +3938,6 @@ fn main() -> ExitCode {
 extern "C" {
     #[link_name = "_exit"]
     fn libc_exit(status: std::ffi::c_int) -> !;
-}
-
-/// The store behind `native/local_storage.cpp`'s `PlatformLocalStorageHandler`
-/// -- `ILocalStorageHandlerCore.setPlatformImpl`'s per-user, per-key secure
-/// values, which is a different thing from `RbxStorage` (the content cache)
-/// and from `LocalStorageManager`'s own `initStorageManagerNativeV3`. See that
-/// file's header for the full account of what the interface is and how it was
-/// confirmed.
-///
-/// **Why this is not a third `secrets::Kind`.** `Kind` holds exactly one
-/// document per profile, and this interface asks for an arbitrary number of
-/// small values keyed by an account id *and* a name the engine picks
-/// (`getSecureValue`, `setSecureValueForUser`, `deleteUserValues`). So it is
-/// one JSON document of its own, `local-storage-secrets.json` in the profile,
-/// at `0600` like the session files.
-///
-/// **The same restraint on printing.** Nothing below prints a stored value or
-/// a user id at any verbosity. Key *names* are printed -- they identify which
-/// field failed, not whose account or what the field held.
-mod local_storage_secrets {
-    use std::collections::HashMap;
-    use std::ffi::CStr;
-    use std::io::Write as _;
-    use std::os::raw::{c_char, c_int, c_longlong};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    use std::path::PathBuf;
-
-    const FILE_NAME: &str = "local-storage-secrets.json";
-
-    fn profile_dir() -> PathBuf {
-        cordial_runtime::profile::active()
-    }
-
-    /// Account id, then key, then value.
-    type FileMap = HashMap<String, HashMap<String, String>>;
-
-    fn file_path() -> PathBuf {
-        profile_dir().join(FILE_NAME)
-    }
-
-    fn file_load() -> FileMap {
-        std::fs::read_to_string(file_path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    /// Temporary then rename, so a reader sees the old document or the new
-    /// one and never half of either; `0600` before anything is written.
-    fn file_save(map: &FileMap) -> std::io::Result<()> {
-        let final_path = file_path();
-        let tmp = profile_dir().join(format!("{FILE_NAME}.new"));
-        let body = serde_json::to_string(map).map_err(std::io::Error::other)?;
-
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, &final_path)
-    }
-
-    /// Apply `change` to the document and save it, reporting a failure under
-    /// `what` (a key name, never a value).
-    fn update(what: &str, change: impl FnOnce(&mut FileMap)) -> bool {
-        let mut map = file_load();
-        change(&mut map);
-        match file_save(&map) {
-            Ok(()) => true,
-            Err(e) => {
-                println!("  [local-storage] {what}: not saved ({e})");
-                false
-            }
-        }
-    }
-
-    fn get(user_id: i64, key: &str) -> Option<String> {
-        file_load().get(&user_id.to_string()).and_then(|m| m.get(key)).cloned()
-    }
-
-    fn set(user_id: i64, key: &str, value: &str) -> bool {
-        update(key, |map| {
-            map.entry(user_id.to_string()).or_default().insert(key.to_string(), value.to_string());
-        })
-    }
-
-    fn delete(user_id: i64, key: &str) -> bool {
-        update(key, |map| {
-            if let Some(m) = map.get_mut(&user_id.to_string()) {
-                m.remove(key);
-            }
-        })
-    }
-
-    fn delete_user(user_id: i64) -> bool {
-        update("account values", |map| {
-            map.remove(&user_id.to_string());
-        })
-    }
-
-    // -----------------------------------------------------------------
-    // The C boundary. `native/local_storage.cpp` declares these four
-    // directly against these symbol names — see that file's header for why
-    // there is no generated binding for them.
-    // -----------------------------------------------------------------
-
-    unsafe fn borrow_str<'a>(p: *const c_char) -> Option<&'a str> {
-        if p.is_null() {
-            return None;
-        }
-        // SAFETY: the caller (native/local_storage.cpp) passes a
-        // NUL-terminated buffer it owns for the duration of this call.
-        unsafe { CStr::from_ptr(p) }.to_str().ok()
-    }
-
-    /// Returns `0` on an ordinary call, whether or not anything was found;
-    /// `*found` and `*out_len` carry the actual answer. `-1` means the call
-    /// itself could not be made (a bad key, a null buffer) rather than
-    /// anything about whether a value exists.
-    #[no_mangle]
-    pub extern "C" fn cordial_local_storage_get(
-        user_id: c_longlong,
-        key: *const c_char,
-        out: *mut c_char,
-        out_cap: usize,
-        found: *mut c_int,
-        out_len: *mut usize,
-    ) -> c_int {
-        // SAFETY: `key` is a NUL-terminated C string owned by the caller for
-        // the duration of this call; `out`/`found`/`out_len` are live
-        // buffers the caller sized and will read back afterwards.
-        let Some(key) = (unsafe { borrow_str(key) }) else {
-            return -1;
-        };
-        if out.is_null() || found.is_null() || out_len.is_null() {
-            return -1;
-        }
-        let value = get(user_id as i64, key);
-        // SAFETY: pointers were just checked non-null; `out` has `out_cap`
-        // bytes per the caller's own contract in local_storage.cpp.
-        unsafe {
-            match value {
-                None => {
-                    *found = 0;
-                    *out_len = 0;
-                }
-                Some(v) => {
-                    let bytes = v.as_bytes();
-                    // `>=` rather than `>`: a byte of the cap is reserved for
-                    // the NUL the C++ side reads the string through.
-                    if bytes.len() >= out_cap {
-                        println!(
-                            "  [local-storage] {key}: {} bytes does not fit the platform \
-                             buffer; treated as absent rather than truncated",
-                            bytes.len()
-                        );
-                        *found = 0;
-                        *out_len = bytes.len();
-                    } else {
-                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
-                        *out.add(bytes.len()) = 0;
-                        *found = 1;
-                        *out_len = bytes.len();
-                    }
-                }
-            }
-        }
-        0
-    }
-
-    #[no_mangle]
-    pub extern "C" fn cordial_local_storage_set(
-        user_id: c_longlong,
-        key: *const c_char,
-        value: *const c_char,
-        value_len: usize,
-    ) -> c_int {
-        // SAFETY: as above; `value` points to `value_len` bytes the caller
-        // owns for the duration of this call.
-        let Some(key) = (unsafe { borrow_str(key) }) else {
-            return -1;
-        };
-        if value.is_null() {
-            return -1;
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(value as *const u8, value_len) };
-        let Ok(value) = std::str::from_utf8(bytes) else {
-            println!("  [local-storage] {key}: value is not UTF-8; refused rather than stored");
-            return -1;
-        };
-        if set(user_id as i64, key, value) { 0 } else { -1 }
-    }
-
-    #[no_mangle]
-    pub extern "C" fn cordial_local_storage_delete(user_id: c_longlong, key: *const c_char) -> c_int {
-        let Some(key) = (unsafe { borrow_str(key) }) else {
-            return -1;
-        };
-        if delete(user_id as i64, key) { 0 } else { -1 }
-    }
-
-    #[no_mangle]
-    pub extern "C" fn cordial_local_storage_delete_user(user_id: c_longlong) -> c_int {
-        if delete_user(user_id as i64) { 0 } else { -1 }
-    }
 }
 
 #[cfg(test)]

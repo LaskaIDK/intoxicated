@@ -1206,7 +1206,7 @@ fn resolve_present_mode(
 
 /// What the flag layers say about [`PRESENT_MODE_KEY`], if anything.
 fn present_mode_from_flags() -> Option<(String, String)> {
-    let resolved = crate::flags::resolve(crate::flags::collect());
+    let resolved = crate::flag_layers::resolve(crate::flag_layers::collect());
     let entry = resolved.get(PRESENT_MODE_KEY)?;
     Some((entry.source.describe(), entry.value.clone()))
 }
@@ -1902,7 +1902,7 @@ mod tests {
 
     #[test]
     fn the_present_mode_key_is_cordials_own_and_never_reaches_roblox() {
-        // `client_settings::is_roblox_flag` filters on the `Cordial` prefix,
+        // `flag_layers::is_client_key` filters on the `Cordial` prefix,
         // so this name must keep it. A key that lost the prefix would be sent
         // to the engine as though it were a FastFlag.
         assert!(PRESENT_MODE_KEY.starts_with("Cordial"));

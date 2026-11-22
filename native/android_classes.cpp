@@ -581,7 +581,7 @@ public:
 // it is guarded rather than plain.
 //
 // Nothing here prints a username or a user id at any verbosity. A username is a
-// person; `crates/cordial-runtime/src/identity.rs` carries the rest of that
+// person; `crates/cordial-runtime/src/account.rs` carries the rest of that
 // reasoning and is the only place these values are written down.
 
 namespace {
@@ -1459,7 +1459,7 @@ namespace cordial {
 void register_clipboard_classes(jnivm::ENV* env);
 }
 
-// Defined in local_storage.cpp. Separate for the same reason as the three
+// Defined in secure_values.cpp. Separate for the same reason as the three
 // above, and specifically because that file's header has to carry the
 // distinction between `RbxStorage` (the content cache, unrelated) and
 // `ILocalStorageHandlerCore`/`IPlatformLocalStorageHandler` (this), which
@@ -1490,7 +1490,7 @@ void register_battery_classes(jnivm::ENV* env);
 
 // -------------------------------------------------------- the identity, in and out
 //
-// Cordial's own boundary, not Roblox's: `crates/cordial-runtime/src/identity.rs`
+// Cordial's own boundary, not Roblox's: `crates/cordial-runtime/src/account.rs`
 // owns the profile directory, the parse and the file, and this side owns the
 // mirrors the engine reads. Split there rather than parsing JSON here for the
 // same reason `cookies.cpp` hands out a host and keeps the jar — the half that
@@ -1533,8 +1533,8 @@ extern "C" void cordial_identity_clear() {
 /// Install the sinks `onDataModelNotificationCallback` reports through, or
 /// clear them with null.
 ///
-/// Separate from class registration so the control run — same binary,
-/// `CORDIAL_SKIP_IDENTITY=1` — differs in exactly whether anything is
+/// Separate from class registration so the control run (same binary,
+/// `INTOXICATED_SKIP_IDENTITY=1`) differs in exactly whether anything is
 /// listening, rather than in whether the engine's callback resolves at all.
 /// That is the same split `cordial_cookies_set_host_sink` makes, and for the
 /// same reason: a behavioural difference must not be confusable with a
@@ -1885,7 +1885,7 @@ void register_shared_preferences(ENV* env) {
     // registered side spelled it differently.
     //
     // Measured, not deduced. Registering `java/lang/ref/WeakReference` in
-    // `local_storage.cpp` -- which runs immediately after this function --
+    // the local storage registration -- which runs immediately after this function --
     // produced `<init>` at `(Landroid/app/Application;)Ljava/lang/ref/
     // WeakReference;` against an engine asking for
     // `(Ljava/lang/Object;)Ljava/lang/ref/WeakReference;`, printed side by side

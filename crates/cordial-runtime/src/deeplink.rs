@@ -173,7 +173,7 @@ impl JoinUrl {
     ///
     /// Named rather than a `Deref`, and separate from `Display`, so that every
     /// place the raw value escapes is greppable — the same shape
-    /// [`crate::cookies::Jar::expose`] uses for the same reason.
+    /// [`intoxicated_linker_sys::game_activity::Jar::expose`] uses for the same reason.
     pub fn expose(&self) -> &str {
         &self.raw
     }

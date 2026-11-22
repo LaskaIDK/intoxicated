@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `AAsset*` | 6, and 2 more for `dlsym` | implemented, read from the APK; see [`assets`] |
 //! | `ANativeWindow_*` | 10 | implemented over a host window; see [`window`] |
-//! | `ALooper_*` | 7 | implemented over epoll — see [`looper`] |
+//! | `ALooper_*` | 7, and `ALooper_wake` | implemented over kqueue; see [`looper`] |
 //! | `AConfiguration_*` | 9 | implemented — see [`config`] |
 //!
 //! The order is not arbitrary: assets gate everything, because the engine cannot
@@ -92,7 +92,7 @@ pub fn backend_set_fullscreen(on: bool) {
 /// while a `--run` timer is set. The `intoxicated` launcher runs `--run 0` (no
 /// timer, run until the window closes), so the close button did nothing and
 /// the process stayed alive with no window -- the reported bug.
-/// `CORDIAL_NO_CLOSE_EXIT` still gates whether it ends the run, unchanged.
+/// `INTOXICATED_NO_CLOSE_EXIT` still gates whether it ends the run.
 pub fn window_closed() -> bool {
     window::window_closed()
 }

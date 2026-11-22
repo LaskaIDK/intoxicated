@@ -24,7 +24,8 @@ fi
 for a in "$@"; do printf '%s\n' "$a"; done > "$RECORD/args"
 printf '%s\n' "${INTOXICATED_DEEPLINK_RETRY-unset}" > "$RECORD/retry"
 ps -ww -o args= -p "$PPID" > "$RECORD/launcher"
-exit 0
+echo started >> "$RECORD/launches"
+exit "${FAKE_STATUS:-0}"
 "#;
 
 struct Run {
@@ -34,6 +35,8 @@ struct Run {
     args: Option<Vec<String>>,
     retry: String,
     launcher_args: String,
+    /// How many times the launcher started the client.
+    launches: usize,
 }
 
 impl Run {
@@ -45,6 +48,11 @@ impl Run {
 }
 
 fn run(name: &str, arg: Option<&str>) -> Run {
+    run_exiting(name, arg, 0)
+}
+
+/// As [`run`], with a client that exits with `status`.
+fn run_exiting(name: &str, arg: Option<&str>, status: i32) -> Run {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher_links").join(name);
     let _ = fs::remove_dir_all(&root);
     let bin = root.join("repo/target/release/cordial-run");
@@ -71,7 +79,8 @@ fn run(name: &str, arg: Option<&str>) -> Run {
         .env("INTOXICATED_FPS", "off")
         .env("INTOXICATED_VIDEO_MEMORY", "off")
         .env("REAL_CORDIAL_RUN", env!("CARGO_BIN_EXE_cordial-run"))
-        .env("RECORD", &record);
+        .env("RECORD", &record)
+        .env("FAKE_STATUS", status.to_string());
     if let Some(arg) = arg {
         command.arg(arg);
     }
@@ -83,6 +92,7 @@ fn run(name: &str, arg: Option<&str>) -> Run {
         args: read("args").map(|a| a.lines().map(str::to_string).collect()),
         retry: read("retry").unwrap_or_default().trim().to_string(),
         launcher_args: read("launcher").unwrap_or_default(),
+        launches: read("launches").map_or(0, |l| l.lines().count()),
     }
 }
 
@@ -112,6 +122,24 @@ fn no_argument_is_no_link() {
     assert_eq!(&args[4..], ["--host-libc", "--game-activity", "--run", "0"]);
     assert_eq!(r.join_url(), None);
     assert_eq!(r.retry, "unset");
+}
+
+/// A client that stopped because the user quit is not started again: 0 after
+/// a close or one Ctrl-C, 130 or 143 after a second SIGINT or SIGTERM, and
+/// 124 after a shutdown the watchdog cut off. Anything else is a failed start
+/// and is retried, four launches in all.
+#[test]
+fn only_a_failed_start_is_relaunched() {
+    for status in [0, 124, 130, 143] {
+        let r = run_exiting(&format!("exit-{status}"), None, status);
+        assert_eq!(r.status, status, "{}", r.stderr);
+        assert_eq!(r.launches, 1, "exit {status} was relaunched: {}", r.stderr);
+        assert!(!r.stderr.contains("hiccup"), "{}", r.stderr);
+    }
+    let r = run_exiting("exit-1", None, 1);
+    assert_eq!(r.launches, 4, "{}", r.stderr);
+    assert_eq!(r.status, 1);
+    assert!(r.stderr.contains("boot hiccup, retrying (3)"), "{}", r.stderr);
 }
 
 #[test]

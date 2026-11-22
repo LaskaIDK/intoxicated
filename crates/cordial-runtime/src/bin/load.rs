@@ -118,10 +118,22 @@ env:
                                      control run says what it would have done
   CORDIAL_NO_DRAG_LOCK=1             capture only when the engine asks, not
                                      while a right/middle button is held
-  CORDIAL_NO_CLOSE_EXIT=1            closing the window does not end the
-                                     process — the old behaviour, kept as the
-                                     control for the close path. SIGTERM and
-                                     --run are unaffected
+  INTOXICATED_NO_CLOSE_EXIT=1        closing the window does not end the
+                                     process, the control for the close path.
+                                     SIGTERM, SIGINT and --run are unaffected.
+                                     One SIGINT or SIGTERM ends the run
+                                     through the normal shutdown (exit 0); a
+                                     second one exits at once with 130
+                                     (SIGINT) or 143 (SIGTERM)
+  INTOXICATED_JOIN_TIMEOUT=<s>       with --join-url, seconds before the pump
+                                     says no place has loaded (default 60)
+  INTOXICATED_TEARDOWN_TIMEOUT_S=<s> how long the engine's shutdown may take
+                                     before the process exits with 124
+                                     (default 10; off disables it)
+  INTOXICATED_POLL_COALESCE_US=<us>  the sleep before a zero-timeout ALooper
+                                     poll after 64 empty ones in a row, once
+                                     120 frames were presented (default 250;
+                                     0 turns it off)
   INTOXICATED_DEEPLINK_RETRY=1       with --join-url, re-publish a link nothing
                                      answered within 15 s, once a second, at
                                      most 40 times, and only while nothing has
@@ -2849,20 +2861,6 @@ fn main() -> ExitCode {
                                             if mv.is_null() || bt.is_null() {
                                                 println!("  input: NativeInputInterface not fully exported; UI input will not work");
                                             }
-                                            // Main-thread message pump: hand the looper the native that
-                                            // drains the engine's main-thread queue (see looper::pump).
-                                            // Without this, work the engine marshals to the main thread
-                                            // never runs and the render job stalls perpetually-due.
-                                            {
-                                                let cm = lib.symbol(
-                                                    "Java_com_roblox_engine_jni_NativeGLInterface_nativeCallMessagesFromMainThread",
-                                                ).unwrap_or(std::ptr::null_mut());
-                                                cordial_runtime::android::looper::set_call_main_messages_native(cm);
-                                                println!(
-                                                    "  main-msgs: nativeCallMessagesFromMainThread {}",
-                                                    if cm.is_null() { "NOT exported" } else { "resolved" }
-                                                );
-                                            }
                                             // Named separately from the pair
                                             // above, because a build that
                                             // exports move and button but not
@@ -2942,70 +2940,8 @@ fn main() -> ExitCode {
                                         // null JNIEnv the engine expects the
                                         // globals init to have stored. Skipped
                                         // when they were already run early.
-                                        // EXPERIMENT (INTOXICATED_PREPUMP_MS=<n>): drive the ALooper for
-                                        // <n> ms before the blocking nativeGameGlobalInit. Hypothesis:
-                                        // GameGlobalInit waits on engine work that only completes once
-                                        // the main-thread looper is pumped, and cordial's synchronous
-                                        // call deadlocks because the pump normally comes later.
-                                        //
-                                        // RESULT: negative. A 4 s pre-pump runs the looper (GameActivity
-                                        // mainWorkCallback fires) and returns cleanly, but the following
-                                        // nativeGameGlobalInit still blocks. So the dependency it waits
-                                        // on is NOT main-thread looper work — it is a worker/TaskScheduler
-                                        // task that never completes (the run issues only ~15 futex wakes
-                                        // total; see docs/FREEBSD_PORT_NOTES.md). Kept, env-gated, because
-                                        // the negative result is worth as much as the switch.
-                                        if let Some(ms) = std::env::var("INTOXICATED_PREPUMP_MS")
-                                            .ok().and_then(|v| v.parse::<u64>().ok())
-                                        {
-                                            println!("  [prepump] pumping looper {ms}ms before globals");
-                                            cordial_runtime::android::looper::pump(
-                                                std::time::Duration::from_millis(ms),
-                                                Some(handle),
-                                            );
-                                            println!("  [prepump] done");
-                                        }
-
                                         if !globals_early {
-                                            // EXPERIMENT (INTOXICATED_ASYNC_GLOBALS=1): the GameGlobalInit
-                                            // deadlock is a MUTUAL one — the main thread blocks
-                                            // synchronously inside GameGlobalInit waiting on the engine's
-                                            // FunctionMarshaller thread, while that thread's own init needs
-                                            // the main thread to service a callback it posts to the
-                                            // main-thread message queue. On Android GameGlobalInit returns
-                                            // fast (async); cordial's synchronous call wedges both. Fix:
-                                            // run globals on a detached thread and keep THIS (main) thread
-                                            // draining the main-thread message queue so the engine's
-                                            // cross-thread callback lands and the FM thread proceeds.
-                                            if std::env::var_os("INTOXICATED_ASYNC_GLOBALS").is_some() {
-                                                let gg = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeGameGlobalInit").map(|p| p as usize).unwrap_or(0);
-                                                let ua = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeUpdateAdapterInit").map(|p| p as usize).unwrap_or(0);
-                                                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                                                let d2 = done.clone();
-                                                println!("  [async-globals] running GameGlobalInit on a detached thread; main drains main-thread messages");
-                                                std::thread::spawn(move || {
-                                                    if gg != 0 {
-                                                        match linker::game_activity::appbridge_call_bare(gg as *mut std::ffi::c_void) {
-                                                            Ok(()) => println!("  nativeGameGlobalInit ok (async)"),
-                                                            Err(e) => println!("  nativeGameGlobalInit failed (async): {e}"),
-                                                        }
-                                                    }
-                                                    if ua != 0 { let _ = linker::game_activity::appbridge_call_bare(ua as *mut std::ffi::c_void); }
-                                                    d2.store(true, std::sync::atomic::Ordering::SeqCst);
-                                                });
-                                                let start = std::time::Instant::now();
-                                                while !done.load(std::sync::atomic::Ordering::SeqCst)
-                                                    && start.elapsed().as_secs() < 30
-                                                {
-                                                    cordial_runtime::android::looper::drain_main_messages();
-                                                    std::thread::sleep(std::time::Duration::from_millis(2));
-                                                }
-                                                println!("  [async-globals] globals {} after {}ms",
-                                                    if done.load(std::sync::atomic::Ordering::SeqCst) { "completed" } else { "TIMED OUT" },
-                                                    start.elapsed().as_millis());
-                                            } else {
-                                                call_globals(&lib, "late");
-                                            }
+                                            call_globals(&lib, "late");
                                         }
 
                                         // EXPERIMENTAL, `CORDIAL_POST_BEFORE_BRIDGE=<ms>`:
@@ -3294,30 +3230,6 @@ fn main() -> ExitCode {
                                                 Ok(()) => println!("  Lua app DataModel started"),
                                                 Err(e) => println!("  StartLuaAppDM failed: {e}"),
                                             }
-                                            // The same call, kept for the pump's
-                                            // startup watchdog. A third of
-                                            // launches leave the engine parked
-                                            // having started the Lua app once
-                                            // where a healthy run starts it
-                                            // twice; the watchdog asks again.
-                                            // See `looper::RECOVERY_MAX_PRESENTS`
-                                            // for why that cannot fire on a
-                                            // client which ever drew properly.
-                                            //
-                                            // The address is carried as a
-                                            // `usize` because a raw pointer is
-                                            // not `Send`, and this closure is
-                                            // read from the pump thread. It
-                                            // points into `libroblox.so`, which
-                                            // this process never unloads.
-                                            let addr = f as usize;
-                                            println!("  startup recovery armed");
-                                            let _ = cordial_runtime::android::looper::STARTUP_RECOVERY
-                                                .set(Box::new(move || {
-                                                    linker::game_activity::appbridge_call_bare(
-                                                        addr as *mut std::ffi::c_void,
-                                                    )
-                                                }));
                                         }
                                         }
 

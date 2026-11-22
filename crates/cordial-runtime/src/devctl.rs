@@ -437,23 +437,22 @@ fn textbox_font_fields() -> String {
 /// One line per looper, `tid=` first, because loopers are per-thread and the
 /// thread id is what a backtrace gives you to join on.
 fn loopers_line() -> String {
-    let now = crate::android::looper::clock_ms();
-    let stats = crate::android::looper::LOOPERS.lock().unwrap_or_else(|e| e.into_inner());
+    let (now, stats) = crate::android::looper::snapshot();
     let mut out = format!("ok now={now} loopers={}", stats.len());
-    for s in stats.iter() {
+    for s in &stats {
         out.push_str(&format!(
             " | tid={} fds={} [{}] polls={} events={} wakes={} since_event={}ms since_wake={}ms",
             s.tid,
-            s.registered.load(Ordering::Relaxed),
+            s.fds,
             // The descriptors themselves, as `fd:ident:cb`. A count told us a
             // spinning looper had exactly one registration; naming it is what
             // turns that into something to go and look at.
-            s.registered_detail.lock().unwrap_or_else(|e| e.into_inner()),
-            s.polls.load(Ordering::Relaxed),
-            s.events.load(Ordering::Relaxed),
-            s.wakes.load(Ordering::Relaxed),
-            now.saturating_sub(s.last_event_ms.load(Ordering::Relaxed)),
-            now.saturating_sub(s.last_wake_ms.load(Ordering::Relaxed)),
+            s.list,
+            s.polls,
+            s.events,
+            s.wakes,
+            now.saturating_sub(s.last_event_ms),
+            now.saturating_sub(s.last_wake_ms),
         ));
     }
     out
@@ -498,8 +497,8 @@ pub fn apply_queued(handle: i64) {
                 // per-keystroke path at all, so an agent testing text entry
                 // through the MCP was testing a paste and reporting on typing.
                 // `handle` here is the **GameActivity** handle, which is what
-                // `script_type` wants -- the same thing `looper.rs` passes it
-                // from `game_activity_handle`. Handing it the *focused textbox*
+                // `script_type` wants -- the handle the pump was given and
+                // passes to `apply_queued`. Handing it the *focused textbox*
                 // handle instead segfaulted the client on the first keystroke,
                 // silently, with no panic and the log ending mid-`pass_key_event`.
                 crate::android::input::script_type(handle, &s, now_ms());

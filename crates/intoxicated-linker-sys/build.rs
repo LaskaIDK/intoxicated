@@ -6,7 +6,7 @@
 //! the build, and names the six archives the Rust side needs.
 //!
 //! FreeBSD is the only target. The link line below is the FreeBSD one (libc++,
-//! no libdl, epoll-shim from ports) and nothing else has been built or run, so
+//! no libdl) and nothing else has been built or run, so
 //! another target is refused here rather than handed a link line that was
 //! never true for it.
 
@@ -87,10 +87,9 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=z");
     // libthr. dlopen and dlsym are in FreeBSD's libc, so there is no libdl.
     println!("cargo:rustc-link-lib=dylib=pthread");
-    // Ports install outside the default link path. epoll-shim backs the
-    // runtime looper's epoll_create1, epoll_ctl and epoll_wait.
-    println!("cargo:rustc-link-search=native=/usr/local/lib");
-    println!("cargo:rustc-link-lib=dylib=epoll-shim");
+    // epoll-shim (ports) is not linked: the runtime's ALooper waits on native
+    // kqueue, and the engine's own epoll imports reach epoll-shim through
+    // native/freebsd_abi.c, which dlopens it at run time.
 }
 
 /// Tells Cargo which source changes have to rebuild the native tree.

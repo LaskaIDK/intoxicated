@@ -796,9 +796,9 @@ unsafe impl Sync for HostWindow {}
 static WINDOW: OnceLock<HostWindow> = OnceLock::new();
 
 /// Set when the window manager delivers `WM_DELETE_WINDOW`, and only read by
-/// `looper::asked_to_stop` through `android::window_closed`. A flag rather
-/// than a call into the pump, so `CORDIAL_NO_CLOSE_EXIT` gates an X11 close
-/// exactly as it gates a Wayland one.
+/// the pump's stop check (`looper::pump`) through `android::window_closed`. A
+/// flag rather than a call into the pump, so `INTOXICATED_NO_CLOSE_EXIT` can
+/// gate it there.
 static WINDOW_CLOSED: AtomicBool = AtomicBool::new(false);
 
 
@@ -3017,8 +3017,8 @@ impl HostWindow {
                         unsafe { std::ptr::read_unaligned(buf.as_ptr().add(56) as *const c_ulong) };
                     if message_type == self.wm_protocols && protocol == self.wm_delete_window {
                         // Recorded, not acted on: the pump reads it and
-                        // `CORDIAL_NO_CLOSE_EXIT` decides whether it ends the
-                        // run, the same as a Wayland close.
+                        // `INTOXICATED_NO_CLOSE_EXIT` decides whether it ends
+                        // the run.
                         if !WINDOW_CLOSED.swap(true, Ordering::AcqRel) {
                             println!("[android] X11: the window manager asked the window to close");
                         }

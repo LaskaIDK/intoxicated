@@ -2003,8 +2003,8 @@ unsafe fn set_compositor_bypass(xlib: &Xlib, display: Display, window: Window, o
 // ------------------------------------------------------------- input pump
 //
 // Mouse and keyboard, delivered to the engine through the same AGDK
-// `GameActivity` natives real Android input goes through — `onTouchEventNative`
-// and `onKeyDownNative`/`onKeyUpNative` — via `cordial-linker-sys`'s
+// `GameActivity` natives real Android input goes through -- `onTouchEventNative`
+// and `onKeyDownNative`/`onKeyUpNative` -- via `intoxicated-linker-sys`'s
 // `game_activity` module and the synthesised `MotionEvent`/`KeyEvent` objects in
 // `native/game_activity.cpp`.
 //
@@ -2754,7 +2754,7 @@ impl HostWindow {
                 if down { "down" } else { "up" },
                 super::input::redacted(typed_text),
                 keysym_to_android(keysym),
-                cordial_linker_sys::game_activity::focused_textbox(),
+                intoxicated_linker_sys::game_activity::focused_textbox(),
             );
         }
 
@@ -2809,7 +2809,7 @@ impl HostWindow {
             // `showKeyboard`. Sending text with no focused box means sending it
             // to handle 0, which is not a box — the engine drops it, silently,
             // which is exactly how this failed before.
-            let Some(which) = cordial_linker_sys::game_activity::focused_textbox() else {
+            let Some(which) = intoxicated_linker_sys::game_activity::focused_textbox() else {
                 return;
             };
             // Ctrl+A/C/X/V, before anything reads the character.
@@ -3041,7 +3041,7 @@ impl HostWindow {
             g.format
         };
         super::config::set_screen(width, height);
-        if let Err(e) = cordial_linker_sys::game_activity::surface_resized(
+        if let Err(e) = intoxicated_linker_sys::game_activity::surface_resized(
             handle, format, width, height,
         ) {
             super::trace(format_args!("surface resize failed: {e}"));

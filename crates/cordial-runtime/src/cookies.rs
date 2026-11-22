@@ -71,7 +71,7 @@ use std::sync::Mutex;
 
 use crate::secrets::{self, Kind, Store};
 
-pub use cordial_linker_sys::game_activity::Jar;
+pub use intoxicated_linker_sys::game_activity::Jar;
 
 /// What the store is called: its file name under [`Store::File`]. No extension: it is not a document
 /// anybody should open, and `.txt` invites exactly that.
@@ -435,7 +435,7 @@ pub fn flush(reason: &str) {
 
     let mut records: Vec<(String, Jar)> = Vec::new();
     for host in hosts {
-        match cordial_linker_sys::game_activity::cookies_for_domain(
+        match intoxicated_linker_sys::game_activity::cookies_for_domain(
             native as *mut std::ffi::c_void,
             SETTINGS,
             &host,
@@ -535,12 +535,12 @@ pub fn probe(set_native: *mut std::ffi::c_void, get_native: *mut std::ffi::c_voi
         "https://roblox.com",
         "https://www.roblox.com/",
     ] {
-        let set = cordial_linker_sys::game_activity::call_static_strings(
+        let set = intoxicated_linker_sys::game_activity::call_static_strings(
             set_native,
             SETTINGS,
             &[domain, MARKER],
         );
-        let got = cordial_linker_sys::game_activity::cookies_for_domain(
+        let got = intoxicated_linker_sys::game_activity::cookies_for_domain(
             get_native, SETTINGS, domain,
         );
         match (set, got) {
@@ -584,7 +584,7 @@ pub fn restore(set_native: *mut std::ffi::c_void) -> usize {
 
     let mut restored = 0;
     for (host, jar) in &records {
-        match cordial_linker_sys::game_activity::call_static_strings(
+        match intoxicated_linker_sys::game_activity::call_static_strings(
             set_native,
             SETTINGS,
             &[host.as_str(), jar.expose()],
@@ -608,7 +608,7 @@ pub fn restore(set_native: *mut std::ffi::c_void) -> usize {
             // header form that went in, so a byte comparison would say "bigger,
             // fine" for a jar that had actually thrown the session away.
             let wanted = jar.expose().split("; ").filter(|p| !p.is_empty()).count();
-            match cordial_linker_sys::game_activity::cookies_for_domain(
+            match intoxicated_linker_sys::game_activity::cookies_for_domain(
                 pull as *mut std::ffi::c_void,
                 SETTINGS,
                 host,

@@ -82,7 +82,7 @@ Inherited code is replaced clean-room, by two different people or agents:
 - The old code is deleted in the same change that lands the new code.
 
 Until a part is replaced it keeps its inherited names: the `cordial-runtime`
-and `cordial-linker-sys` crates, the `cordial-run` binary and the `CORDIAL_*`
+and `intoxicated-linker-sys` crates, the `cordial-run` binary and the `CORDIAL_*`
 variables that inherited code reads. Names that belong to our own code use
 `intoxicated` and `INTOXICATED_*`.
 

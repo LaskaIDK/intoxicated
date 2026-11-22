@@ -252,7 +252,7 @@ pub(crate) fn report_unregistered(name: &'static str) {
 /// liability: this is the pipe a `wl_pointer` or an X11 pointer event takes,
 /// and the `MotionEvent` it builds reports `SOURCE_MOUSE`/`TOOL_TYPE_MOUSE`.
 /// Fingers go to [`touch_down`] and friends instead, and reach the same native
-/// through [`cordial_linker_sys::game_activity::touch_multi`]. The Android
+/// through [`intoxicated_linker_sys::game_activity::touch_multi`]. The Android
 /// native has one name for both because on a phone the APK's own Java decides
 /// which is which before calling it; here that decision is Cordial's, and these
 /// two functions are where it is written down.
@@ -270,7 +270,7 @@ pub fn deliver_mouse(
     if no_agdk_touch() {
         return;
     }
-    match cordial_linker_sys::game_activity::touch(
+    match intoxicated_linker_sys::game_activity::touch(
         handle,
         action,
         x,
@@ -296,7 +296,7 @@ fn deliver_scroll(handle: i64, x: f32, y: f32, hscroll: f32, vscroll: f32, event
     if no_agdk_touch() {
         return;
     }
-    match cordial_linker_sys::game_activity::scroll(handle, x, y, hscroll, vscroll, event_time_ms) {
+    match intoxicated_linker_sys::game_activity::scroll(handle, x, y, hscroll, vscroll, event_time_ms) {
         Ok(Some(consumed)) => super::trace(format_args!(
             "onTouchEventNative(ACTION_SCROLL h={hscroll} v={vscroll}) -> {consumed}"
         )),
@@ -459,7 +459,7 @@ pub fn report_touchscreen(seat_has_touch: bool) {
         (_, None) => "as the display backend found it",
     };
     println!("[android] touchscreen: {present} ({why}); PlatformParams.isTouchDevice follows");
-    cordial_linker_sys::game_activity::set_touchscreen_present(present);
+    intoxicated_linker_sys::game_activity::set_touchscreen_present(present);
 }
 
 // --------------------------------------------------------------------- touch
@@ -516,7 +516,7 @@ const TOUCH_UP: i32 = 2;
 /// session.
 const MAX_CONTACTS: usize = 16;
 
-pub use cordial_linker_sys::game_activity::TouchContact;
+pub use intoxicated_linker_sys::game_activity::TouchContact;
 
 /// `action | (index << 8)`, Android's packing for the two `_POINTER_` actions.
 fn pack_pointer_action(action: i32, index: usize) -> i32 {
@@ -785,7 +785,7 @@ fn dispatch_touch(
         return;
     };
     if handle != 0 && !no_agdk_touch() {
-        match cordial_linker_sys::game_activity::touch_multi(
+        match intoxicated_linker_sys::game_activity::touch_multi(
             handle,
             d.action,
             &d.contacts,
@@ -813,7 +813,7 @@ fn dispatch_touch(
     }
     let (w, h) = surface;
     for (contact, action) in d.pass {
-        let r = cordial_linker_sys::game_activity::pass_input(
+        let r = intoxicated_linker_sys::game_activity::pass_input(
             f,
             contact.id,
             contact.x,
@@ -878,7 +878,7 @@ pub fn deliver_key(
     if no_agdk_key() {
         return;
     }
-    match cordial_linker_sys::game_activity::key(
+    match intoxicated_linker_sys::game_activity::key(
         handle,
         down,
         key_code,
@@ -902,7 +902,7 @@ pub fn deliver_key(
 }
 
 pub fn deliver_surface_redraw(handle: i64) {
-    match cordial_linker_sys::game_activity::surface_redraw_needed(handle) {
+    match intoxicated_linker_sys::game_activity::surface_redraw_needed(handle) {
         Ok(Some(())) => super::trace(format_args!("onSurfaceRedrawNeededNative")),
         Ok(None) => report_unregistered("onSurfaceRedrawNeededNative"),
         Err(e) => super::trace(format_args!("onSurfaceRedrawNeededNative failed: {e}")),
@@ -1160,7 +1160,7 @@ pub fn engine_wants_pointer_lock() -> Option<bool> {
     if FAILED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    match cordial_linker_sys::game_activity::call_static_bare_bool(
+    match intoxicated_linker_sys::game_activity::call_static_bare_bool(
         f,
         "com/roblox/engine/jni/NativeInputInterface",
     ) {
@@ -1204,7 +1204,7 @@ pub fn report_keyboard_state(current_geometry: (i32, i32)) {
     if f.is_null() {
         return;
     }
-    let generation = cordial_linker_sys::game_activity::textbox_generation();
+    let generation = intoxicated_linker_sys::game_activity::textbox_generation();
     {
         let mut seen = KEYBOARD_REPORTED.lock().unwrap_or_else(|e| e.into_inner());
         if *seen == Some(generation) {
@@ -1234,7 +1234,7 @@ pub fn report_keyboard_state(current_geometry: (i32, i32)) {
     // Java callback rather than the JNI call it feeds; the shape is observed,
     // the 1:1 with the native call is not.
     let (w, h) = current_geometry;
-    let r = cordial_linker_sys::game_activity::update_keyboard_size(f, false, 0, h, w, 0);
+    let r = intoxicated_linker_sys::game_activity::update_keyboard_size(f, false, 0, h, w, 0);
     if trace_text() {
         eprintln!("[intoxicated] updateKeyboardSize(visible=false, x=0, y={h}, w={w}, h=0) -> {r:?}");
     }
@@ -1326,7 +1326,7 @@ pub fn pass_key_event(down: bool, evdev_code: i32, modifiers: i32) {
     // when a box took focus would never be recorded as released.
     let would_suppress = !keys_to_game_while_typing()
         && evdev_is_text_key(evdev_code)
-        && cordial_linker_sys::game_activity::focused_textbox().is_some();
+        && intoxicated_linker_sys::game_activity::focused_textbox().is_some();
 
     // **A key whose press reached the engine must have its release reach it
     // too, whatever happened to the focus in between.**
@@ -1384,7 +1384,7 @@ pub fn pass_key_event(down: bool, evdev_code: i32, modifiers: i32) {
         report_unregistered("nativePassKeyEvent");
         return;
     }
-    let r = cordial_linker_sys::game_activity::pass_key_event(f, down, key_code, modifiers, false);
+    let r = intoxicated_linker_sys::game_activity::pass_key_event(f, down, key_code, modifiers, false);
     super::trace(format_args!(
         "nativePassKeyEvent(down={down}, keyCode={key_code}, modifiers={modifiers:#x}) -> {r:?}"
     ));
@@ -1397,8 +1397,8 @@ pub fn pass_key_event(down: bool, evdev_code: i32, modifiers: i32) {
         eprintln!(
             "[intoxicated] pass_key_event down={down} code={key_code} mods={modifiers:#x} \
              focus={:?} gen={}",
-            cordial_linker_sys::game_activity::focused_textbox(),
-            cordial_linker_sys::game_activity::textbox_generation(),
+            intoxicated_linker_sys::game_activity::focused_textbox(),
+            intoxicated_linker_sys::game_activity::textbox_generation(),
         );
     }
 }
@@ -1590,7 +1590,7 @@ pub fn pass_text(which: i64, text: &str, cursor: i32) {
     // one that turns out to be a no-op is nothing.
     let sync = SYNC_TEXTBOX.load(std::sync::atomic::Ordering::Relaxed);
     if !sync.is_null() {
-        if let Err(e) = cordial_linker_sys::game_activity::sync_textbox(sync, text, cursor) {
+        if let Err(e) = intoxicated_linker_sys::game_activity::sync_textbox(sync, text, cursor) {
             if trace_text() {
                 eprintln!("[intoxicated] syncTextbox failed: {e}");
             }
@@ -1650,7 +1650,7 @@ pub fn pass_text(which: i64, text: &str, cursor: i32) {
         static PASS_TEXT_FLAG: OnceLock<bool> = OnceLock::new();
         let flag = *PASS_TEXT_FLAG
             .get_or_init(|| std::env::var_os("CORDIAL_PASSTEXT_FLAG").is_some());
-        if let Err(e) = cordial_linker_sys::game_activity::pass_text(f, which, text, flag, cursor) {
+        if let Err(e) = intoxicated_linker_sys::game_activity::pass_text(f, which, text, flag, cursor) {
             if trace_text() {
                 eprintln!("[intoxicated] passText failed: {e}");
             }
@@ -1855,7 +1855,7 @@ pub fn pass_mouse_move_delta(x: f32, y: f32, dx: f32, dy: f32) {
         report_unregistered("nativePassMouseMove");
         return;
     }
-    let r = cordial_linker_sys::game_activity::pass_mouse_move(f, x, y, dx, dy);
+    let r = intoxicated_linker_sys::game_activity::pass_mouse_move(f, x, y, dx, dy);
     if trace_mouse() {
         eprintln!("[intoxicated] nativePassMouseMove(x={x}, y={y}, dx={dx}, dy={dy}) -> {r:?}");
     }
@@ -1879,7 +1879,7 @@ pub fn pass_mouse_button(x: f32, y: f32, down: bool, android_button: i32) {
         report_unregistered("nativePassMouseButton");
         return;
     }
-    let r = cordial_linker_sys::game_activity::pass_mouse_button(f, x, y, down, button);
+    let r = intoxicated_linker_sys::game_activity::pass_mouse_button(f, x, y, down, button);
     if trace_mouse() {
         eprintln!(
             "[intoxicated] nativePassMouseButton(x={x}, y={y}, down={down}, \
@@ -1924,7 +1924,7 @@ pub fn wheel(handle: i64, x: f32, y: f32, hscroll: f32, vscroll: f32, event_time
     if f.is_null() {
         report_unregistered("nativePassMouseWheel");
     }
-    let passed = (!f.is_null()).then(|| cordial_linker_sys::game_activity::pass_mouse_wheel(f, x, y, v));
+    let passed = (!f.is_null()).then(|| intoxicated_linker_sys::game_activity::pass_mouse_wheel(f, x, y, v));
     if trace_wheel() {
         // The arguments as the engine receives them, and what the call
         // answered. Which of the two paths ran matters as much as the numbers:
@@ -2208,7 +2208,7 @@ pub fn is_masked_input_type(text_input_type: i32) -> bool {
 /// `syncTextboxTextAndCursorPosition2`, and a redraw.
 pub fn deliver_field_state(handle: i64, which: i64, state: &FieldState) {
     let (start, end) = state.game_text_input_span();
-    let _ = cordial_linker_sys::game_activity::text_input(handle, &state.text, start, end);
+    let _ = intoxicated_linker_sys::game_activity::text_input(handle, &state.text, start, end);
     pass_text(which, &state.text, state.caret);
     deliver_surface_redraw(handle);
 }
@@ -2527,7 +2527,7 @@ pub enum Edit<'a> {
 /// boundary avoids reopening that without the interactive test needed to
 /// confirm a live-overwrite version does not regress it.
 fn reseed_if_needed(buf: &mut TextField) {
-    let generation = cordial_linker_sys::game_activity::textbox_generation();
+    let generation = intoxicated_linker_sys::game_activity::textbox_generation();
     let mut seen = TEXT_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
     if *seen != Some(generation) {
         if trace_text() {
@@ -2543,21 +2543,21 @@ fn reseed_if_needed(buf: &mut TextField) {
             // refocused with content in it reports that content's length.
             eprintln!(
                 "[intoxicated] textbox reseed gen={generation} ime_gen={} ime_len={} showkb_len={}",
-                cordial_linker_sys::game_activity::ime_state_generation(),
-                cordial_linker_sys::game_activity::ime_state_text().chars().count(),
-                cordial_linker_sys::game_activity::textbox_text().chars().count(),
+                intoxicated_linker_sys::game_activity::ime_state_generation(),
+                intoxicated_linker_sys::game_activity::ime_state_text().chars().count(),
+                intoxicated_linker_sys::game_activity::textbox_text().chars().count(),
             );
         }
-        if cordial_linker_sys::game_activity::ime_state_generation() > 0 {
-            let text = cordial_linker_sys::game_activity::ime_state_text();
-            let (_, selection_end) = cordial_linker_sys::game_activity::ime_state_selection();
+        if intoxicated_linker_sys::game_activity::ime_state_generation() > 0 {
+            let text = intoxicated_linker_sys::game_activity::ime_state_text();
+            let (_, selection_end) = intoxicated_linker_sys::game_activity::ime_state_selection();
             buf.seed_with_caret(text, selection_end);
         } else {
             // No `setState` has landed yet this session — nothing has told
             // Cordial anything through the new path, and treating that as
             // "the field is empty" would wrongly blank a pre-filled box that
             // `showKeyboard`'s snapshot still has correctly.
-            buf.seed(cordial_linker_sys::game_activity::textbox_text());
+            buf.seed(intoxicated_linker_sys::game_activity::textbox_text());
         }
         *seen = Some(generation);
         TEXT_REVISION.fetch_add(1, Ordering::Relaxed);
@@ -2716,7 +2716,7 @@ pub fn adopt_editor_text(text: &str, caret: i32) {
     buf.caret = caret;
     buf.anchor = None;
     *TEXT_GENERATION.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(cordial_linker_sys::game_activity::textbox_generation());
+        Some(intoxicated_linker_sys::game_activity::textbox_generation());
     TEXT_REVISION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -2865,7 +2865,7 @@ pub fn script_type(handle: i64, text: &str, now_ms: i64) -> usize {
             deliver_key(handle, true, keycode, evdev + 8, 0, 0, c as i32, t, t);
             pass_key_event(true, evdev, 0);
         }
-        let Some(which) = cordial_linker_sys::game_activity::focused_textbox() else {
+        let Some(which) = intoxicated_linker_sys::game_activity::focused_textbox() else {
             if trace_text() {
                 eprintln!("[intoxicated] script type: no focused textbox");
             }
@@ -2873,7 +2873,7 @@ pub fn script_type(handle: i64, text: &str, now_ms: i64) -> usize {
         };
         let mut buf = [0u8; 4];
         if let Some((contents, caret)) = edit_text_buffer(Edit::Insert(c.encode_utf8(&mut buf))) {
-            let _ = cordial_linker_sys::game_activity::text_input(handle, &contents, caret, caret);
+            let _ = intoxicated_linker_sys::game_activity::text_input(handle, &contents, caret, caret);
             pass_text(which, &contents, caret);
             delivered += 1;
         }

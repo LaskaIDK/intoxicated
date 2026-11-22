@@ -48,7 +48,7 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use cordial_linker_sys as linker;
+use intoxicated_linker_sys as linker;
 
 /// The message the engine publishes when something inside it asks for text to
 /// be put on the clipboard.
@@ -85,7 +85,7 @@ fn trace() -> bool {
 }
 
 // SAFETY: all of these live in `native/clipboard.cpp`, linked into this binary
-// through `cordial-linker-sys`'s `cordial_jni_shim`.
+// through `intoxicated-linker-sys`'s `cordial_jni_shim`.
 //
 // Generalised names, not `cordial_clipboard_*`: the C++ side keeps a callback
 // and a `Connection` per message id now rather than one of each for the whole
@@ -149,7 +149,7 @@ pub struct Extracted {
 /// test prints the `Ok` side, and a derived `Debug` would therefore put a
 /// clipboard value into test output the first time anybody wrote an assertion
 /// the other way round. `identity.rs` holds the same rule for a username, and
-/// `cordial_linker_sys`'s cookie type for a session. The struct is small enough
+/// `intoxicated_linker_sys`'s cookie type for a session. The struct is small enough
 /// that this is two lines; the reason it exists is the whole of why.
 impl std::fmt::Debug for Extracted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

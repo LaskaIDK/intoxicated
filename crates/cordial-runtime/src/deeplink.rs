@@ -107,7 +107,7 @@
 //! module reports the scheme, the parameter *names*, and the length, and never
 //! a value. [`JoinUrl::describe`] carries the scar of getting that wrong once.
 
-use cordial_linker_sys as linker;
+use intoxicated_linker_sys as linker;
 
 /// `com.roblox.universalapp.linking.JNIBaseUrlProtocol`.
 const BASE_URL: &str = "com/roblox/universalapp/linking/JNIBaseUrlProtocol";

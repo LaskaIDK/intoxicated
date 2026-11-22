@@ -10,7 +10,7 @@ name = "cordial-run"
 path = "src/bin/load.rs"
 
 [dependencies]
-cordial-linker-sys = { path = "../cordial-linker-sys" }
+intoxicated-linker-sys = { path = "../intoxicated-linker-sys" }
 # flock and the kern.proc sysctls behind the profile lock (`profile_lock.rs`).
 libc = "0.2"
 # `net::get_text` (client settings) and `browser_tracker`.

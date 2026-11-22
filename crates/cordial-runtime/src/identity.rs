@@ -259,7 +259,7 @@ fn erase_from(store: Store, dir: &Path) -> std::io::Result<()> {
 
 /// Push an identity into the mirrors `native/android_classes.cpp` answers from.
 fn publish(id: &Identity) {
-    cordial_linker_sys::game_activity::identity_publish(
+    intoxicated_linker_sys::game_activity::identity_publish(
         id.user_id,
         &id.username,
         &id.display_name,
@@ -334,7 +334,7 @@ pub extern "C" fn observe_logout() {
         return;
     }
     let had = CURRENT.lock().map(|mut c| c.take().is_some()).unwrap_or(false);
-    cordial_linker_sys::game_activity::identity_clear();
+    intoxicated_linker_sys::game_activity::identity_clear();
     let dir = crate::profile::active();
     match erase(&dir) {
         Ok(()) if had => println!("  [identity] signed out; the saved identity is gone"),
@@ -394,7 +394,7 @@ pub fn push_user_id(set_native: *mut std::ffi::c_void) -> bool {
     let Some(id) = CURRENT.lock().ok().and_then(|c| c.clone()) else {
         return false;
     };
-    match cordial_linker_sys::game_activity::call_static_strings(
+    match intoxicated_linker_sys::game_activity::call_static_strings(
         set_native,
         "com/roblox/engine/jni/NativeSettingsInterface",
         &[&id.user_id.to_string()],
@@ -413,7 +413,7 @@ pub fn push_user_id(set_native: *mut std::ffi::c_void) -> bool {
 /// run — same binary, `CORDIAL_SKIP_IDENTITY=1` — differs in exactly whether
 /// anything is listening, rather than in whether a class exists.
 pub fn listen() {
-    cordial_linker_sys::game_activity::identity_set_sinks(observe_login, observe_logout);
+    intoxicated_linker_sys::game_activity::identity_set_sinks(observe_login, observe_logout);
 }
 
 #[cfg(test)]

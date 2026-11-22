@@ -6,7 +6,7 @@ pointer bump, because there is nowhere to push the commit the pointer would
 name. They live here instead, as patches, and this file exists because the
 alternative was what was actually happening: **132 lines of local edits to the
 AOSP linker sitting uncommitted in a working tree for an unknown length of
-time, in the three files `crates/cordial-linker-sys/build.rs` compiles.**
+time, in the three files `crates/intoxicated-linker-sys/build.rs` compiles.**
 
 That is the failure mode AGENTS.md keeps returning to, in a new shape. The
 edits were behaviourally inert -- every one is gated on an environment variable

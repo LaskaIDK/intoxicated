@@ -749,7 +749,7 @@ pub fn drain_main_messages() {
     }
     // SAFETY: bare JNI native (JNIEnv*, jclass); invoked on the main/looper
     // thread the engine considers its JNI thread, same as the foreground calls.
-    match cordial_linker_sys::game_activity::call_bare_on(
+    match intoxicated_linker_sys::game_activity::call_bare_on(
         f,
         "com/roblox/engine/jni/NativeGLInterface",
     ) {
@@ -1259,7 +1259,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
         // this can only report what it waited for.
         if join_watch
             && !join_reported
-            && cordial_linker_sys::game_activity::games_loaded() == 0
+            && intoxicated_linker_sys::game_activity::games_loaded() == 0
             && join_started.elapsed() >= join_timeout()
         {
             join_reported = true;
@@ -1347,7 +1347,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             let observed = focus_override;
             if let Some(now) = observed {
                 if focus_reported != Some(now) {
-                    if let Err(e) = cordial_linker_sys::game_activity::window_focus(handle, now) {
+                    if let Err(e) = intoxicated_linker_sys::game_activity::window_focus(handle, now) {
                         eprintln!("[android] onWindowFocusChangedNative({now}) failed: {e}");
                     }
                     if instr {
@@ -1466,7 +1466,7 @@ const TEARDOWN_LIFECYCLE_SEQUENCE: [&str; 4] =
 /// for how that was established — `nm -D` on the shipping `libroblox.so`
 /// exports only `initializeNativeCode` by that naming scheme).
 fn teardown(handle: i64) {
-    use cordial_linker_sys::game_activity;
+    use intoxicated_linker_sys::game_activity;
 
     fn step(name: &str, result: Result<Option<()>, String>) {
         match result {

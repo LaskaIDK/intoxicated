@@ -46,9 +46,9 @@
 //! that got there first.
 //!
 //! **The two blockers that used to stop here are both cleared.** The first was
-//! that no call shape `cordial-linker-sys` exported fit `getMessageId`'s
+//! that no call shape `intoxicated-linker-sys` exported fit `getMessageId`'s
 //! descriptor, `(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` — two
-//! `String`s in, one back out. `cordial_linker_sys::game_activity::
+//! `String`s in, one back out. `intoxicated_linker_sys::game_activity::
 //! call_static_two_strings_ret_string` now exists for exactly that shape. The
 //! second was that `native/clipboard.cpp`'s subscribe machinery held one
 //! callback and one `Connection` in module-level globals, so a second
@@ -128,7 +128,7 @@ pub fn read_vocabulary(mut symbol: impl FnMut(&str) -> Option<*mut c_void>) -> V
     for (label, getter) in STRING_GETTERS {
         let name = format!("Java_com_roblox_protocols_webview_WebViewProtocol_{getter}");
         match symbol(&name) {
-            Some(f) => match cordial_linker_sys::game_activity::call_static_ret_string(f, CLASS) {
+            Some(f) => match intoxicated_linker_sys::game_activity::call_static_ret_string(f, CLASS) {
                 Ok(v) => entries.push((*label, v)),
                 // A getter that is exported and then fails is a different fact
                 // from one that is absent, and conflating them would hide it.
@@ -542,7 +542,7 @@ pub fn arm(mut symbol: impl FnMut(&str) -> Option<*mut c_void>) {
     match symbol(
         "Java_com_roblox_protocols_webview_WebViewProtocol_initializeAndroidWebViewProtocol",
     ) {
-        Some(f) => match cordial_linker_sys::game_activity::protocol_init(f, CLASS) {
+        Some(f) => match intoxicated_linker_sys::game_activity::protocol_init(f, CLASS) {
             Ok(()) => println!("  webview: initializeAndroidWebViewProtocol ok"),
             Err(e) => println!("  webview: initializeAndroidWebViewProtocol failed: {e}"),
         },
@@ -586,7 +586,7 @@ pub fn arm(mut symbol: impl FnMut(&str) -> Option<*mut c_void>) {
         println!("  webview: MessageBus.getMessageId is not exported; not subscribing");
         return;
     };
-    let bus_id = match cordial_linker_sys::game_activity::call_static_two_strings_ret_string(
+    let bus_id = match intoxicated_linker_sys::game_activity::call_static_two_strings_ret_string(
         get_message_id,
         BUS,
         &protocol,
@@ -745,7 +745,7 @@ mod tests {
     /// mode this rules out is a panic or a call into unresolved FFI.
     ///
     /// This is as far as `arm` can be exercised without a running engine:
-    /// every path past this point calls into `cordial-linker-sys` with a
+    /// every path past this point calls into `intoxicated-linker-sys` with a
     /// function pointer the callee dereferences, and a test has no real JNI
     /// environment to hand it one that would not crash. The rest of `arm` —
     /// `getMessageId` composing a bus id, `doSubscribeRaw` installing the

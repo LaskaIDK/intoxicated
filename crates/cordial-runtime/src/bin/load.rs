@@ -7,7 +7,7 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use cordial_linker_sys as linker;
+use intoxicated_linker_sys as linker;
 use cordial_runtime::{stubs, symtab};
 
 struct Options {
@@ -946,13 +946,13 @@ fn engine_version(lib_dir: &str) -> Option<String> {
 }
 
 // `native/local_storage.cpp`'s two exported callers. Declared directly here
-// rather than through `cordial_linker_sys::game_activity` -- that module is
+// rather than through `intoxicated_linker_sys::game_activity` -- that module is
 // the usual home for a wrapper like this, and it was off limits to the task
 // that added these two, on the reasoning that a crate several agents rely on
 // as a stable interface should not gain new surface mid-session. The symbols
 // still link in exactly the same way: `native/CMakeLists.txt` compiles
 // `local_storage.cpp` into the same `libcordial_jni_shim.a`
-// `cordial-linker-sys`'s `build.rs` already tells `cordial-run` to link, so a
+// `intoxicated-linker-sys`'s `build.rs` already tells `cordial-run` to link, so a
 // bare `extern "C"` here resolves at the same final link step every other
 // wrapper in that crate does.
 extern "C" {
@@ -1445,30 +1445,6 @@ fn main() -> ExitCode {
 
     println!("\nloading {} ...", opt.library);
 
-    // EXPERIMENTAL, cordial-agent-defer: see docs/analysis/flag-init.md §26.
-    // `RbxStorage::init` runs during libroblox.so's own ELF constructors —
-    // before Cordial has told the engine any directory — fails on an empty
-    // path, and memoises that failure permanently (a lazy singleton). This
-    // asks the linker to hold the constructors back so a minimal directory
-    // setup can run first; `defer_next_ctors` is consumed by the very next
-    // `dlopen`, and `run_deferred_ctors` below runs whatever it postponed.
-    // Off by default. Not part of the ordinary load path.
-    let defer_ctors = std::env::var_os("CORDIAL_DEFER_CTORS").is_some();
-    // EXPERIMENTAL, cordial-android-libpath: see docs/analysis/flag-init.md
-    // §31. Sober's engine mapped `libroblox.so` from an authentic Android
-    // install path with zero altered bytes; Cordial maps the identical engine
-    // from a cache directory shaped like nothing Android ever produces. This
-    // overrides what `dladdr()` reports for the library's own load address —
-    // the one form of self-location available before `JNI_OnLoad`, since the
-    // failing `stat("")` calls run during ELF construction, strictly earlier
-    // — to test whether the engine derives its private data directory from
-    // it. Also needs constructors deferred, for the same reason as above: the
-    // override has to be in place before whatever reads it runs.
-    let android_libpath = std::env::var_os("CORDIAL_ANDROID_LIBPATH").is_some();
-    if defer_ctors || android_libpath {
-        linker::defer_next_ctors(true);
-    }
-
     let start = Instant::now();
     let result = linker::dlopen(&opt.library, linker::RTLD_NOW);
     let elapsed = start.elapsed();
@@ -1543,115 +1519,6 @@ fn main() -> ExitCode {
         }
     }
 
-    if android_libpath {
-        // Sober's own mapping, for shape reference (flag-init.md §31):
-        //   /data/app/~~<hash>/com.roblox.client-<hash>/lib/x86_64/libroblox.so
-        // The exact hashes are meaningless to the derivation this is testing
-        // — only the directory shape (a `~~`-prefixed app id, a
-        // package-name-plus-hash directory, then `lib/x86_64/`) can matter,
-        // since that is all a string-walk from the tail could look for.
-        let synthetic = std::env::var("CORDIAL_ANDROID_LIBPATH_VALUE").unwrap_or_else(|_| {
-            "/data/app/~~cordialAAAAAAAAAAAAAA==/com.roblox.client-cordialBBBBBBBBBBBB==\
-             /lib/x86_64/libroblox.so"
-                .to_string()
-        });
-        linker::set_realpath(lib, &synthetic);
-        println!("\ncordial-android-libpath: soinfo realpath overridden to {synthetic}");
-        if !defer_ctors {
-            // Nobody else will run the deferred constructors in this case;
-            // do it right after the override, so the override is the only
-            // variable this changes relative to the ordinary load path.
-            println!("cordial-android-libpath: running the deferred constructors now");
-            linker::run_deferred_ctors(lib);
-            println!("cordial-android-libpath: constructors returned without crashing");
-        }
-    }
-
-    // EXPERIMENTAL, cordial-agent-defer, continued. Constructors have not
-    // run yet if `defer_ctors`: `libroblox.so`'s own global state, including
-    // whatever `RbxStorage::init` reads, does not exist. This calls exactly
-    // the four `NativeSettingsInterface` directory setters `--game-activity`
-    // otherwise calls only after a window and JNI_OnLoad, then runs the
-    // constructors that were held back. It does not touch JNI_OnLoad or any
-    // other bring-up step; those still happen later, unchanged, once this
-    // block returns.
-    if defer_ctors {
-        println!("\ncordial-agent-defer: constructors deferred for {}", opt.library);
-        let Some(vm) = linker::jni::create_vm() else {
-            eprintln!("cordial-agent-defer: could not create a JavaVM to call the setters with");
-            return ExitCode::FAILURE;
-        };
-        println!("cordial-agent-defer: JavaVM at {vm:p} (Cordial's own jnivm; libroblox.so's constructors have not run)");
-
-        let root = std::env::var("CORDIAL_FILES_DIR")
-            .unwrap_or_else(|_| format!("{}/data", cordial_runtime::profile::active().display()));
-        let files = format!("{root}/files");
-        let cache = format!("{root}/cache");
-        let external = format!("{root}/external");
-        for d in [&files, &cache, &external] {
-            if let Err(e) = std::fs::create_dir_all(d) {
-                println!("  could not create {d}: {e}");
-            }
-        }
-        // Same tree `--game-activity` creates before RbxStorage is expected
-        // to look for it — see the comment at its other call site for why
-        // each of these exists and where the list came from.
-        for base in [root.as_str(), "."] {
-            for rel in [
-                "files", "cache", "shared_prefs", "rbx-storage", "appData",
-                "appData/LocalStorage", "appData/rbx-storage", "appData/ClientSettings",
-                "files/appData", "files/appData/LocalStorage", "files/appData/OTAPatchBackups",
-                "files/appData/rbx-storage", "cache/ContentProvider_2", "cache/rbx-storage",
-                "cache/sounds",
-                // The external-storage tree. mocktail creates these three and
-                // Cordial did not, which made this an incomplete adoption of a
-                // list that was otherwise copied wholesale -- see the other
-                // call site for what the rest are for.
-                "sdcard/Android/data/com.roblox.client",
-                "sdcard/Android/data/com.roblox.client/files",
-                "sdcard/Android/data/com.roblox.client/cache",
-            ] {
-                let _ = std::fs::create_dir_all(format!("{base}/{rel}"));
-            }
-        }
-
-        const SETTINGS: &str = "com/roblox/engine/jni/NativeSettingsInterface";
-        let dirs: &[(&str, Vec<&str>)] = &[
-            (
-                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetFilesDirectory",
-                vec![files.as_str()],
-            ),
-            (
-                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetCacheDirectory",
-                vec![cache.as_str()],
-            ),
-            (
-                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetExternalDirectory",
-                vec![external.as_str()],
-            ),
-            (
-                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetBaseDataDirectories",
-                vec![files.as_str(), cache.as_str()],
-            ),
-        ];
-        for (name, args) in dirs {
-            match lib.symbol(name) {
-                None => println!("  {name} not exported (pre-ctors)"),
-                Some(f) => match linker::game_activity::call_static_strings(f, SETTINGS, args) {
-                    Ok(()) => println!(
-                        "  {} ok (pre-ctors)",
-                        name.rsplit('_').next().unwrap_or(name)
-                    ),
-                    Err(e) => println!("  {name} failed (pre-ctors): {e}"),
-                },
-            }
-        }
-
-        println!("cordial-agent-defer: running the deferred constructors now");
-        linker::run_deferred_ctors(lib);
-        println!("cordial-agent-defer: constructors returned without crashing");
-    }
-
     match lib.symbol("JNI_OnLoad") {
         Some(p) => println!("  JNI_OnLoad {p:p}"),
         None => println!("  JNI_OnLoad not found"),
@@ -1659,15 +1526,8 @@ fn main() -> ExitCode {
 
     if opt.jni_onload {
         if let Some(p) = lib.symbol("JNI_OnLoad") {
-            // EXPERIMENTAL, cordial-agent-defer: the defer block above already
-            // created the process JavaVM (it needed one to call the directory
-            // setters), so `create_vm()` here correctly reports "one already
-            // exists" rather than failing. `linker::jni::call_on_load` reaches
-            // for the global VM itself and does not need this pointer, so
-            // reusing it changes nothing about what JNI_OnLoad is called with.
             let vm = match linker::jni::create_vm() {
                 Some(vm) => vm,
-                None if defer_ctors => std::ptr::null_mut(),
                 None => {
                     eprintln!("could not create a JavaVM");
                     return ExitCode::FAILURE;

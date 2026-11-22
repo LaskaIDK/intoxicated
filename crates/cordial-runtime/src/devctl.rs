@@ -196,7 +196,7 @@ fn handle(line: &str) -> String {
         // the weeks-old wrong conclusion this exists to settle.
         "natives" => match it.next() {
             Some(class) => {
-                let list = cordial_linker_sys::game_activity::registered_natives(class);
+                let list = intoxicated_linker_sys::game_activity::registered_natives(class);
                 if list.is_empty() {
                     format!("ok class={class} natives=0")
                 } else {
@@ -342,12 +342,12 @@ fn info_line() -> String {
 /// what `send_current_text` hands the engine, so it is the more useful of the
 /// two to assert on: it is what Roblox will be told.
 fn textbox_line() -> String {
-    let focus = cordial_linker_sys::game_activity::focused_textbox();
+    let focus = intoxicated_linker_sys::game_activity::focused_textbox();
     let (text, caret) = crate::android::input::text_buffer_peek();
     format!(
         "ok focus={} gen={} rev={} chars={} bytes={} caret={caret}{} text={}",
         focus.map(|h| h.to_string()).unwrap_or_else(|| "none".into()),
-        cordial_linker_sys::game_activity::textbox_generation(),
+        intoxicated_linker_sys::game_activity::textbox_generation(),
         crate::android::input::text_buffer_revision(),
         text.chars().count(),
         text.len(),
@@ -371,7 +371,7 @@ fn textbox_line() -> String {
 /// Nothing here is sensitive, so unlike the text there is no switch on it: an
 /// alignment, an input type and a font id say nothing about what was typed.
 fn textbox_font_fields() -> String {
-    let Some(info) = cordial_linker_sys::game_activity::focused_textbox_info() else {
+    let Some(info) = intoxicated_linker_sys::game_activity::focused_textbox_info() else {
         return String::new();
     };
     format!(

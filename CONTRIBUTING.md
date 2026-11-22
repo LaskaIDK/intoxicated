@@ -177,18 +177,15 @@ and that is true whether or not you could run anything.
 
 `just build` builds the workspace on the host, with the headers listed above.
 
-Install `pipewire-devel` (`libpipewire-0.3-dev` on Debian/Ubuntu) before
-building if you want to work on OpenSL ES audio — `native/CMakeLists.txt`
-detects it with `pkg-config` at configure time and prints which way it went.
-Without it the build still succeeds; `slCreateEngine` just reports failure, as
-it did before audio existed here. `webkitgtk6.0-devel` is the same shape for the
-web views.
+Audio needs nothing installed: it is written straight to OSS (`/dev/dsp*`)
+through `<sys/soundcard.h>`, which is part of FreeBSD base, so every build has
+the same audio path. See [ADR-023](docs/adr/ADR-023-host-audio-backends.md).
 
-**That optionality is a trap worth naming.** Those two probes mean the tree
-compiles either way and quietly produces a different Cordial, so two people on
-the same commit can measure different binaries and neither can tell. In a
-project whose method is "verify by running", that costs more than a missing
-feature.
+**Optional build dependencies are a trap worth naming.** A configure-time probe
+means the tree compiles either way and quietly produces a different binary, so
+two people on the same commit can measure different clients and neither can
+tell. In a project whose method is "verify by running", that costs more than a
+missing feature.
 
 `webkitgtk6.0-devel` (`libwebkitgtk-6.0-dev` on Debian/Ubuntu) will be needed by
 whoever picks up the web view — Marketplace, Profile, Communities and most

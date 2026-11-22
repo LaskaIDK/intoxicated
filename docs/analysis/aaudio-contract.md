@@ -4,6 +4,12 @@ Measured on 2026-08-22 against `libroblox.so` 2.734.0.917, by reading the
 dlsym name table out of the binary. Nothing here is inferred from Android's
 documentation: it is the list of symbols this build actually looks up.
 
+> **2026-11-22:** the PipeWire-backed implementation this page measured has been
+> replaced by AAudio written straight to OSS (`native/aaudio_oss.cpp`,
+> [ADR-023](../adr/ADR-023-host-audio-backends.md)). Engine 2.748 resolves 26
+> names, this list plus `AAudioStream_waitForStateChange`. The measurements
+> below are of the old stack on engine 2.734 and are kept as a record.
+
 ## Why this matters
 
 Audio reaches PipeWire today through the Java `org/fmod/AudioDevice` class,

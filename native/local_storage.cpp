@@ -82,7 +82,7 @@
 // keyring would not hand back, comes back to the engine as `null`, not `""`.
 // An empty string here is indistinguishable from "the value is empty" and the
 // engine has no way to tell the two apart; AGENTS.md's rule about
-// `opensles.cpp` reporting failure honestly instead of a dead success applies
+// `opensl_refusal.cpp` reporting failure honestly instead of a dead success applies
 // exactly as much to a credential as it does to an audio engine.
 
 #include <jnivm.h>

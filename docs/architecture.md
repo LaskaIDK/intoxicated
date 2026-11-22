@@ -37,7 +37,7 @@ flowchart TB
     subgraph os["Host"]
       wl["Wayland<br/>xdg_shell · EGL · text-input-v3"]
       gpu["Vulkan or GLES2<br/><i>dlopen'd — the engine imports<br/>zero vk symbols, 91 EGL/GL</i>"]
-      pw["PipeWire"]
+      pw["OSS /dev/dsp<br/><i>AAudio written straight to sound(4)</i>"]
       dbus["D-Bus<br/>secrets · NetworkManager · AT-SPI"]
     end
 
@@ -68,7 +68,7 @@ rather than assumed:
 
 That third row is a rule, not an accident. A stub returning success sends the
 engine off on an answer that is not true, and it fails somewhere with no
-relationship to the cause. `native/opensles.cpp` returning
+relationship to the cause. `native/opensl_refusal.cpp` returning
 `SL_RESULT_FEATURE_UNSUPPORTED` instead of a dead engine object is the pattern.
 
 **The renderer is chosen by absence.** The engine imports *zero* Vulkan symbols

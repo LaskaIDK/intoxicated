@@ -1443,13 +1443,10 @@ namespace cordial {
 void register_cookie_classes(jnivm::ENV* env);
 }
 
-// Defined in audio_classes.cpp. Separate for the usual reason and one specific
-// one: that file's header states the rule that no PipeWire capture stream may
-// exist while Roblox is not recording, and that rule has to be the first thing
-// anyone editing the microphone path reads rather than a paragraph buried in
-// this file's preamble.
+// Defined in fmod_java.cpp: org.fmod.FMOD (the AAudio gate), the
+// org.fmod.AudioDevice fallback and org.fmod.MediaCodec.
 namespace cordial {
-void register_audio_classes(jnivm::ENV* env);
+void register_fmod_classes(jnivm::ENV* env);
 }
 
 // Defined in clipboard.cpp. Separate because its header comment has to carry
@@ -1896,10 +1893,8 @@ void register_shared_preferences(ENV* env) {
     env->GetClass<Object>("java/lang/Object");
 }
 
-/// `Context.checkSelfPermission(String)`, needed for voice chat's uplink:
-/// `native/audio_classes.cpp`'s `WebRtcAudioRecord` implements
-/// `RECORD_AUDIO` capture, and the real Android class this stands in for
-/// checks this before ever calling `startRecording`.
+/// `Context.checkSelfPermission(String)`, which the real Android class this
+/// stands in for checks before any `RECORD_AUDIO` capture starts.
 ///
 /// `tools/dex_method.py` finds exactly one declared caller-side shape —
 /// `android/content/Context.checkSelfPermission(Ljava/lang/String;)I` — and no
@@ -1916,10 +1911,10 @@ void register_shared_preferences(ENV* env) {
 /// That is not a shortcut specific to `RECORD_AUDIO`: Cordial has no
 /// permission system to consult for any permission, on this platform or any
 /// other Android one Roblox might ask about, so "granted" is the only honest
-/// answer available rather than one this file happens to prefer. The
-/// microphone rule at the top of `audio_classes.cpp` is what actually keeps
-/// the capture stream honest — tied to `startRecording`/`stopRecording`, not
-/// to a permission dialog nothing here can show. `PackageManager
+/// answer available rather than one this file happens to prefer. What keeps
+/// capture honest is the microphone rule in `aaudio_oss.cpp`: the capture
+/// device is open only between `requestStart` and pause, stop or close, not
+/// gated on a permission dialog nothing here can show. `PackageManager
 /// .PERMISSION_GRANTED` is `0`, a stable, long-public Android SDK constant
 /// the calling bytecode already has inlined at every call site rather than
 /// something this file looks up.
@@ -1994,7 +1989,7 @@ extern "C" void cordial_register_android_classes(void* env_ptr) {
     cordial::Debug::Register(env);
     cordial::Rect::Register(env);
     cordial::register_cookie_classes(env);
-    cordial::register_audio_classes(env);
+    cordial::register_fmod_classes(env);
     cordial::register_clipboard_classes(env);
     cordial::register_shared_preferences(env);
     cordial::register_permission_checks(env);

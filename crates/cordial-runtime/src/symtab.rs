@@ -63,9 +63,8 @@ const ANDROID_PREFIXES: &[(&str, &str)] = &[
 /// The soname FMOD's Android output looks for once
 /// `org.fmod.FMOD.supportsAAudio()` has said yes. Measured, not inferred: a
 /// run with `CORDIAL_TRACE_DLSYM=1` and `supportsAAudio()` answering true is
-/// what shows the `dlopen` happening at all — with it answering false, as it
-/// did before `native/aaudio.cpp` existed, the guest never asks for any audio
-/// library by any name.
+/// what shows the `dlopen` happening at all; with it answering false the guest
+/// never asks for any audio library by any name.
 pub const AAUDIO_LIBRARY_NAME: &str = "libaaudio.so";
 
 /// In `libroblox.so`'s `DT_NEEDED` but contributing no undefined symbols — they
@@ -338,17 +337,11 @@ pub fn build(host_libc: bool) -> SymbolTable {
     // `AAudio*` symbols, so nothing here is reached by the per-symbol loop
     // above and the library has to be registered whole.
     //
-    // **Registered unless `CORDIAL_AUDIO=java` asked otherwise.** This was off
-    // by default while nothing had been measured — an audio backend nobody has
-    // numbers for must not arrive with an update and take everyone's sound
-    // with it — and the numbers now exist in
-    // `docs/analysis/aaudio-contract.md`. Registering the library is still not
-    // on its own enough to route anything: `org.fmod.FMOD.supportsAAudio()`
-    // is the gate FMOD actually asks, and it answers false on a host with no
-    // PipeWire session whatever this does. The condition is read out of
-    // `native/aaudio.cpp` rather than from the environment here so that this
-    // and that predicate cannot disagree — see `bionic::aaudio_selected`.
-    if crate::bionic::aaudio_selected() {
+    // Always registered. Whether FMOD opens it is decided by
+    // `org.fmod.FMOD.supportsAAudio()` (native/fmod_java.cpp), which answers
+    // from a real probe of the OSS node; a library that exists while that says
+    // false is simply never opened.
+    {
         let aaudio = table.libraries.entry(AAUDIO_LIBRARY_NAME).or_default();
         for (symbol, address) in crate::bionic::aaudio_overrides() {
             aaudio.push(Entry {

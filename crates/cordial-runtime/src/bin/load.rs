@@ -1348,9 +1348,8 @@ fn main() -> ExitCode {
     cordial_runtime::identity::restore();
 
 
-    // Before the table is built, because `symtab::build` consults the same
-    // selection to decide whether `libaaudio.so` exists at all, and a reader
-    // of this log should see the choice before its consequence.
+    // The audio output node and its probe, before the table is built, so the
+    // log names the device before anything uses it.
     cordial_runtime::bionic::announce_audio_backend();
 
     let table = symtab::build(opt.host_libc);

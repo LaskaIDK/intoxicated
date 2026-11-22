@@ -76,9 +76,9 @@ Linux-compat filesystem mount to set up. Verified: a run makes **0** reads under
 # loop, and jq (the launcher edits flags.json)
 pkg install git rust cmake pkgconf libepoll-shim libX11 libXi libXinerama vulkan-loader jq
 
-# Audio: at least one of these. PulseAudio is what most desktops run; the
-# others are picked up automatically if their headers are present at build time.
-pkg install pulseaudio             # or: pipewire, alsa-lib
+# Audio needs no packages: the client writes to OSS (/dev/dsp) directly, and
+# sound(4) is part of base. It plays to /dev/dsp, which follows
+# hw.snd.default_unit; set INTOXICATED_AUDIO_DEVICE=/dev/dspN to pick another.
 
 # Native GPU driver (this is what provides the real Vulkan ICD)
 pkg install nvidia-driver          # NVIDIA; use the Mesa drivers for AMD/Intel

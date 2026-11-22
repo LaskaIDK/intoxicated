@@ -82,9 +82,9 @@ body:
 
         Three shapes, and picking the wrong one is the main way this goes wrong:
 
-        - **Stub honestly.** The platform genuinely is not there and the engine must be told so. `slCreateEngine` returns failure rather than handing back a dead engine object; `native/opensles.cpp` explains why at length.
+        - **Stub honestly.** The platform genuinely is not there and the engine must be told so. `slCreateEngine` returns failure rather than handing back a dead engine object; `native/opensl_refusal.cpp` explains why.
         - **Answer with real data.** Cordial knows the truth and just has to say it — the locale, the display metrics, the storage directories.
-        - **Translate to the host's equivalent.** Android API in, freedesktop or Linux facility out. Audio is OpenSL ES in and PipeWire out. Notifications are Android's in and the portal's out.
+        - **Translate to the host's equivalent.** Android API in, freedesktop or Linux facility out. Audio is AAudio in and FreeBSD OSS out. Notifications are Android's in and the portal's out.
 
         If you do not know which, pick "Not sure" below and describe the feature above — choosing between them is usually the actual design question.
 

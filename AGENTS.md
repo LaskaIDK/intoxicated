@@ -79,7 +79,7 @@ one missing name stops the whole client.
 
 A stub that returns success is worse than one that returns failure. The engine
 proceeds on an answer that is not true and fails somewhere with no relationship
-to the cause. `native/opensles.cpp` reports
+to the cause. `native/opensl_refusal.cpp` reports
 `SL_RESULT_FEATURE_UNSUPPORTED` rather than handing back a dead engine object;
 that is the pattern. Reporting failure keeps the gap where someone can find it.
 

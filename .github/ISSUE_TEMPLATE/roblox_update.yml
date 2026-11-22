@@ -105,7 +105,7 @@ body:
     attributes:
       label: If a symbol needs a real implementation
       description: |
-        Say what it belongs to. A symbol that needs behaviour rather than a name gets a file in `native/` — `native/opensles.cpp` is the worked example, and its comment explains why it reports failure rather than pretending to succeed.
+        Say what it belongs to. A symbol that needs behaviour rather than a name gets a file in `native/`; `native/opensl_refusal.cpp` is the worked example, and its comment explains why it reports failure rather than pretending to succeed.
 
         **Please do not make a stub return success.** A stub that lies moves the failure somewhere unrelated and costs the next person far more than the missing symbol did.
     validations:

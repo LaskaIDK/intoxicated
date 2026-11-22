@@ -160,7 +160,7 @@ static std::shared_ptr<JavaFloat> box_float(jfloat v) {
 /// file: Cordial has no low-battery threshold or power-saver concept of its
 /// own to report, and inventing one — Android's real low-battery event is a
 /// system policy decision, not a sysfs fact — would be exactly the kind of
-/// comfortable lie this project's `native/opensles.cpp` precedent argues
+/// comfortable lie this project's `native/opensl_refusal.cpp` precedent argues
 /// against. `energy_counter` is likewise never set: no sysfs node on any
 /// machine this was written against maps to it by name, and guessing a
 /// formula (current × voltage, say) under a field called "energy counter"

@@ -68,99 +68,6 @@ list(REMOVE_ITEM _linker_defs "PATH_MAX=256")
 list(APPEND _linker_defs "PATH_MAX=4096")
 set_target_properties(linker PROPERTIES COMPILE_DEFINITIONS "${_linker_defs}")
 
-# PipeWire, for opensles.cpp's audio backend. Headers only, and only if
-# present: libpipewire-0.3.so is never linked (dlopen'd at run time instead,
-# see pipewire_backend.cpp), so this only decides whether that file compiles
-# its real implementation or the honest "no audio" fallback it falls back to
-# when pipewire-devel is absent. A tree with neither still builds.
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
-  pkg_check_modules(PIPEWIRE QUIET libpipewire-0.3)
-  pkg_check_modules(SPA QUIET libspa-0.2)
-endif()
-
-# pkg-config saying "not found" is not the same as the headers being absent,
-# and believing it cost this project every sample of audio it has ever tried to
-# play. On the machine this was found on, `pkg-config` first on PATH is
-# Homebrew's pkgconf, whose compiled-in `pc_path` is its own three Cellar
-# directories and does not include `/usr/lib64/pkgconfig` — so
-# `pkg_check_modules` reported libpipewire-0.3 missing on a host with
-# pipewire-devel 1.6.8 installed, headers, daemon and all. The build then did
-# exactly what it was told to: compiled the `#else` branch of
-# pipewire_backend.cpp, and `slCreateEngine` reported
-# SL_RESULT_FEATURE_UNSUPPORTED for reasons that had nothing to do with audio.
-# Nothing announced this; the status message below is the only place it was
-# ever visible, and it scrolls past inside a cargo build.
-#
-# So do not take pkg-config's word for it. Only headers are wanted here — the
-# library is dlopen'd, never linked (see pipewire_backend.cpp) — and headers
-# are something CMake can look for directly. `find_path` searches the platform
-# include directories no matter what any one pkg-config binary believes its
-# search path to be, which makes this fallback strictly more reliable than the
-# thing it backs up rather than merely a second guess at it.
-if(NOT PIPEWIRE_FOUND)
-  find_path(PIPEWIRE_FALLBACK_INCLUDE_DIR pipewire/pipewire.h
-            PATH_SUFFIXES pipewire-0.3)
-  find_path(SPA_FALLBACK_INCLUDE_DIR spa/param/audio/format-utils.h
-            PATH_SUFFIXES spa-0.2)
-  if(PIPEWIRE_FALLBACK_INCLUDE_DIR AND SPA_FALLBACK_INCLUDE_DIR)
-    set(PIPEWIRE_FOUND TRUE)
-    set(PIPEWIRE_INCLUDE_DIRS ${PIPEWIRE_FALLBACK_INCLUDE_DIR} ${SPA_FALLBACK_INCLUDE_DIR})
-    set(PIPEWIRE_VERSION "(version unknown: found by header search, not pkg-config)")
-    message(STATUS "OpenSL ES audio: pkg-config did not find libpipewire-0.3, but its "
-                    "headers are present at ${PIPEWIRE_FALLBACK_INCLUDE_DIR} and "
-                    "${SPA_FALLBACK_INCLUDE_DIR}. Using those. If this is a surprise, the "
-                    "usual cause is a pkg-config earlier on PATH whose pc_path excludes the "
-                    "system one -- check `pkg-config --variable pc_path pkg-config`.")
-  endif()
-endif()
-
-# PulseAudio, the second host backend (ADR-023). Same arrangement as PipeWire
-# above and for the same reasons: headers only, optional, and `libpulse.so.0`
-# is dlopen'd at run time rather than linked, so a machine without it degrades
-# to "that backend is unavailable" instead of to a client that will not start.
-#
-# **`pkg_check_modules` is not trusted for this one, and the failure mode is
-# worse than PipeWire's was.** On the machine this was written on, the
-# `pkg-config` first on PATH is Homebrew's, and it *succeeds* for `libpulse` --
-# resolving to headers under its own Cellar for a library that is not the system
-# one. PipeWire at least failed loudly and could be rescued by `find_path`; this
-# would have compiled against the wrong headers and said nothing. So the header
-# search is the primary here and pkg-config is not consulted at all.
-find_path(PULSE_INCLUDE_DIR pulse/pulseaudio.h)
-if(PULSE_INCLUDE_DIR AND NOT PULSE_INCLUDE_DIR MATCHES "linuxbrew|Cellar|homebrew")
-  set(PULSE_FOUND TRUE)
-  message(STATUS "PulseAudio backend: headers at ${PULSE_INCLUDE_DIR}; libpulse.so.0 will be "
-                  "dlopen'd at run time. Selected with CORDIAL_AUDIO_HOST=pulse.")
-elseif(PULSE_INCLUDE_DIR)
-  message(STATUS "PulseAudio backend: ignoring headers at ${PULSE_INCLUDE_DIR} because they are "
-                  "not the system ones -- a Homebrew prefix here compiles against a different "
-                  "libpulse from the one that will be loaded. Install pulseaudio-libs-devel.")
-  set(PULSE_FOUND FALSE)
-else()
-  message(STATUS "PulseAudio backend: no pulse/pulseaudio.h; building the honest "
-                  "\"unavailable\" arm. Install pulseaudio-libs-devel for it.")
-  set(PULSE_FOUND FALSE)
-endif()
-
-# spa-0.2 ships its own .pc and lives in its own include directory; when
-# pkg-config *did* answer for libpipewire-0.3 it will not have mentioned SPA,
-# and every format-negotiation header this backend includes is SPA's.
-if(PIPEWIRE_FOUND AND SPA_INCLUDE_DIRS)
-  list(APPEND PIPEWIRE_INCLUDE_DIRS ${SPA_INCLUDE_DIRS})
-endif()
-
-if(PIPEWIRE_FOUND)
-  message(STATUS "OpenSL ES audio: pipewire-devel ${PIPEWIRE_VERSION} found; "
-                  "libpipewire-0.3 will be dlopen'd at run time, not linked.")
-else()
-  message(STATUS "OpenSL ES audio: pipewire-devel not found at configure time "
-                  "(pkg-config could not find libpipewire-0.3); slCreateEngine "
-                  "will report SL_RESULT_FEATURE_UNSUPPORTED and Roblox will run "
-                  "without audio. Install pipewire-devel and reconfigure to "
-                  "enable it.")
-endif()
-
 # Thin extern "C" surface over the linker's C++ API, so Rust can drive it.
 #
 # `freebsd_abi.c` sits in this archive rather than beside freebsd_libc_compat.c
@@ -172,93 +79,17 @@ endif()
 # runtime layer's most valuable diagnostic. It is not the source of
 # onLogLine/onJoin: neither event exists, see the header of liblog.cpp.
 #
-# `aaudio.cpp` is here rather than beside the JNI shim because it belongs with
-# `pipewire_backend.cpp`, and it needs no PipeWire headers of its own — it
-# speaks only `pipewire_backend.h`, which deliberately carries no PipeWire
-# types. So the AAudio bridge compiles identically on a tree with no
-# pipewire-devel, and honestly refuses every stream there, exactly as
-# `slCreateEngine` does.
+# Audio is FreeBSD sound(4) only: `oss_device.cpp` opens and negotiates
+# /dev/dsp*, `aaudio_oss.cpp` is the engine's libaaudio.so over it and
+# `opensl_refusal.cpp` the link-time libOpenSLES.so symbols. Nothing is found,
+# linked or dlopen'd for any of it: <sys/soundcard.h> is part of base.
 add_library(cordial_liblog STATIC
-  liblog.cpp system_paths.cpp netdb_compat.cpp opensles.cpp pipewire_backend.cpp
-  pulse_backend.cpp alsa_backend.cpp oss_backend.cpp aaudio.cpp thread_trace.cpp
-  freebsd_abi.c)
-# Compiled unconditionally, like every other file here: without the headers it
-# is its own honest "unavailable" arm, so the selector gets a truthful answer
-# rather than a link error. Only the define is conditional.
-if(PULSE_FOUND)
-  target_include_directories(cordial_liblog PRIVATE ${PULSE_INCLUDE_DIR})
-  target_compile_definitions(cordial_liblog PRIVATE CORDIAL_HAVE_PULSE=1)
-endif()
-# ALSA, the third backend. Same rule as the two above: headers optional,
-# `libasound.so.2` dlopen'd and never linked, and the same refusal to trust
-# pkg-config for it -- Homebrew's pkgconf answers for `alsa` with its own Cellar
-# headers on this machine, which is a silent wrong answer rather than a loud
-# missing one.
-find_path(ALSA_INCLUDE_DIR alsa/asoundlib.h)
-if(ALSA_INCLUDE_DIR AND NOT ALSA_INCLUDE_DIR MATCHES "linuxbrew|Cellar|homebrew")
-  target_include_directories(cordial_liblog PRIVATE ${ALSA_INCLUDE_DIR})
-  target_compile_definitions(cordial_liblog PRIVATE CORDIAL_HAVE_ALSA=1)
-  message(STATUS "ALSA backend: headers at ${ALSA_INCLUDE_DIR}; libasound.so.2 will be "
-                  "dlopen'd at run time. Selected with CORDIAL_AUDIO_HOST=alsa.")
-else()
-  message(STATUS "ALSA backend: no usable alsa/asoundlib.h; building the honest "
-                  "\"unavailable\" arm. Install alsa-lib-devel for it.")
-endif()
-
-# OSS, the fourth. Simpler than all three above -- no client library to find, no
-# server to talk to, just <sys/soundcard.h> and /dev/dsp -- so the only question
-# is whether the header exists. Nothing is linked and nothing is dlopen'd.
-#
-# ADR-023 deferred this on the grounds that Linux has not used OSS since ALSA
-# replaced it and the remaining users are on FreeBSD. Somebody asked for it, so
-# "nobody needs this" turned out to be a claim about who had spoken up. It is
-# opt-in behind CORDIAL_AUDIO_HOST=oss and is never selected for anybody who did
-# not ask -- which matters more here than for the others, because /dev/dsp is
-# exclusive on most drivers.
-#
-# This block must stay *after* `add_library(cordial_liblog ...)`. Put before it
-# once, and `target_include_directories` fails on a target that does not exist
-# yet -- which reads as a problem with OSS rather than with where the lines sit.
-find_path(OSS_INCLUDE_DIR sys/soundcard.h)
-if(OSS_INCLUDE_DIR AND NOT OSS_INCLUDE_DIR MATCHES "linuxbrew|Cellar|homebrew")
-  target_include_directories(cordial_liblog PRIVATE ${OSS_INCLUDE_DIR})
-  target_compile_definitions(cordial_liblog PRIVATE CORDIAL_HAVE_OSS=1)
-  message(STATUS "OSS backend: sys/soundcard.h at ${OSS_INCLUDE_DIR}. Selected with "
-                  "CORDIAL_AUDIO_HOST=oss. /dev/dsp is exclusive on most drivers, so "
-                  "nothing else on the machine gets sound while it is held.")
-else()
-  message(STATUS "OSS backend: no sys/soundcard.h; building the honest "
-                  "\"unavailable\" arm.")
-endif()
-
-if(PIPEWIRE_FOUND)
-  target_include_directories(cordial_liblog PRIVATE ${PIPEWIRE_INCLUDE_DIRS})
-  target_compile_definitions(cordial_liblog PRIVATE CORDIAL_HAVE_PIPEWIRE=1)
-
-  # Checks pipewire_backend.cpp's buffer-queue fill logic (the underrun ->
-  # silence rule in particular) without a live PipeWire session, a daemon, or
-  # any way to produce sound — see pipewire_backend_test.cpp for why that
-  # property matters here specifically. Run as part of the ordinary build
-  # rather than left for someone to remember to invoke separately: a check
-  # that only runs when asked for is a check that silently stops running.
-  # `pulse_backend.cpp` comes along because `pipewire_backend.cpp`'s factory
-  # now calls into it. Deliberately built here *without* `CORDIAL_HAVE_PULSE`,
-  # so the test exercises the arm that reports the backend unavailable -- which
-  # is the arm every machine without pulseaudio-libs-devel will run, and the one
-  # a fallback bug would hide in.
-  add_executable(cordial_pipewire_backend_test EXCLUDE_FROM_ALL
-    pipewire_backend.cpp pulse_backend.cpp alsa_backend.cpp oss_backend.cpp
-    pipewire_backend_test.cpp)
-  target_include_directories(cordial_pipewire_backend_test PRIVATE ${PIPEWIRE_INCLUDE_DIRS})
-  target_compile_definitions(cordial_pipewire_backend_test PRIVATE CORDIAL_HAVE_PIPEWIRE=1)
-  add_custom_command(TARGET cordial_pipewire_backend_test POST_BUILD
-    COMMAND cordial_pipewire_backend_test
-    COMMENT "Running pipewire_backend fill_pcm checks (no PipeWire session needed)")
-  add_dependencies(cordial_liblog cordial_pipewire_backend_test)
-endif()
+  liblog.cpp system_paths.cpp netdb_compat.cpp oss_device.cpp aaudio_oss.cpp
+  opensl_refusal.cpp thread_trace.cpp freebsd_abi.c)
 
 # The /proc/self/maps rewrite system_paths.cpp serves the engine, checked on
-# every build for the same reason as the fill_pcm check above. A wrong rewrite
+# every build, because a check that only runs when asked for silently stops
+# running. A wrong rewrite
 # produces a plausible map and nothing fails until the anticheat reads it, so
 # this pins the launcher layout's output byte for byte and checks that another
 # HOME, APK and executable produce the same map.
@@ -351,12 +182,9 @@ set_target_properties(logger PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libjnivm
                  ${CMAKE_CURRENT_BINARY_DIR}/libjnivm EXCLUDE_FROM_ALL)
 
-# audio_classes.cpp needs no PipeWire headers and so is compiled
-# unconditionally: pipewire_backend.h deliberately carries no PipeWire types
-# (see its own header comment), so the Java audio surface builds identically
-# either way and reports an honestly empty device list on a tree that has no
-# backend behind it.
-add_library(cordial_jni_shim STATIC jni_shim.cpp android_classes.cpp game_activity.cpp init_params.cpp cookies.cpp audio_classes.cpp deeplink.cpp clipboard.cpp local_storage.cpp legacy_stdio.cpp platform_classes.cpp battery.cpp unanswered_classes.cpp)
+# `fmod_java.cpp` is the org.fmod Java side; it calls into oss_device.cpp in
+# cordial_liblog for the device probe and the AudioDevice fallback.
+add_library(cordial_jni_shim STATIC jni_shim.cpp android_classes.cpp game_activity.cpp init_params.cpp cookies.cpp fmod_java.cpp deeplink.cpp clipboard.cpp local_storage.cpp legacy_stdio.cpp platform_classes.cpp battery.cpp unanswered_classes.cpp)
 target_link_libraries(cordial_jni_shim PUBLIC jnivm)
 
 install(TARGETS cordial_jni_shim jnivm logger ARCHIVE DESTINATION lib)

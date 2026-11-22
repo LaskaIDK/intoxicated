@@ -160,10 +160,11 @@ public:
 
 /// `com.roblox.audio.AppRtcDeviceWrapper`
 ///
-/// WebRTC's Android audio-device wrapper, used for voice chat routing. Cordial
-/// has no Android audio routing at all: audio goes out through FMOD to
-/// `native/opensles.cpp` and PipeWire, and there is no `AudioManager`, no
-/// communication mode and no selectable device behind any of this.
+/// WebRTC's Android audio-device wrapper, used for voice chat routing. There is
+/// no Android audio routing here at all: audio goes out through FMOD's AAudio
+/// output to one OSS node (`native/aaudio_oss.cpp`), and there is no
+/// `AudioManager`, no communication mode and no selectable device behind any
+/// of this.
 ///
 /// `isValid()` is hooked and returns **false**, which is not a stub failing
 /// safe by accident -- it is the honest answer. The dex declares it alongside
@@ -171,7 +172,7 @@ public:
 /// `wrapStartCommunication`, `wrapStopCommunication` and
 /// `wrapSetCommunicationMute`, which is the shape of a wrapper that expects to
 /// be asked whether it works before being driven. Answering false is the
-/// pattern `native/opensles.cpp` already uses when it reports
+/// pattern `native/opensl_refusal.cpp` already uses when it reports
 /// `SL_RESULT_FEATURE_UNSUPPORTED` rather than handing back a dead engine
 /// object.
 ///
@@ -271,12 +272,12 @@ public:
 /// Registered only. This is WebRTC's playback path -- an `AudioTrack`, a
 /// dedicated `AudioTrackThread`, an enum of start-error codes and two error
 /// callback interfaces. Implementing it would mean standing up a second audio
-/// output alongside the FMOD/OpenSL ES path that already works, driven by a
+/// output alongside the FMOD/AAudio path that already works, driven by a
 /// thread whose contract nothing here has observed.
 ///
 /// Nothing is hooked. There is no honest partial version of an audio track:
 /// one that accepts buffers and drops them would report playing audio that
-/// nobody can hear, which is the failure mode `native/opensles.cpp`'s comment
+/// nobody can hear, which is the failure mode `native/opensl_refusal.cpp`'s comment
 /// exists to warn about. If voice chat ever reaches this class the unresolved
 /// methods will say so by name, which is a better starting point for whoever
 /// picks it up than a silent sink.

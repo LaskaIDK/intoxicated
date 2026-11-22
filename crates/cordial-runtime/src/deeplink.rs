@@ -358,7 +358,7 @@ pub fn validate(raw: &str) -> Result<JoinUrl, String> {
 /// *and* one of these, so a translation that carried only the place id would
 /// produce a link that joins — into a different server from the one clicked.
 /// Refusing keeps the failure where somebody can see it, which is the same
-/// reasoning `native/opensles.cpp` applies to a stub that could lie.
+/// reasoning `native/opensl_refusal.cpp` applies to a stub that could lie.
 ///
 /// The desktop launcher's `request` kind is deliberately not consulted. It would
 /// have to be enumerated from names nothing here has measured, and every kind

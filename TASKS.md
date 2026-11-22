@@ -275,14 +275,14 @@ no engine code on the other side to call. **Closed, not deferred.**
 
 ### Voice chat — the nearest of the three
 
-`AppRtcDeviceWrapper` is the real voice path and Cordial implements none of it.
-The WebRTC audio classes in `native/audio_classes.cpp` are hooked and this
-session fixed seven of them that were registered as instance methods when the dex
-declares them static. So the capture side has been worked; the device-wrapper
-layer above it has not.
+`AppRtcDeviceWrapper` is the real voice path and Intoxicated implements none of
+it. The WebRTC audio classes that used to be hooked went with the old audio
+stack (ADR-023); `isValid()` on the wrapper answers false. What exists for
+capture is `AAudioStream_read` over OSS in `native/aaudio_oss.cpp`, which FMOD
+opens and has never been seen starting.
 
-- **Touches:** `native/audio_classes.cpp`, a new device-wrapper module, the
-  PipeWire capture path.
+- **Touches:** a new device-wrapper module, the WebRTC classes the dex declares,
+  the OSS capture path in `native/aaudio_oss.cpp`.
 - **Scope:** major, but the best-understood of the three. Its own PR.
 
 ### Gamepad and extended input
@@ -716,7 +716,15 @@ is a list of calls rather than a design.
 
 ---
 
-## Audio, compared against mocktail: nothing to do
+## Audio, compared against mocktail (superseded)
+
+**Superseded on 2026-11-22.** The stack this compared (`opensles.cpp`,
+`pipewire_backend.cpp`, `audio_classes.cpp`) was replaced by AAudio written
+straight to OSS ([ADR-023](docs/adr/ADR-023-host-audio-backends.md)). The OpenSL
+recorder and the `AudioManager`, `AudioRecord`, `AudioDeviceInfo` and WebRTC
+answers described below are gone: in a measured in-game session on 2.748 the
+engine reached no `android.media` class and never called `slCreateEngine`. The
+rest of this section is kept as the record of that comparison.
 
 Read-only comparison of `native/opensles.cpp`, `pipewire_backend.cpp` and
 `audio_classes.cpp` against mocktail's `src/audio/`. **No bugs found, and nothing
@@ -760,9 +768,9 @@ hooking, no memory patching of the Roblox process, *absent* rather than disabled
 
 So the user-visible difference is real and will not be closed by implementing
 something. A mocktail user who opens Roblox's audio-output menu sees it
-populated; a Cordial user does not. Cordial's output follows the host default
-through PipeWire's `PW_ID_ANY` and autoconnect instead, so switching devices
-works — through the system mixer rather than from inside Roblox's settings.
+populated; an Intoxicated user does not. Output goes to the OSS node chosen when
+the stream opens (`/dev/dsp`, which follows `hw.snd.default_unit`, or
+`INTOXICATED_AUDIO_DEVICE`), so switching devices is done outside Roblox.
 
 Worth stating in those terms rather than as a gap, because someone will
 eventually file it as a bug and the answer is a design decision, not an omission.

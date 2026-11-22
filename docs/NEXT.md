@@ -9,7 +9,7 @@ Cordial signs in — the Quick Sign-in code flow and typed credentials both,
 the second verified by composited screenshot on 2026-08-25 — reaches the Home
 page as a signed-in user, plays, takes mouse and keyboard, opens the
 in-experience web view with its JS bridge round-tripping, and puts sound out
-through PipeWire or PulseAudio. Wayland is the backend; X11 is supported again
+through AAudio written straight to OSS (`/dev/dsp`, [ADR-023](adr/ADR-023-host-audio-backends.md)). Wayland is the backend; X11 is supported again
 under [ADR-024](adr/ADR-024-x11-is-supported-again.md) but has no editor widget
 yet, so typing there is invisible.
 

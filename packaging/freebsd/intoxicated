@@ -9,8 +9,9 @@
 REPO="${INTOXICATED_REPO:-$HOME/intoxicated}"
 BIN="$REPO/target/release/cordial-run"
 FETCH="$REPO/target/release/examples/fetch_probe"
-# native/system_paths.cpp rewrites these exact paths in /proc/self/maps, so the
-# build has to live here and nowhere else.
+# Where the Roblox build lives. native/system_paths.cpp derives what it hides in
+# /proc/self/maps from the --lib-dir and --apk actually passed, so this is a
+# convention, not a requirement.
 APKDIR="$HOME/.cache/cordial-apk-new"
 APK="$APKDIR/candidate-0.apk"
 ENGINE="$APKDIR/lib/x86_64/libroblox.so"
@@ -125,6 +126,11 @@ ensure_flags
 
 set -- --lib-dir "$APKDIR/lib/x86_64" --apk "$APK" --host-libc --game-activity --run 0
 [ -n "$JOIN" ] && set -- "$@" --join-url "$JOIN"
+# The runtime publishes the join link once, when the home page is interactive,
+# and watches the bus for the engine's Game.launch. This adds a bounded retry
+# (once a second, at most 40 tries) for a link that goes unanswered; it only
+# re-publishes while nothing has launched, so a join is never doubled.
+[ -n "$JOIN" ] && export CORDIAL_DEEPLINK_RETRY=1
 
 i=0
 while [ $i -lt 4 ]; do

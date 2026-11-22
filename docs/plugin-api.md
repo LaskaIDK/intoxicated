@@ -442,12 +442,11 @@ is still what stops a plugin opening any of it, so this is a reason to be precis
 rather than a reason to be alarmed — but "the OS layer hides your home" is not a
 sentence to rely on, and where `deno` came from decides how much is there.
 
-A **Flatpak install deliberately gets no OS layer**. Reaching
-`flatpak-spawn --sandbox` requires `--talk-name=org.freedesktop.Flatpak`, and
-that same name also grants `--host`, which is arbitrary command execution
-outside the sandbox — adding a sandbox escape to Cordial in order to sandbox
-plugins is a net loss however it is framed
-([ADR-018](adr/ADR-018-plugin-sub-sandboxing.md)).
+**On FreeBSD there is no OS layer today.** `bwrap` is built on Linux
+namespaces and has no FreeBSD port, so every install gets the second line
+below. (There used to be a Flatpak case here too; there is no Flatpak on
+FreeBSD, and [ADR-018](adr/ADR-018-plugin-sub-sandboxing.md) records why it got
+no layer either.)
 
 Its absence is a downgrade rather than a hole, and that is the only reason it is
 optional: with `bwrap` missing the plugin still has zero Deno permissions and

@@ -38,7 +38,7 @@ flowchart TB
       wl["Wayland<br/>xdg_shell · EGL · text-input-v3"]
       gpu["Vulkan or GLES2<br/><i>dlopen'd — the engine imports<br/>zero vk symbols, 91 EGL/GL</i>"]
       pw["PipeWire"]
-      dbus["D-Bus<br/>secrets · NetworkManager · AT-SPI · GameMode"]
+      dbus["D-Bus<br/>secrets · NetworkManager · AT-SPI"]
     end
 
     fw --> wl & gpu & pw & dbus

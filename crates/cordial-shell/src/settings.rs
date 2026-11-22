@@ -585,7 +585,7 @@ You stay signed in, and your plugins and what you allowed them to do are untouch
     page
 }
 
-/// A file or folder picker, portal-backed under Flatpak.
+/// A file or folder picker.
 ///
 /// `GtkFileDialog` rather than `GtkFileChooserNative`: the latter is deprecated
 /// as of GTK 4.10, which is this project's floor anyway.
@@ -631,8 +631,8 @@ pub(crate) fn choose_file(
 ///
 /// **One row, and it is in its own group rather than under Performance
 /// because it is not one.** It was, briefly, and the correction is the reason
-/// this group exists: Performance is GameMode, the background throttle and
-/// MangoHUD -- how hard the machine is driven. When to stop is a preference
+/// this group exists: Performance is the background throttle and MangoHUD --
+/// how hard the machine is driven. When to stop is a preference
 /// about behaviour, and filing it under Performance would have somebody
 /// looking for it in the wrong place and finding the wrong things while they
 /// looked.
@@ -709,27 +709,6 @@ fn build_performance_group(
     // time in a row is the exact restated-boilerplate the Appearance group's
     // own history argues against.
     let group = adw::PreferencesGroup::builder().title("Performance").build();
-
-    let gamemode = adw::SwitchRow::builder()
-        .title("Feral GameMode")
-        // The caveat stays and the inventory goes. Which four knobs gamemoded
-        // turns is its business; that the switch silently does nothing without
-        // it installed is the surprise, and a switch that hides that is the
-        // "stub that returns success" shape in an interface.
-        .subtitle("Performance governor and no screensaver while you play. Needs gamemoded installed.")
-        .active(config.borrow().gamemode)
-        .build();
-    gamemode.set_subtitle_lines(2);
-    {
-        let config = config.clone();
-        let config_path = config_path.clone();
-        gamemode.connect_active_notify(move |row| {
-            config.borrow_mut().gamemode = row.is_active();
-            persist(&config, &config_path);
-        });
-    }
-    group.add(&gamemode);
-
 
     // Order has to match ThrottleWhen::index/from_index.
     let throttle_model = gtk::StringList::new(&[

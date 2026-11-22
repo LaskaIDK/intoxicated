@@ -659,8 +659,9 @@ extern "C" fn on_terminating_signal(_sig: c_int) {
 
 /// `SIGTERM` and `SIGINT` end the run the same way closing the window does.
 ///
-/// `SIGTERM` is what a plain `kill` sends, what systemd sends, and what the
-/// shell sends when it offers to close a client that is holding a profile. It
+/// `SIGTERM` is what a plain `kill` sends, what rc(8) sends at shutdown, and
+/// what the shell sends when it offers to close a client that is holding a
+/// profile. It
 /// used to kill the process outright, which is survivable — the kernel drops
 /// the `flock` on exit however the exit happens — but it also meant the engine
 /// never got its shutdown sequence, and Roblox has storage open. Converging on
@@ -1602,8 +1603,6 @@ fn await_teardown(done: &std::sync::mpsc::Receiver<()>, limit: std::time::Durati
 /// every descriptor are the kernel's to release, so little is lost -- but the
 /// engine's own flag-cache and telemetry writes may not have happened, and an
 /// exit status that claimed success would hide a hang nobody then reports.
-/// Gamemode is not unregistered on this path either; gamemoded reaps clients
-/// whose pid has gone on its own sweep.
 ///
 /// Dropping the guard stands it down: the sender is closed, `recv_timeout`
 /// sees the disconnect, and the thread returns without touching anything.

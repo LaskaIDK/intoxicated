@@ -17,7 +17,7 @@
 //!   the account.
 //! - **No PipeWire**, so no audio — and the engine aborts at experience start
 //!   rather than playing silence. That is the one that looks like a crash.
-//! - No Feral GameMode, no accessibility bus.
+//! - No accessibility bus.
 //!
 //! The dialog says what will happen and lets the user go ahead, because
 //! sometimes root is the only option available and Cordial's job is to be

@@ -1112,7 +1112,7 @@ fn run_seconds_override() -> Option<u64> {
 /// the actively misleading part.** The holder very often has no window: closing
 /// the engine's window does not end `cordial-run` yet, and the launcher's
 /// `--run` default is a day, so a client outlives the window that started it,
-/// is reparented to `systemd --user`, and keeps the profile for the rest of its
+/// is reparented to init, and keeps the profile for the rest of its
 /// timer. This developer met exactly that — a client 31 minutes into a 24-hour
 /// timer holding `default` with nothing on screen to close — and the interface
 /// told them to close a window that did not exist.
@@ -1507,7 +1507,7 @@ mod tests {
         // window in front of them or a leftover. The paragraph explaining that
         // a missing window is expected has gone -- the "Close It and Launch"
         // button makes the point without needing a window to be found at all.
-        let body = busy_body(Some(&holder("/app/bin/cordial-run --profile default")));
+        let body = busy_body(Some(&holder("/usr/local/bin/cordial-run --profile default")));
         assert!(body.contains("process 649889"), "{body}");
         assert!(body.contains("31 minutes"), "{body}");
         assert!(!body.contains("close the window that already has it"), "{body}");

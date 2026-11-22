@@ -4,24 +4,25 @@
 //! **On most installs there is nothing to exec**, and that is not a gap in one
 //! distribution: `deno` is in Arch's `extra`, and it is in neither Fedora
 //! (`dnf5 list deno` on 44 returns nothing) nor Debian (its source index has no
-//! exact match). So the deb, the rpm, the AppImage and the Flatpak all ship a
-//! plugin system with no way to run a plugin, which is what users reported on
+//! exact match). So the deb, the rpm and the AppImage all shipped a plugin
+//! system with no way to run a plugin, which is what users reported on
 //! 2026-09-02.
 //!
 //! ## Why fetched rather than bundled
 //!
-//! The Flatpak decides it. Inside one, `PATH` is the runtime's, and Cordial
-//! deliberately takes no route to the host -- `flatpak-spawn --host` needs a
-//! name that ADR-002 refuses because it is a sandbox escape. So a Flatpak user
-//! *cannot* install an interpreter by any means available to them, and Cordial
-//! has to provide it or plugins are permanently dead there.
+//! One mechanism beat several packaging changes: 39 MB fetched once covered
+//! the AppImage, deb, rpm and a source build, where bundling added ~40 MB
+//! compressed to each artifact, put 91 MB on disk for the ones that install
+//! extracted, and turned a Deno CVE into a re-release of each. Arch never
+//! fetched: its package was a real dependency and `PATH` is searched first.
+//! (A Flatpak build was the case that forced it, and there is no Flatpak on
+//! FreeBSD.)
 //!
-//! Given it must be provided somewhere, one mechanism beats four packaging
-//! changes: 39 MB fetched once covers Flatpak, AppImage, deb, rpm and a source
-//! build, where bundling adds ~40 MB compressed to each of four artifacts, puts
-//! 91 MB on disk for the ones that install extracted, and turns a Deno CVE into
-//! four re-releases. Arch never fetches: its package is a real dependency and
-//! `PATH` is searched first.
+//! **What this fetches is the Linux build**, [`ASSET`], and that is now a
+//! problem rather than a detail: it cannot run natively on FreeBSD, where
+//! `pkg install deno` (`www/deno`) puts a native one on `PATH`, which
+//! `cordial_plugins::sandbox` searches first. `INFERRED` that the fetched
+//! binary is never useful here; it has not been run on this platform.
 //!
 //! **This is not a new class of trust.** Cordial already downloads a 118 MB
 //! `libroblox.so` and loads it as native code in-process. A pinned, hashed

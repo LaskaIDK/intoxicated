@@ -36,12 +36,12 @@
 //! is one people stop running.
 //!
 //! **An `Audio` line.** The shell does not know. The backend is probed by the
-//! client at startup — PipeWire, then PulseAudio, then ALSA, then OSS, first
-//! one that answers — and the only thing the shell holds is a sink name, which
-//! answers a different question. The client prints `Cordial-Audio host backend:
-//! <name>` on its own first lines, so a report about sound wants those lines,
-//! and the templates ask for them. Printing a guess here would be the shape
-//! this whole file is written against.
+//! client at startup (PipeWire, then PulseAudio, then ALSA, then OSS, the
+//! first one that answers), and the only thing the shell holds is a sink
+//! name, which answers a different question. The client prints
+//! `Cordial-Audio host backend: <name>` on its own first lines, so a report
+//! about sound wants those lines, and the templates ask for them. Printing a
+//! guess here would be the shape this whole file is written against.
 //!
 //! ## Unknown is a value
 //!
@@ -50,8 +50,6 @@
 //! complete and sends somebody looking in the wrong place, which is the same
 //! shape as the stub that returns success.
 
-use std::path::Path;
-
 /// How this copy of Cordial was installed.
 ///
 /// Detected rather than compiled in, because the same binary is not built
@@ -59,11 +57,6 @@ use std::path::Path;
 /// wrong for anyone running `cargo run` against a checkout, which is most of
 /// the people who will read this code.
 fn install_method() -> String {
-    // Flatpak first, and by the file rather than by `FLATPAK_ID`: the variable
-    // is set for anything the sandbox spawns, the file is the sandbox itself.
-    if Path::new("/.flatpak-info").exists() {
-        return "flatpak".into();
-    }
     // The AppImage runtime sets this to the mounted image's path. Checked
     // before the package managers because an AppImage on a Fedora host would
     // otherwise fall through to them and be reported as not-installed.

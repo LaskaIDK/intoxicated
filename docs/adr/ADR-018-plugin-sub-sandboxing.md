@@ -1,6 +1,8 @@
 # ADR-018: Plugins get an OS sandbox under Deno, and it does not replace the broker
 
-**Status:** accepted
+**Status:** accepted. The Flatpak half is moot: Intoxicated is FreeBSD-only,
+there is no Flatpak build, and `sandbox.rs` no longer checks for one. FreeBSD
+has no bubblewrap either, so every install there gets `Sandbox::None` today.
 **Extends:** [ADR-003](ADR-003-plugin-isolation.md), [ADR-008](ADR-008-plugins-are-typescript-on-deno.md)
 **Related:** [ADR-007](ADR-007-host-resources-are-brokered.md)
 

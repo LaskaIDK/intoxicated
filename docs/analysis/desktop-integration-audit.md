@@ -159,6 +159,10 @@ request is a D-Bus call that fails, the client says so once and carries on."
 rather than opt-in. This is the shape every other item in this section is
 being measured against, and it already exists.
 
+Since this was written the GameMode field itself has been removed: gamemoded is a
+Linux daemon with no FreeBSD port, so the request could never succeed here. The
+default-on, fail-quietly shape it illustrated is still the one to measure against.
+
 Sign-in is Quick Sign-in, a code flow needing no typing (README's status
 table, corroborated by the presence of `crates/cordial-runtime/src/cookies.rs`
 persisting the session to the desktop keyring rather than a file). Profile

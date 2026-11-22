@@ -5721,7 +5721,7 @@ pub fn instr_set_minimised(on: bool) {
 /// window left the client running headless for the rest of that day — holding
 /// the profile's `flock` the whole time, so the launcher refused to start
 /// anything and the only way out was `kill`. It was observed in the wild, on a
-/// client reparented to systemd after its launcher quit, holding the
+/// client reparented to init after its launcher quit, holding the
 /// developer's real profile for half an hour.
 ///
 /// The signal is GTK's `wl_surface` going away. GTK owns the `xdg_toplevel`

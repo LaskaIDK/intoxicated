@@ -135,11 +135,9 @@ pub unsafe extern "C" fn cordial_unimplemented_record(kind: u32, detail: *const 
 /// location is a second thing to forget.
 fn report_path() -> PathBuf {
     // `XDG_DATA_HOME` first, then `$HOME/.local/share`, which is what every
-    // other path derivation in the tree does and what this one did not. Inside
-    // a Flatpak that variable is the app's own data directory; going straight
-    // to `$HOME/.local/share` there names the real home, which the sandbox
-    // holds no `--filesystem=home` for, so the last-resort fallback would fail
-    // to write in exactly the case it exists to cover.
+    // other path derivation in the tree does and what this one did not. A
+    // run redirected with `XDG_DATA_HOME` (every agent's test runs are) must
+    // write its report where the rest of that run's data went.
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))

@@ -3,14 +3,14 @@
 //! ## What this is not
 //!
 //! **It does not replace the broker, and it cannot.** A sub-sandbox only ever
-//! *subtracts* from what its parent holds — `bwrap` and `flatpak-spawn
-//! --sandbox` both narrow, neither grants — so no amount of confinement lets a
+//! *subtracts* from what its parent holds: `bwrap` narrows and never grants,
+//! so no amount of confinement lets a
 //! plugin do something Cordial cannot. Every effect a plugin causes still has to
 //! be performed by Cordial, which is [ADR-007] unchanged.
 //!
 //! That matters because "we sandbox the plugins now" is exactly the reasoning
-//! someone will one day use to justify passing one a file descriptor. The
-//! Flatpak manifest grants **Cordial** Discord's IPC socket; handing that socket
+//! someone will one day use to justify passing one a file descriptor.
+//! **Cordial** can reach Discord's IPC socket; handing that socket
 //! to a confined plugin still hands it a Discord IPC connection, and Discord's
 //! IPC does considerably more than set presence. A sandbox does not narrow a
 //! channel. Do not let this file become an argument for opening one.
@@ -45,27 +45,6 @@
 //! real sandbox rather than the binary's `--help`, so what is offered is what
 //! can run.
 //!
-//! ## Flatpak gets no OS layer, deliberately
-//!
-//! Inside a Flatpak `bwrap` cannot run — the outer sandbox blocks the
-//! user-namespace nesting it needs — so the only route is `flatpak-spawn
-//! --sandbox`, which requires `--talk-name=org.freedesktop.Flatpak` on
-//! Cordial's manifest.
-//!
-//! **That grant is not taken, and the reason is that it is a bigger hole than
-//! the one it would plug.** `--sandbox` and `--host` are the same D-Bus
-//! interface: a name that can create a narrower sandbox can also run an
-//! arbitrary command on the host, outside the sandbox entirely. Cordial's
-//! manifest header has said so since it was written — "arbitrary command
-//! execution on the host, which would hand every plugin the sandbox escape the
-//! capability model exists to prevent — below the level any broker can see"
-//! (ADR-002 §2) — and adding a sandbox escape to Cordial in order to sandbox
-//! plugins is a net loss however it is framed.
-//!
-//! So a Flatpak install gets [`Sandbox::None`]: Deno's zero permissions and the
-//! broker, which is what it had before this module existed. That is the
-//! downgrade-not-a-hole case above, and it is reported at spawn like any other.
-//!
 //! [ADR-007]: ../../../docs/adr/ADR-007-host-resources-are-brokered.md
 
 use std::path::{Path, PathBuf};
@@ -77,7 +56,9 @@ pub enum Sandbox {
     /// `bwrap`, on a host install.
     Bubblewrap,
     /// No OS layer. Deno's zero permissions and the broker only — which is
-    /// every Flatpak install, deliberately, and any host without `bwrap`.
+    /// any host without a working `bwrap`. FreeBSD has no bubblewrap (it is
+    /// built on Linux namespaces), so on this project's only platform that is
+    /// every install today.
     None,
 }
 
@@ -92,16 +73,6 @@ impl Sandbox {
             }
         }
     }
-}
-
-/// Whether this process is itself inside a Flatpak.
-///
-/// `/.flatpak-info` is present in every Flatpak sandbox and nowhere else, which
-/// is the same check `launch.rs` uses for the MangoHud hint. `FLATPAK_ID` is not
-/// used: it is inherited by child processes, so a terminal launched from a
-/// Flatpak reports itself as one.
-fn in_flatpak() -> bool {
-    Path::new("/.flatpak-info").exists()
 }
 
 /// Where `deno` actually lives, and the prefix its own libraries live under.
@@ -174,15 +145,6 @@ pub const MANAGED_DENO_VERSION: &str = "2.9.6";
 /// encouraged to delete, and re-downloading 39 MB because somebody cleaned up
 /// is rude. Versioned, so a future bump lands beside the old one rather than
 /// overwriting a binary that a running plugin has open.
-///
-/// Under Flatpak this resolves inside the sandbox to
-/// `~/.var/app/io.github.luohoa97.Cordial/data/...`, which is where it has to
-/// be: the Flatpak deliberately takes no route to the host (see the module
-/// note on `flatpak-spawn`), so an interpreter on the host's `PATH` is
-/// invisible to it and this is the only place one can come from. Measured
-/// 2026-09-02 that the directory is mounted `rw,nosuid,nodev` with **no
-/// `noexec`**, and that a downloaded Deno 2.9.6 runs there against the GNOME
-/// runtime's glibc 2.42 and executes a plugin-shaped module.
 pub fn managed_deno_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -270,15 +232,6 @@ fn bubblewrap_works() -> bool {
 
 /// Pick the strongest layer this host can actually provide.
 pub fn available() -> Sandbox {
-    if in_flatpak() {
-        // Not `flatpak-spawn --sandbox`: reaching it needs
-        // `--talk-name=org.freedesktop.Flatpak`, and that same name grants
-        // `--host`, which is arbitrary command execution outside the sandbox.
-        // See the header. bwrap is not attempted either — inside a Flatpak it is
-        // present and fails, and a failed spawn is a plugin that does not start
-        // rather than one that starts unconfined.
-        return Sandbox::None;
-    }
     if bubblewrap_works() {
         return Sandbox::Bubblewrap;
     }
@@ -518,18 +471,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_flatpak_install_takes_no_os_layer() {
-        // Pinning the decision rather than the mechanism: the portal that would
-        // provide one also grants host command execution, so `available()` must
-        // not reach for it. This asserts the reasoning survives -- if someone
-        // adds a Flatpak branch, this is what should stop them without reading
-        // ADR-018 first.
-        if in_flatpak() {
-            assert_eq!(available(), Sandbox::None);
-        }
-    }
-
     /// **`available()` must never name a layer that cannot start.** The
     /// distinction is the whole point of `bubblewrap_works`: a host can have
     /// `bwrap` on `PATH` and still be unable to unshare a user namespace, and
@@ -543,9 +484,6 @@ mod tests {
     /// exactly the signal being rejected.
     #[test]
     fn the_layer_offered_is_one_that_can_actually_start() {
-        if in_flatpak() {
-            return; // Decided by ADR-018 above, not by the probe.
-        }
         match available() {
             Sandbox::Bubblewrap => assert!(
                 bubblewrap_works(),

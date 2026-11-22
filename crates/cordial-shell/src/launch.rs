@@ -27,11 +27,11 @@ use crate::shell_config;
 
 /// The binary this shell starts.
 ///
-/// The Flatpak is a split app: `cordial-shell` is what a user starts and
-/// `cordial-run` is what runs Roblox. Cargo's standard output layout is kept
-/// deliberately for that reason — `target/release/cordial-shell` beside
-/// `target/release/cordial-run` in a checkout is the same arrangement as
-/// `/app/bin/cordial-shell` beside `/app/bin/cordial-run` in the package.
+/// A split app: `cordial-shell` is what a user starts and `cordial-run` is what
+/// runs Roblox. Cargo's standard output layout is kept deliberately for that
+/// reason: `target/release/cordial-shell` beside `target/release/cordial-run`
+/// in a checkout is the same arrangement as the two installed side by side in
+/// the package.
 const LOADER: &str = "cordial-run";
 
 /// How long the client is allowed to run. **Zero means no timer.**
@@ -44,8 +44,9 @@ const LOADER: &str = "cordial-run";
 /// The day was never a session length. It was a backstop against a client
 /// outliving its window and keeping a profile nobody could reopen, and it did
 /// not even work: the launcher quitting is the *ordinary* case under ADR-012,
-/// so a closed window routinely left a client reparented to `systemd --user`
-/// holding a profile for the rest of the day. That happened on this
+/// so a closed window routinely left a client reparented to init (`systemd
+/// --user`, on the Linux machine this was seen on) holding a profile for the
+/// rest of the day. That happened on this
 /// developer's machine — a client 31 minutes into 86400 seconds with nothing
 /// on screen to close, and no launch possible until it was killed by hand.
 ///
@@ -68,9 +69,9 @@ const DEFAULT_RUN_SECONDS: u64 = 0;
 /// both layouts because both layouts are the same shape, which is the point of
 /// keeping cargo's paths: a separate development branch that looked for
 /// `target/release/` relative to the working directory would work in a
-/// checkout and fail in the Flatpak, and nothing would notice until somebody
-/// installed the package. `PATH` is the fallback for a deliberate install
-/// elsewhere; there is no baked-in `/app/bin` and no configurable path, because
+/// checkout and fail in an installed package, and nothing would notice until
+/// somebody installed it. `PATH` is the fallback for a deliberate install
+/// elsewhere; there is no baked-in prefix and no configurable path, because
 /// this binary is never separately installed.
 pub fn loader_path() -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe() {
@@ -372,16 +373,6 @@ pub fn spawn(
     // `&ShellConfig` the next time `window.rs` is open for editing.
     let config = shell_config::load(&shell_config::path());
 
-    // Feral GameMode: performance governor, raised priority, GPU performance
-    // profile, screensaver inhibited, for as long as the client runs. The
-    // client asks for it over D-Bus itself and defaults to on, so the only
-    // thing to pass is a refusal — see `gamemode` in `cordial-run`'s
-    // `load.rs`, which also reports what came of it. A machine without
-    // gamemoded needs nothing here: the request fails and the launch carries
-    // on, which is the whole point of it being a request rather than a wrapper.
-    if !config.gamemode {
-        command.env("CORDIAL_GAMEMODE", "0");
-    }
     if let Some(v) = config.title_bar.env_value() {
         // Absent means the platform default, so a client that predates this
         // variable behaves exactly as it always has.
@@ -566,46 +557,22 @@ pub fn spawn(
     Ok(Instance { child, command_line, tail })
 }
 
-/// Whether this process is inside a Flatpak sandbox.
-///
-/// `/.flatpak-info` is the documented marker and is present in every sandbox
-/// regardless of how the application was started, which `FLATPAK_ID` is not —
-/// that one is absent when the entry point is `flatpak run --command=sh`.
-pub fn in_flatpak() -> bool {
-    Path::new("/.flatpak-info").exists()
-}
-
 /// What to tell somebody who wants MangoHUD and has not got it.
 ///
-/// **The two packages are not alternatives, and offering them as a pair sent
-/// this developer to install the wrong one twice.** They install the same
-/// overlay in two places that cannot see each other, and which one is right is
-/// decided by how *Cordial* was installed, not by preference.
+/// **One command, and the one for this platform.** The hint used to choose
+/// between a Flatpak runtime extension and a Linux distribution's package,
+/// because those two install the same overlay in places that cannot see each
+/// other and naming both sent this developer to the wrong one twice. There is
+/// no Flatpak on FreeBSD, and the distribution examples were Fedora's and
+/// Arch's, so the only right answer left is the FreeBSD package
+/// (`benchmarks/mangohud`), whose layer manifest lands under
+/// `/usr/local/share/vulkan/implicit_layer.d` where [`mangohud_layer`] looks.
 ///
-/// The Flatpak runtime extension's manifest declares
-/// `library_path: /usr/lib/extensions/vulkan/MangoHud/lib/.../libMangoHud.so`,
-/// which exists only inside a sandbox where the extension is mounted. Install
-/// it while running a host build and the result is silence: the layer is not on
-/// the host search path, and even if it were, the loader could not resolve the
-/// library it names. The earlier wording listed both with "or", which reads as
-/// two ways to accomplish one thing.
-///
-/// So the hint names one, and it is chosen rather than guessed.
+/// Kept to one line, because this is shown in a settings row that cannot be
+/// clicked: a longer version was reported rendering as five lines ending in an
+/// ellipsis.
 pub fn mangohud_install_hint() -> &'static str {
-    // **Kept to one line each, because this is shown in a settings row that
-    // cannot be clicked.** It used to spell out why the *other* route fails --
-    // a host package is invisible to a sandboxed build, and the Flatpak
-    // extension's library path exists only inside one -- which is true, useful,
-    // and was reported rendering as five lines ending in an ellipsis. A
-    // paragraph nobody can read is worth less than the one sentence that names
-    // the right command. The reasoning lives in this function's doc instead.
-    if in_flatpak() {
-        "Install the Flatpak extension: flatpak install \
-         org.freedesktop.Platform.VulkanLayer.MangoHud"
-    } else {
-        "Install it from your distribution (Fedora: dnf install mangohud, Arch: pacman -S \
-         mangohud)."
-    }
+    "Install it with: pkg install mangohud"
 }
 
 /// Where MangoHUD's implicit layer manifest is, or `None` if it is not
@@ -619,12 +586,11 @@ pub fn mangohud_install_hint() -> &'static str {
 /// shipped a settings page describing software nobody had installed twice.
 ///
 /// The layer, not the `mangohud` binary. The binary is a shell wrapper that
-/// exports this same variable; it is frequently absent on a Flatpak install
-/// where the layer is very much present, so looking for it would report the
-/// wrong answer in exactly the configuration Cordial ships in.
+/// exports this same variable, and a layer can be installed without it, so
+/// looking for the wrapper answers a different question.
 ///
 /// The directories are the Vulkan loader's own documented implicit-layer search
-/// path, plus the Flatpak extension mount point. Filenames are matched by
+/// path. Filenames are matched by
 /// prefix rather than listed — upstream ships `MangoHud.x86_64.json`,
 /// `MangoHud.x86.json` and plain `MangoHud.json` depending on version and
 /// architecture, and a fixed list would go stale silently.
@@ -648,11 +614,6 @@ pub fn mangohud_layer() -> Option<PathBuf> {
         dirs.push(PathBuf::from(d).join("vulkan/implicit_layer.d"));
     }
     dirs.push(PathBuf::from("/etc/vulkan/implicit_layer.d"));
-    // The Flatpak runtime extension, which mounts here rather than anywhere
-    // XDG_DATA_DIRS points at.
-    dirs.push(PathBuf::from(
-        "/usr/lib/extensions/vulkan/MangoHud/share/vulkan/implicit_layer.d",
-    ));
 
     find_mangohud_layer_in(&dirs)
 }
@@ -791,7 +752,7 @@ mod tests {
         // most needs to be able to run the same thing in a terminal and read
         // what it printed.
         let line = describe(
-            Path::new("/app/bin/cordial-run"),
+            Path::new("/usr/local/bin/cordial-run"),
             Path::new("/home/a/.cache/cordial/lib/x86_64"),
             Path::new("/home/a/base.apk"),
             "600",
@@ -810,7 +771,7 @@ mod tests {
         // here and the client sees an argument it does not know, which is a
         // launch that fails for a reason nothing on screen explains.
         let line = describe(
-            Path::new("/app/bin/cordial-run"),
+            Path::new("/usr/local/bin/cordial-run"),
             Path::new("/lib/x86_64"),
             Path::new("/base.apk"),
             "0",
@@ -832,25 +793,16 @@ mod tests {
     }
 
     #[test]
-    fn the_mangohud_hint_names_one_package_and_it_matches_how_cordial_was_installed() {
-        // The two packages install the same overlay into two places that cannot
-        // see each other, and the old hint listed both joined by "or". This
-        // developer followed it and installed the Flatpak runtime extension
-        // while running a host build -- twice -- and got silence, because that
-        // layer's manifest names a library under /usr/lib/extensions which only
-        // exists inside a sandbox.
+    fn the_mangohud_hint_names_the_freebsd_package_and_nothing_else() {
+        // The old hint listed a Flatpak extension and a distribution package
+        // joined by "or", and this developer installed the wrong one twice.
+        // Naming a route that cannot work here as an option is the failure this
+        // test exists for: neither the Flatpak nor a Linux package manager is
+        // one on FreeBSD.
         let hint = mangohud_install_hint();
-        if in_flatpak() {
-            assert!(hint.contains("flatpak install"), "{hint}");
-            assert!(!hint.contains("dnf install"), "{hint}");
-        } else {
-            assert!(hint.contains("dnf install"), "{hint}");
-            // It used to name the Flatpak extension in order to rule it out,
-            // and that clause was most of what made this string too long to
-            // render in the insensitive settings row it is shown in. Naming
-            // neither route is safe; naming the wrong one as an option is the
-            // failure this test exists for, so that is what is asserted now.
-            assert!(!hint.contains("flatpak install"), "{hint}");
+        assert!(hint.contains("pkg install mangohud"), "{hint}");
+        for wrong in ["flatpak", "dnf", "pacman", "apt"] {
+            assert!(!hint.contains(wrong), "{hint}");
         }
     }
 

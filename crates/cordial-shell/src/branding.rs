@@ -52,17 +52,17 @@ impl Brand {
 
     /// The icon name, in the freedesktop sense.
     ///
-    /// **Frostbite's icon is a suffix of Cordial's id, not a name of its own,
-    /// and that is a hard requirement rather than a naming preference.** Flatpak
-    /// exports only files whose names begin with the application id, so
-    /// `io.github.luohoa97.Frostbite` could never be exported and would never
-    /// resolve for an installed build; `io.github.luohoa97.Cordial.Frostbite`
-    /// is exported like any other of the app's own files.
+    /// **Frostbite's icon is a suffix of Cordial's id, not a name of its own.**
+    /// That was a hard requirement while a Flatpak build existed, because
+    /// Flatpak exports only files whose names begin with the application id.
+    /// There is no Flatpak on FreeBSD, but the name stays: keeping every icon
+    /// under the application id's prefix is what stops one colliding with
+    /// another program's in a shared hicolor theme.
     ///
     /// The application id itself does not change, on either day. It is the
-    /// published identity -- the Flatpak ref, the update channel, the remote and
-    /// the deep-link registration all key off it -- and renaming it for a joke
-    /// would break installs for the sake of two days a year.
+    /// published identity -- the update channel and the deep-link registration
+    /// key off it -- and renaming it for a joke would break installs for the
+    /// sake of two days a year.
     ///
     /// Both icons ship, so this always resolves. A name that resolved to nothing
     /// would leave a blank window in the switcher on the one day nobody is
@@ -214,20 +214,21 @@ mod tests {
         }
     }
 
-    /// **Both icons must be square, or the Flatpak will not export.**
+    /// **Both icons must be square.** A hicolor `apps` icon is drawn into a
+    /// square slot, so a wide one renders letterboxed in the task switcher.
     ///
-    /// `flatpak build-export` refuses a non-square icon outright -- "Expected a
-    /// square icon but got: 680x480" -- and it does so at the very last step,
-    /// after the whole Rust build has succeeded. That is an eight-minute CI
-    /// run to discover a wrong attribute in an SVG, which is exactly the kind
-    /// of thing a test costing microseconds should catch instead.
+    /// It was found by `flatpak build-export`, back when there was a Flatpak
+    /// build, which refused a non-square icon outright -- "Expected a square
+    /// icon but got: 680x480" -- at the very last step of an eight-minute CI
+    /// run. A test costing microseconds catches it instead. The Flatpak is gone
+    /// and the reason to keep the icons square is not.
     ///
     /// It happened: the Frostbite icon was cut from the wide 680x480 artboard
     /// while Cordial's uses a square 420x420 crop of the same drawing, and
     /// nothing noticed until the export. The existing test above asserts both
     /// files are *present*, which was true and insufficient.
     #[test]
-    fn both_icons_are_square_or_the_flatpak_export_refuses_them() {
+    fn both_icons_are_square() {
         for brand in [Brand::Cordial, Brand::Frostbite] {
             let path = format!(
                 "{}/../../packaging/icons/hicolor/scalable/apps/{}.svg",
@@ -251,7 +252,7 @@ mod tests {
 
             // The viewBox has to be square too: a square width/height over a
             // 680x480 box still renders letterboxed, and it is the box
-            // `build-export` measures.
+            // that gets drawn.
             let vb: Vec<f64> = head
                 .split("viewBox=\"")
                 .nth(1)

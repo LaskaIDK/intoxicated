@@ -696,17 +696,6 @@ pub struct ShellConfig {
     /// profile is storage, an instance is a window, and one profile is held by
     /// at most one instance.
     pub profile: String,
-    /// Ask Feral GameMode to raise the CPU governor, the process priority and
-    /// the GPU's performance profile while the client runs, and to hold the
-    /// screensaver off.
-    ///
-    /// Default on, which is what Sober does and what makes it worth having: a
-    /// performance setting nobody finds is a performance setting nobody gets.
-    /// It costs nothing on a machine without gamemoded — the request is a D-Bus
-    /// call that fails, the client says so once and carries on — so there is no
-    /// population this default hurts. `false` here becomes `CORDIAL_GAMEMODE=0`
-    /// on the client, which is also the control for measuring what it does.
-    pub gamemode: bool,
     /// When Cordial stops defeating the engine's idle throttle. See
     /// [`ThrottleWhen`], which carries the whole of the reasoning.
     #[serde(default)]
@@ -734,8 +723,8 @@ pub struct ShellConfig {
     pub download_on: cordial_update::settings::DownloadOn,
     /// Show MangoHUD's frame rate and frame time overlay over the client.
     ///
-    /// Default off, unlike `gamemode`, and for a reason that is not timidity:
-    /// this one is visible. It draws over the game whether or not the user
+    /// Default off, and for a reason that is not timidity: this one is
+    /// visible. It draws over the game whether or not the user
     /// wanted it there, so it has to be asked for. It is also the setting most
     /// likely to be switched on by somebody who has not got MangoHUD installed
     /// — see `launch::mangohud_layer`, which is what stops that being a silent
@@ -904,7 +893,6 @@ impl Default for ShellConfig {
             profile: DEFAULT_PROFILE.to_string(),
             automatic_updates: cordial_update::settings::Automatic::default(),
             download_on: cordial_update::settings::DownloadOn::default(),
-            gamemode: true,
             throttle: ThrottleWhen::default(),
             pointer_acceleration: PointerAcceleration::default(),
             graphics: "automatic".to_string(),
@@ -1031,8 +1019,26 @@ mod tests {
         assert_eq!(config.roblox, crate::install::RobloxInstall::default());
         // The performance fields are newer still, and the same argument
         // applies to them: everybody's shell.json predates them.
-        assert!(config.gamemode, "an older config must still get GameMode's default");
         assert!(!config.mangohud);
+    }
+
+    /// `gamemode` was a key here until Feral GameMode was removed: it is a
+    /// Linux daemon with no FreeBSD port, so the D-Bus request it switched
+    /// could only ever fail. Every shell.json written before that still has
+    /// the key, and a launcher that refused to start over it would be a worse
+    /// failure than the dead switch was. The container has no
+    /// `deny_unknown_fields`, so serde skips it; this pins that, and pins that
+    /// the next save drops it rather than carrying it forward.
+    #[test]
+    fn a_config_with_the_removed_gamemode_key_still_loads_and_sheds_it() {
+        let p = scratch("old-gamemode.json");
+        std::fs::write(&p, br#"{"appearance":"dark","gamemode":false,"mangohud":true}"#).unwrap();
+        let config = load(&p);
+        assert_eq!(config.appearance, AppearanceScheme::Dark, "the rest of the file must still be read");
+        assert!(config.mangohud);
+        save(&p, &config).unwrap();
+        let written = std::fs::read_to_string(&p).unwrap();
+        assert!(!written.contains("gamemode"), "{written}");
     }
 
     #[test]
@@ -1075,10 +1081,10 @@ mod tests {
         // reverse and a setting that only saves the value it already had would
         // pass a one-way test.
         let p = scratch("performance.json");
-        save(&p, &ShellConfig { gamemode: false, mangohud: true, ..Default::default() }).unwrap();
-        let back = load(&p);
-        assert!(!back.gamemode);
-        assert!(back.mangohud);
+        save(&p, &ShellConfig { mangohud: true, ..Default::default() }).unwrap();
+        assert!(load(&p).mangohud);
+        save(&p, &ShellConfig { mangohud: false, ..Default::default() }).unwrap();
+        assert!(!load(&p).mangohud);
     }
 
     #[test]

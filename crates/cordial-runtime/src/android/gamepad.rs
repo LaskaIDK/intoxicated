@@ -84,7 +84,7 @@
 //! -- carries `libudev-sys`, whose `build.rs` is an unconditional
 //! `pkg_config::find_library("libudev").unwrap()` and whose binaries link
 //! `libudev.so.1`. Cordial has no udev anywhere in `Cargo.lock` today, and
-//! taking that on touches the flatpak, deb, rpm and AppImage manifests and CI.
+//! taking that on touches the packaging and CI.
 //! That is a packaging decision, not an implementation detail, and it should not
 //! ride in on a feature that cannot be switched on yet.
 //!

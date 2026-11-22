@@ -285,9 +285,10 @@ pub fn plugin_root() -> PathBuf {
 
 /// Where first-party plugins ship: read-only, installed alongside the binary.
 ///
-/// `/app/share/cordial/plugins` inside the Flatpak; `$CORDIAL_SYSTEM_PLUGIN_DIR`
-/// overrides it for a distribution that packages Cordial somewhere else, and
-/// for the tests.
+/// `<prefix>/share/cordial/plugins` beside the running binary, which for the
+/// FreeBSD port is `/usr/local/share/cordial/plugins`;
+/// `$CORDIAL_SYSTEM_PLUGIN_DIR` overrides it for a package that puts them
+/// somewhere else, and for the tests.
 ///
 /// **This is the one definition.** `cordial_runtime::flags::system_plugin_dir`
 /// used to hold its own copy of the path and the variable name, and the shell
@@ -299,18 +300,14 @@ pub fn system_plugin_root() -> PathBuf {
     if let Some(explicit) = std::env::var_os("CORDIAL_SYSTEM_PLUGIN_DIR") {
         return PathBuf::from(explicit);
     }
-    // **`/app` is Flatpak's prefix and nothing else's.** This returned it
-    // unconditionally, which was correct while the Flatpak was the only way to
-    // install Cordial and became wrong the day the deb, rpm, Arch package and
-    // AppImage started building -- on all four, the built-in plugins are
-    // installed under the real prefix and this looked for them somewhere that
-    // does not exist, so the settings window would list none of them.
+    // **This used to return Flatpak's `/app` unconditionally**, which became
+    // wrong the day any other package started building: the built-in plugins
+    // were installed under the real prefix and this looked for them somewhere
+    // that did not exist, so the settings window listed none of them.
     //
-    // Derived from the running binary rather than compiled in, because an
-    // AppImage is unpacked to a different path on every launch and a fixed
-    // prefix cannot be right for it. `…/bin/cordial-shell` gives `…/share/
-    // cordial/plugins`, which is correct for /usr, for /usr/local, for /app and
-    // for whatever temporary directory an AppImage mounted itself at.
+    // Derived from the running binary rather than compiled in, so a package
+    // under any prefix is right without being told. `…/bin/cordial-shell`
+    // gives `…/share/cordial/plugins`.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(prefix) = exe.parent().and_then(|bin| bin.parent()) {
             let beside = prefix.join("share/cordial/plugins");
@@ -319,10 +316,11 @@ pub fn system_plugin_root() -> PathBuf {
             }
         }
     }
-    // Flatpak last and still present: inside the sandbox the check above
-    // already finds `/app/share/cordial/plugins`, and this keeps a build that
-    // somehow runs the binary from elsewhere behaving as it always did.
-    PathBuf::from("/app/share/cordial/plugins")
+    // FreeBSD's ports prefix last, for a binary run from somewhere other than
+    // where it was installed -- a checkout's `target/`, most often -- on a
+    // machine that also has the package. This was Flatpak's `/app`, which
+    // cannot exist on FreeBSD.
+    PathBuf::from("/usr/local/share/cordial/plugins")
 }
 
 /// Whether a string may be used as a plugin id.

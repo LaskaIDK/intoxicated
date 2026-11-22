@@ -3406,6 +3406,13 @@ must never fail a launch** — most machines have none — and the run that prod
 that line went on to build its symbol table and load the engine exactly as the
 other two did.
 
+**Since removed.** Intoxicated is FreeBSD-only, and gamemoded is a Linux daemon
+with no FreeBSD port, so on every machine this now runs on the request could
+only ever take the third path. The `gamemode` module in `load.rs`,
+`CORDIAL_GAMEMODE`, the `gamemode` key in `shell.json` and the Settings row are
+gone. An older `shell.json` that still carries the key loads; serde skips it and
+the next save drops it.
+
 **MangoHUD**, in `launch.rs` and the Settings window. `MANGOHUD=1` on the client
 process is the whole mechanism, because MangoHUD is a Vulkan implicit layer. The
 work is not the switch, it is `launch::mangohud_layer`: **MangoHUD is not

@@ -1,7 +1,7 @@
 //! Whether this connection is one somebody pays for by the megabyte.
 //!
 //! `org.freedesktop.NetworkManager`'s `Metered` property, read from the system
-//! bus. Same mechanism as GameMode and the Secret Service, so no new dependency.
+//! bus. Same mechanism as the Secret Service, so no new dependency.
 //!
 //! **It has four values, not two.** NetworkManager's `NMMetered` is `UNKNOWN`,
 //! `YES`, `NO`, `GUESS_YES`, `GUESS_NO` — a guess being what it reports when
@@ -39,12 +39,10 @@
 //! `docs/design/updating-roblox.md`, and it still applies whenever the answer
 //! is a guess.
 //!
-//! ## Inside a Flatpak
+//! ## Why not the portal
 //!
-//! There is no system bus unless the manifest grants
-//! `--system-talk-name=org.freedesktop.NetworkManager`, and without it [`query`]
-//! fails with `Could not connect` and [`current`] falls closed to
-//! [`Metered::Unknown`]. The grant is in the manifest for that reason.
+//! With no system bus, or no NetworkManager on it, [`query`] fails with
+//! `Could not connect` and [`current`] falls closed to [`Metered::Unknown`].
 //!
 //! **`org.freedesktop.portal.NetworkMonitor` is not the answer**, despite
 //! needing no grant at all and being the route `notify.send` and `url.open`

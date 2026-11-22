@@ -293,26 +293,17 @@ const OP_FRAME: u32 = 1;
 /// ADR-007 names this search as the reason to broker presence at all rather
 /// than let every plugin reimplement it: `discord-ipc-0` through `-9`
 /// (Discord increments the suffix if an earlier one is taken, most often by
-/// a second Discord instance), and, when Discord itself is a Flatpak, nested
-/// under its own app-id directory because Flatpak sandboxes rewrite
-/// `XDG_RUNTIME_DIR` per app.
+/// a second Discord instance).
+///
+/// There used to be a second ten, under `app/com.discordapp.Discord/`, for a
+/// Discord installed as a Flatpak, whose sandbox rewrites `XDG_RUNTIME_DIR`
+/// per app. FreeBSD has no Flatpak, so that directory cannot exist here.
 fn candidate_sockets() -> Vec<PathBuf> {
     let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
         return Vec::new();
     };
     let runtime_dir = PathBuf::from(runtime_dir);
-    let mut candidates = Vec::with_capacity(20);
-    for slot in 0..10 {
-        candidates.push(runtime_dir.join(format!("discord-ipc-{slot}")));
-    }
-    for slot in 0..10 {
-        candidates.push(
-            runtime_dir
-                .join("app/com.discordapp.Discord")
-                .join(format!("discord-ipc-{slot}")),
-        );
-    }
-    candidates
+    (0..10).map(|slot| runtime_dir.join(format!("discord-ipc-{slot}"))).collect()
 }
 
 fn write_frame(stream: &mut UnixStream, opcode: u32, body: &Value) -> std::io::Result<()> {

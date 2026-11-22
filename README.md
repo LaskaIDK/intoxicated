@@ -185,6 +185,9 @@ drop to 1-2 fps while new textures streamed in now holds frame intervals under
 screen. `intoxicated <placeId>` joins the place directly.
 Game audio goes straight to OSS with about 10 ms of device latency, so it works
 without PulseAudio and sounds land in time with what is on screen.
+Keys reach the game by their physical position, so Shift plus a number switches
+weapons while sprinting and non-US layouts work, and mouse motion always
+arrives before the click that follows it, so a flick and a shot land in order.
 
 Known problems:
 

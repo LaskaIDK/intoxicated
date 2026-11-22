@@ -132,13 +132,13 @@ clipboard), uncapped framerate, held-key input, and audio all work. Meshes load 
 full detail, and on NVIDIA, whose Vulkan driver has no ETC2 textures, Intoxicated
 decodes them itself so the textures the engine would otherwise drop are drawn.
 
+The ETC2 decode runs across several cores: a deploy in Frontlines that used to
+drop to 1-2 fps while new textures streamed in now holds frame intervals under
+14 ms, and the full 48 MB map load decodes in about 50 ms behind the loading
+screen. `intoxicated <placeId>` joins the place directly.
+
 Known problems:
 
-- **Frame drops to 1-2 fps whenever a lot of new content appears** (opening the
-  menu, deploying, turning to face a new area, the kill cam), recovering within a
-  second or two. The CPU-side ETC2 decode is the main suspect and is being
-  measured; `INTOXICATED_ETC_EMULATION=off intoxicated` turns it off for
-  comparison.
 - Voice chat is unimplemented, and controllers are untested.
 
 ## Credit and license

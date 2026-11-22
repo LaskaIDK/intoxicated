@@ -8,7 +8,7 @@
 # Where the checkout lives; INTOXICATED_REPO overrides it.
 REPO="${INTOXICATED_REPO:-$HOME/intoxicated}"
 BIN="$REPO/target/release/cordial-run"
-FETCH="$REPO/target/release/examples/fetch_probe"
+FETCH="$REPO/target/release/intoxicated-fetch"
 # Where the Roblox build lives. native/system_paths.cpp derives what it hides in
 # /proc/self/maps from the --lib-dir and --apk actually passed, so this is a
 # convention, not a requirement.
@@ -25,13 +25,13 @@ export CORDIAL_SET_BASE_URL='https://www.roblox.com,https://apis.roblox.com'
 export XDG_DATA_HOME="$HOME/.cache/cordial-agent-play"
 
 # Download the newest build from APKPure into a scratch directory next to
-# APKDIR, unpack its x86-64 libraries, then swap it into place. fetch_probe goes
-# through provider::obtain, which refuses anything not signed with Roblox's own
-# certificate, so a bad or tampered download never reaches APKDIR.
+# APKDIR, unpack its x86-64 libraries, then swap it into place. intoxicated-fetch
+# refuses anything whose v2, v3 and v3.1 signatures do not verify against one of
+# Roblox's pinned certificates, so a bad or tampered download never reaches APKDIR.
 fetch_apk() {
   if [ ! -x "$FETCH" ]; then
     echo "intoxicated: building the APK fetcher..." >&2
-    (cd "$REPO" && cargo build --release -q -p cordial-update --example fetch_probe) || return 1
+    (cd "$REPO" && cargo build --release -q -p intoxicated-fetch) || return 1
   fi
 
   # mkdir is atomic, so it doubles as a lock against two launches downloading at once.

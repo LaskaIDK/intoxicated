@@ -1100,15 +1100,11 @@ fn install_webview_presenter() {
 /// shape of thing a server-side check rejects, and the value had gone stale
 /// silently across an APK update with nothing to catch it.
 ///
-/// The scan itself moved to [`cordial_update::engine`]. It was thirty lines
-/// here, in a binary, which meant the updater could not call it and had to
-/// report that it did not know which build was installed — while this function
-/// printed the answer at every launch. One copy, in the crate that compares it
-/// against what Roblox has published; the rules are unchanged, including
-/// returning `None` when the four-part shape is not unique, because skipping
-/// the call is honest and inventing a version is what caused the bug above.
+/// The scan lives in [`cordial_runtime::engine`], which returns `None` when
+/// the four-part shape is not unique, because skipping the call is honest and
+/// inventing a version is what caused the bug above.
 fn engine_version(lib_dir: &str) -> Option<String> {
-    cordial_update::engine::installed_version(std::path::Path::new(lib_dir))
+    cordial_runtime::engine::installed_version(std::path::Path::new(lib_dir))
 }
 
 // `native/local_storage.cpp`'s two exported callers. Declared directly here
@@ -2388,7 +2384,7 @@ fn main() -> ExitCode {
                                 cached_native: lib
                                     .symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettingsCachedCompressed")
                                     .map_or(0, |p| p as usize),
-                                library: cordial_update::engine::library_in(
+                                library: cordial_runtime::engine::library_in(
                                     std::path::Path::new(&opt.lib_dir),
                                 )
                                 .display()

@@ -1,6 +1,6 @@
 # Fetching the Roblox build
 
-**Status:** the source, the transport and the verification are implemented -- see `crates/cordial-update/src/provider/` and `apk_signature.rs`, and ADR-025. Section 5's promotion, canary and rollback are **not**: there is no previous-good record and no launch check before a build is adopted. This document was written as a specification and is now half history and half plan; the half that is plan is section 5.
+**Status:** the source, the transport and the verification were implemented in `crates/cordial-update` (ADR-025); that crate has been removed and `crates/intoxicated-fetch` now does all three, so the `cordial_update::` paths below are history. The cache stamp and engine-version reader live in `crates/cordial-runtime/src/{extract_stamp,engine}.rs`. Section 5's promotion, canary and rollback are **not**: there is no previous-good record and no launch check before a build is adopted. This document was written as a specification and is now half history and half plan; the half that is plan is section 5.
 clean-room exercise: it describes the observable behaviour of mocktail's update
 module — endpoints, headers, byte layouts, orderings, refusals — so that
 somebody who has never seen that source can build the same thing, and build it

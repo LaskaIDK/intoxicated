@@ -1056,12 +1056,9 @@ pub fn shadow_report() -> Vec<String> {
 /// *It had no staleness check at all.* The test was `out.exists()`, per file,
 /// so a new APK left every previously-extracted asset exactly as it was and
 /// the engine ran the new build against the old build's content. That is the
-/// same silent version mismatch `cordial_update::cache`'s own module doc was
-/// written for, one directory across — the shell had it fixed for
-/// `libroblox.so` and this had not. The fix is that module, not a second
-/// notion of "is this current": two independent answers to that question is
-/// how one of them quietly stops being true, and `install.rs` already has the
-/// tests pinning both directions.
+/// same silent version mismatch the engine-cache stamp was written for, one
+/// directory across. The fix is [`crate::extract_stamp`], not a second notion
+/// of "is this current" inside this file.
 ///
 /// *It had no completion marker.* An extraction interrupted half way left a
 /// partial tree that the per-file existence check then read as finished, and
@@ -1089,7 +1086,7 @@ pub fn shadow_report() -> Vec<String> {
 /// tree matches this APK".
 pub fn extract_to(dir: &Path) -> Result<PathBuf, String> {
     let manager = MANAGER.get().ok_or("no APK is set")?;
-    if cordial_update::cache::is_current(dir, &manager.apk) {
+    if crate::extract_stamp::is_current(dir, &manager.apk) {
         return Ok(dir.to_path_buf());
     }
     let zip =
@@ -1146,7 +1143,7 @@ fn extract_archive_to<R: Read + Seek>(
     // Last, and only on success. Everything above can fail and leave a tree
     // that is merely unstamped, which the check at the top of this function
     // treats as "extract again" -- the recoverable direction.
-    cordial_update::cache::write_stamp(dir, apk)
+    crate::extract_stamp::write_stamp(dir, apk)
         .map_err(|e| format!("extracted {written} assets but could not stamp {}: {e}", dir.display()))?;
     println!("  assets: extracted {written} files into {}", dir.display());
     Ok(dir.to_path_buf())
@@ -1382,7 +1379,7 @@ mod overlay_tests {
         zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap()
     }
 
-    /// Stand-in for a real APK on disk, so `cordial_update::cache` has
+    /// Stand-in for a real APK on disk, so `crate::extract_stamp` has
     /// something to stat. Its size and mtime are what the stamp is made of.
     fn fake_apk(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
         let path = dir.join(name);
@@ -1448,7 +1445,7 @@ mod overlay_tests {
         assert_eq!(std::fs::read(out.join("ssl/cacert.pem")).unwrap(), b"pem");
         assert!(!out.join("lib/x86_64/libroblox.so").exists());
         // The stamp is the completion marker, so it has to be there now.
-        assert!(cordial_update::cache::is_current(&out, &apk));
+        assert!(crate::extract_stamp::is_current(&out, &apk));
         // And no temporary is left behind.
         let leftovers: Vec<_> = std::fs::read_dir(out.join("content"))
             .unwrap()
@@ -1473,11 +1470,11 @@ mod overlay_tests {
         assert_eq!(std::fs::read(out.join("x.txt")).unwrap(), b"old");
 
         let new_apk = fake_apk(&dir, "new.apk", b"apk-v2-longer");
-        assert!(!cordial_update::cache::is_current(&out, &new_apk));
+        assert!(!crate::extract_stamp::is_current(&out, &new_apk));
         extract_archive_to(&out, &new_apk, archive_of(&apk_with(&[("assets/x.txt", b"new")])))
             .unwrap();
         assert_eq!(std::fs::read(out.join("x.txt")).unwrap(), b"new");
-        assert!(cordial_update::cache::is_current(&out, &new_apk));
+        assert!(crate::extract_stamp::is_current(&out, &new_apk));
     }
 
     #[test]
@@ -1489,7 +1486,7 @@ mod overlay_tests {
             .unwrap();
         // `extract_to`'s early return keys on exactly this, and it is the one
         // thing standing between a launch and re-unpacking ninety megabytes.
-        assert!(cordial_update::cache::is_current(&out, &apk));
+        assert!(crate::extract_stamp::is_current(&out, &apk));
     }
 
     #[test]
@@ -1504,7 +1501,7 @@ mod overlay_tests {
         let apk = fake_apk(&dir, "base.apk", b"apk-v1");
         write(&out, "content/a.txt", b"half");
         assert!(out.join("content/a.txt").exists());
-        assert!(!cordial_update::cache::is_current(&out, &apk));
+        assert!(!crate::extract_stamp::is_current(&out, &apk));
 
         extract_archive_to(
             &out,
@@ -1515,7 +1512,7 @@ mod overlay_tests {
         // The half-written file is replaced rather than skipped.
         assert_eq!(std::fs::read(out.join("content/a.txt")).unwrap(), b"whole");
         assert_eq!(std::fs::read(out.join("b.txt")).unwrap(), b"b");
-        assert!(cordial_update::cache::is_current(&out, &apk));
+        assert!(crate::extract_stamp::is_current(&out, &apk));
     }
 
     #[test]

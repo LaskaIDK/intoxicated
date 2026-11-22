@@ -73,13 +73,12 @@ exactly the translation path this decision exists to avoid. Linux desktop only.
 
 ## Implementation notes
 
-- Host ABI is fixed at **compile time**, not resolved at launch. `cordial_update::apk::
-  HOST_ABI` is a `#[cfg(target_arch)]` constant, and `LIBRARY_IN_APK` and `SPLIT_APK` are
-  spelled per-architecture beside it; an unsupported target fails with a `compile_error!`
-  naming this document. Cordial never translates machine code, so the only library it can
-  load is the one for its own architecture — which makes the ABI a property of the binary
-  rather than something to detect. This paragraph previously described a run-time
-  resolution that did not exist; the constants were two hardcoded literals in two crates.
+- Host ABI is fixed at **compile time**, not resolved at launch. Today the only target is
+  x86-64 and the entry is spelled once, `intoxicated_fetch::zipdir::ENGINE_ENTRY`
+  (`lib/x86_64/libroblox.so`). Nothing translates machine code, so the only library that
+  can load is the one for the binary's own architecture, which makes the ABI a property
+  of the binary rather than something to detect. (The removed `cordial-update` crate held
+  per-architecture constants for this; a second target would need them again.)
 - Watch the two spellings. The directory inside the APK is `lib/arm64-v8a/` with a hyphen;
   Play's split archive for the same ABI is `split_config.arm64_v8a.apk` with an underscore.
 - Prefer the APK variant that carries the host ABI. If only a universal APK is available,

@@ -385,7 +385,7 @@ worth re-verifying rather than trusting the paragraph above on faith:
   Sober does not smuggle Roblox in at build time through the one Flathub
   mechanism built for non-redistributable content (`extra-data`) — it fetches
   the proprietary APK itself, over the network, after install, at runtime,
-  exactly the shape `crates/cordial-update` uses. This is the strongest
+  exactly the shape `crates/intoxicated-fetch` uses. This is the strongest
   available evidence that the runtime-download shape is not what Flathub's
   build-from-source rule is policing, because a project doing precisely that
   has been live on the store throughout. It does not settle every question a
@@ -947,10 +947,9 @@ once already, mid-session.
 
 ## Layout
 
-    crates/cordial-runtime   the loader, bionic shim, Android framework layer
-    crates/cordial-shell     the launcher; also owns the shared window definition
-    crates/cordial-plugins   registry, dependency resolution, unpacking
-    crates/cordial-update    version check, download, verification, metered
+    crates/cordial-runtime     the loader, bionic shim, Android framework layer
+    crates/cordial-linker-sys  Rust bindings to the bionic linker port
+    crates/intoxicated-fetch   APKPure download and APK signature verification
     native/                  C++ shims: OpenSL ES, PipeWire, Java classes
     third_party/             the AOSP bionic linker port
     docs/adr/                decisions, including the reversed ones

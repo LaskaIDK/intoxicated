@@ -267,7 +267,7 @@ source drop with no git reads `Intoxicated 0.13.2`.
 The version and the commit are two facts, not two spellings of one: a tree whose
 manifest said 0.11.0 displayed `0.10.0-26-g571e69b-dirty`, the *previous*
 release, while the same binary told a mirror it was `Cordial/0.11.0` in the
-User-Agent `cordial-update` builds from `CARGO_PKG_VERSION`. Two numbers that
+User-Agent it built from `CARGO_PKG_VERSION`. Two numbers that
 can disagree eventually do. `Cargo.toml` is the version, it compares as semver,
 and it survives a tarball, an AUR source package and the Flatpak's `type: dir`
 source -- none of which has a usable `.git`. See

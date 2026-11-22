@@ -139,9 +139,9 @@ curl -sSL -r $((TOTAL-200000))-$((TOTAL-1)) "$XAPK_URL" -o tail.bin
 # Aptoide
 curl -sS 'https://ws75.aptoide.com/api/7/app/getMeta?package_name=com.roblox.client'
 
-# What Cordial thinks of any APK
-cargo run --release -p cordial-update --example verify-apk -- /path/to/base.apk
+# Whether any APK carries a pinned Roblox signature
+cargo run --release -p intoxicated-fetch -- --verify /path/to/base.apk
 
-# What APKPure currently offers
-cargo run --release -p cordial-update --example fetch_probe
+# Fetch and verify what APKPure currently offers, into a fresh directory
+cargo run --release -p intoxicated-fetch -- /path/to/new-dir
 ```

@@ -804,7 +804,7 @@ translate.
 ### U2. Nothing validates a new Roblox build before adopting it, and there is no way back
 
 `justfile` re-extracts `libroblox.so` whenever the APK changes and overwrites the
-cache. `cordial-update`'s `cache.rs` is stamp bookkeeping and holds no verdict.
+cache. `cordial-runtime`'s `extract_stamp.rs` is stamp bookkeeping and holds no verdict.
 So a build that does not load replaces one that did, and the previous engine is
 gone.
 
@@ -816,21 +816,24 @@ That is exactly this week's failure: the client silently stopped loading until a
 human noticed and hand-patched a symbol. With U1 fixed the specific cause goes
 away; the shape does not.
 
-- **Touches:** `crates/cordial-update/src/cache.rs` (a verified gate), the
+- **Touches:** `crates/cordial-runtime/src/extract_stamp.rs` (a verified gate), the
   `justfile`'s extraction (keep the prior copy on failure).
 - **Scope:** moderate.
 
 ### U3. The APK's signature is never checked
 
-`cordial-update/src/apk.rs` treats the archive as a hostile zip — path traversal,
-symlinks, mode bits — and never asks who signed it. Cordial then executes
-whatever `lib/x86_64/libroblox.so` is inside a file the user pointed at.
+**Partly done.** `intoxicated-fetch` verifies APK Signature Scheme v2/v3/v3.1
+against pinned Roblox certificates before it accepts a download
+(`crates/intoxicated-fetch/src/apksig.rs`), and `intoxicated-fetch --verify <apk>`
+checks any file. `cordial-run` itself still executes whatever
+`lib/x86_64/libroblox.so` is inside a file the user pointed at with `--apk`.
 
 mocktail verifies APK Signature Scheme v2/v3 against pinned signer fingerprints
 before trusting an extraction. This is not vendoring anything; it is validating a
 file already on the user's disk.
 
-- **Touches:** `crates/cordial-update/src/apk.rs`. **Scope:** moderate.
+- **Touches:** `crates/cordial-runtime/src/bin/load.rs` (call the verifier on
+  `--apk`). **Scope:** moderate.
 
 ### U4. Packaging reach
 

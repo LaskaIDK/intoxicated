@@ -19,15 +19,10 @@ unsafe-experiments = []
 
 [dependencies]
 cordial-linker-sys = { path = "../cordial-linker-sys" }
-# `engine::version_of`, which reads the engine's own version out of
-# `libroblox.so`. That scan lived in `load.rs`, where it was a binary's private
-# function and therefore unreachable by the updater -- which then had to report
-# that it could not tell which build was installed. One copy, in the crate that
-# needs to compare it against what Roblox has published.
-cordial-update = { path = "../cordial-update" }
 # flock and the kern.proc sysctls behind the profile lock (`profile_lock.rs`).
 libc = "0.2"
-ureq = "3.3.0"
+# `net::get_text` (client settings) and `browser_tracker`.
+ureq.workspace = true
 # The client-settings document is JSON and user flag overrides have to be merged
 # into it correctly. A textual splice on a 1.2 MB document is not correctness.
 serde_json = "1"

@@ -1,8 +1,9 @@
 # Updating the Roblox build
 
-**Status:** implemented. `crates/cordial-update` is the logic and
-`crates/cordial-shell/src/updater.rs` is the header-bar button and the settings,
-built 2026-08-03. The decision it was waiting on is
+**Status:** historical. This was implemented in `crates/cordial-update` and
+`crates/cordial-shell/src/updater.rs` on 2026-08-03; both crates have since been
+removed. Intoxicated fetches the build with `crates/intoxicated-fetch`, and the
+probe commands and module names below no longer exist. The decision it was waiting on is
 [ADR-015](../adr/ADR-015-fetching-the-roblox-build.md), and it is accepted.
 
 **The settings are one dropdown and two switches, not two dropdowns.** This

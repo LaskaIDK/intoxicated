@@ -1654,6 +1654,7 @@ was then kicked with **304** ("missing or corrupted files") **60.17 s after
   sending data") 48–52 ms after `Replicator created`, on every server tried
   (one 6 s exception). The current engine is 0.740 (`WindowsPlayer` endpoint).
   `cargo run --release -p cordial-update --example fetch_probe -- <dir>`
+  (removed since; `cargo run --release -p intoxicated-fetch -- <dir>` now)
   fetched a signature-checked **2.738.1397** from APKPure; it imports nothing
   new; with it the join held until the 304. One session: evidence, not proof.
 - **The 304 is the Linux 304.** Same shape as `docs/HANDOVER.md` records for

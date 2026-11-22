@@ -342,22 +342,13 @@ fn merge(
 /// has somewhere to put it (`Source::Nothing`) and "why" is exactly what was
 /// missing from the report this exists to answer.
 ///
-/// Used to be a bare `ureq::get(URL).call()` with no connect or read timeout
-/// configured at all -- everything `None` except the read-size limit below --
-/// so a CDN that accepted the TCP connection and then said nothing could hold
-/// a launch open indefinitely with no way to tell, from the log, that this was
-/// what had happened. `cordial_update::http::get_text` is the "house" client
-/// this project already uses for its own version/changelog/APK metadata
-/// fetches, built on the timeouts `cordial-update/src/http.rs` picked for
-/// exactly this shape of request -- ten seconds to connect, twenty total
-/// (`http::CONNECT`, `http::TIMEOUT`). Reused rather than re-derived, so the
-/// two numbers cannot drift apart, and it comes with `url_policy`'s
-/// host-locked redirect handling for free, which the bare call did not have.
+/// Used to be a bare `ureq::get(URL).call()` with no connect or read timeout,
+/// so a CDN that accepted the connection and then said nothing could hold a
+/// launch open indefinitely. [`crate::net::get_text`] has a 10 s connect and
+/// 20 s total timeout, an 8 MiB body cap and host-locked redirects.
 fn fetch() -> Result<String, String> {
-    // The document is ~1.2 MB; `get_text`'s own limit is 8 MB, which is a
-    // metadata-sized bound rather than the APK-sized one `crate::download`
-    // needs, but comfortably above anything this endpoint has ever answered.
-    let body = cordial_update::http::get_text(URL).map_err(|e| e.to_string())?;
+    // The document is about 1.2 MB, well under `net::TEXT_CAP`.
+    let body = crate::net::get_text(URL).map_err(|e| e.to_string())?;
     if plausible(&body) {
         Ok(body)
     } else {

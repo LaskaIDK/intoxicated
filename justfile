@@ -1,9 +1,7 @@
 # Development shortcuts.
 #
-# `just dev` starts the shell, which is what a user starts — the shell is the
-# thing that finds a Roblox build, explains itself when there is not one, and
-# launches the client. `just client` skips it and runs the engine directly,
-# which is what a debugging session wants and nobody else does.
+# `just client` runs the engine directly, which is what a debugging session
+# wants. Users start it through the `intoxicated` launcher instead.
 
 _default:
     @just --list
@@ -53,58 +51,6 @@ test:
 # Build and test, the pre-pull-request gate
 check: build test
 
-# Start Cordial: just dev [--apk PATH] [--play]
-dev *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # A shebang recipe gets its arguments substituted into the script text rather
-    # than handed to it as $@, so they have to be planted before anything can
-    # parse them. Without this every invocation behaves as though it were given
-    # no arguments, which looks like a broken recipe rather than a missing
-    # `set --`.
-    set -- {{ args }}
-    apk="" extra=()
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --apk)   apk="${2:-}"; shift 2 ;;
-            --apk=*) apk="${1#*=}"; shift ;;
-            # Start playing straight away, so a harness or an agent gets a
-            # running client without a human pressing Roblox. Goes through the
-            # window's own `win.launch` action, which is the same thing the
-            # button does.
-            --play)  export CORDIAL_AUTOSTART=1; shift ;;
-            *)       extra+=("$1"); shift ;;
-        esac
-    done
-    just build
-    bindir=target/release
-    if [ ! -x "$bindir/cordial-shell" ]; then
-        echo "no cordial-shell in $bindir; did 'just build' succeed?" >&2
-        exit 1
-    fi
-    # Deliberately no check that the APK exists and no advice about how to get
-    # one. Finding a build, and explaining what to do when there is not one, is
-    # the shell's job — it is what the user actually sees, and a second copy of
-    # that message here would drift out of step with it.
-    if [ -n "$apk" ]; then
-        export CORDIAL_APK="$apk"
-    fi
-    # The development control surface, on by default for `just dev` because
-    # that is what `just dev` is for. It costs a socket in the profile
-    # directory and nothing else until something connects, and having it off
-    # by default here would mean every investigation started by restarting the
-    # client -- which is exactly the friction it was built to remove. Set
-    # CORDIAL_DEV_CONTROL=0 to run without it.
-    #
-    # Exported rather than passed as a flag because the shell launches the
-    # client as a child and the child inherits the environment; `launch.rs`
-    # adds to that environment rather than clearing it.
-    export CORDIAL_DEV_CONTROL="${CORDIAL_DEV_CONTROL:-1}"
-    if [ "$CORDIAL_DEV_CONTROL" != 0 ]; then
-        echo "dev control on" >&2
-    fi
-    exec "./$bindir/cordial-shell" ${extra+"${extra[@]}"}
-
 # Run the engine directly: just client [--apk PATH] [--run SECS]
 client *args:
     #!/usr/bin/env bash
@@ -128,7 +74,7 @@ client *args:
     done
     # Cordial ships no Roblox build. Sober downloads the same official Android
     # one this runtime loads, so checking there first means a debugging run needs
-    # no arguments. The shell says all this properly to a user who has neither.
+    # no arguments.
     sober_apk="$HOME/.var/app/org.vinegarhq.Sober/data/sober/packages/x86_64/com.roblox.client/base.apk"
     if [ -z "$apk" ] && [ -f "$sober_apk" ]; then
         apk="$sober_apk"
@@ -136,7 +82,7 @@ client *args:
     fi
     if [ -z "$apk" ] || [ ! -f "$apk" ]; then
         [ -n "$apk" ] && echo "no APK at $apk" >&2
-        echo "usage: just client --apk /path/to/base.apk    (or run \`just dev\`, which explains how to get one)" >&2
+        echo "usage: just client --apk /path/to/base.apk" >&2
         exit 1
     fi
     [ -n "$lib" ] || lib="$(dirname "$apk")/lib/x86_64"
@@ -182,7 +128,10 @@ client *args:
         echo "no cordial-run in $bindir; did 'just build' succeed?" >&2
         exit 1
     fi
-    # On for the same reason as in `just dev`: this recipe exists to be poked at.
+    # The development control surface (devctl.rs), on by default because this
+    # recipe exists to be poked at. It costs a socket in the profile directory
+    # and nothing else until something connects. CORDIAL_DEV_CONTROL=0 turns it
+    # off.
     export CORDIAL_DEV_CONTROL="${CORDIAL_DEV_CONTROL:-1}"
     if [ "$CORDIAL_DEV_CONTROL" != 0 ]; then
         echo "dev control on" >&2
@@ -198,7 +147,7 @@ client *args:
 icons:
     #!/usr/bin/env bash
     set -euo pipefail
-    # A `just dev` build installs nothing, so its window borrows whatever icon
+    # A development build installs nothing, so its window borrows whatever icon
     # the *installed* Flatpak exported -- which is why a dev build titled
     # Frostbite still wore the Cordial mango, and why that looked like a code
     # bug rather than a missing file.

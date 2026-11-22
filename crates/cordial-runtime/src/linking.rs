@@ -94,12 +94,12 @@ fn open_from_request(raw: &str) -> bool {
     };
     // The URL comes from the engine, which got it from Lua, which got it from
     // an experience's script or a web page. Attacker-controlled, and treated
-    // that way: `urlopen::open` refuses anything that is not http or https
-    // before it touches the bus, which covers `file://`, `javascript:` and
+    // that way: `desktop::open_url` refuses anything that is not http or
+    // https before it spawns anything, which covers `file://`, `javascript:` and
     // `mailto:`. The engine has its own scheme validation
     // (`DFFlagEnableOpenUrlSchemeValidation`) and it is not relied on -- it
     // runs on the far side of this call and its lists are not visible here.
-    match cordial_plugins::urlopen::open(url) {
+    match crate::desktop::open_url(url) {
         Ok(()) => true,
         Err(e) => {
             eprintln!("[linking] openURL refused: {e}");

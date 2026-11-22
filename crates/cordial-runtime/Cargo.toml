@@ -19,34 +19,20 @@ unsafe-experiments = []
 
 [dependencies]
 cordial-linker-sys = { path = "../cordial-linker-sys" }
-cordial-plugins = { path = "../cordial-plugins" }
 # `engine::version_of`, which reads the engine's own version out of
 # `libroblox.so`. That scan lived in `load.rs`, where it was a binary's private
 # function and therefore unreachable by the updater -- which then had to report
 # that it could not tell which build was installed. One copy, in the crate that
-# needs to compare it against what Roblox has published. The dependency is new
-# only as a direct edge: this crate already pulls `cordial-update` in through
-# `cordial-shell`.
+# needs to compare it against what Roblox has published.
 cordial-update = { path = "../cordial-update" }
-# The window title, the dark-mode preference and the web view URL policy.
-cordial-shell = { path = "../cordial-shell" }
-# GDK's clipboard and monitor list, and GLib's main context for the battery
-# timer. Same version cordial-shell pins, because two versions of gtk4-rs in
-# one process would be two sets of GObject type registrations for the same C
-# types.
-gtk4 = { version = "0.11", features = ["v4_20"] }
+# flock and the kern.proc sysctls behind the profile lock (`profile_lock.rs`).
+libc = "0.2"
 ureq = "3.3.0"
 # The client-settings document is JSON and user flag overrides have to be merged
 # into it correctly. A textual splice on a 1.2 MB document is not correctness.
 serde_json = "1"
 # Assets live in the APK, which is a zip.
 zip = { version = "2", default-features = false, features = ["deflate"] }
-# The AT-SPI bridge (android::accessibility) speaks org.a11y.atspi.* directly
-# over D-Bus — see that module's own doc comment for why a hand-rolled bridge
-# was chosen over routing through cordial-shell's GTK/libadwaita widgets.
-# Same version cordial-plugins already pins, so this adds an edge to an
-# already-resolved dependency rather than a new one to fetch.
-zbus = { version = "5.18.0", features = ["blocking"] }
 # Roblox's engine detects mimalloc at runtime and logs `[DFLog::Mimalloc]
 # Mimalloc integration detected` when it finds it; libroblox.so does not link
 # it (zero `mi_` symbols in its own undefined-symbols table), so it must be

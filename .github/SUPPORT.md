@@ -18,7 +18,7 @@ Five templates, routed by shape:
 | **Bug report** | Something behaves differently from what you expected |
 | **A Roblox feature does not work** | Something Android would answer that Cordial silently does nothing for |
 | **Roblox updated and something broke** | A new Roblox build fails to load, or reaches for a symbol Cordial does not have |
-| **Feature or capability** | Something Cordial, or a plugin, should be able to do |
+| **Feature or capability** | Something Cordial should be able to do |
 | **Finding** | Something you established about the engine, including something that turned out to be wrong |
 
 There is no blank-issue option — a report without the shape one of these

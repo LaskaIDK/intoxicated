@@ -45,11 +45,7 @@
 //! prints either at any verbosity. [`Identity`]'s `Debug` reports lengths;
 //! reaching a value takes a named accessor, and the only callers are the write
 //! to the store and the hand-off to the mirrors. The store itself is
-//! [`crate::secrets`], the same one the cookie goes into: an item in
-//! `org.freedesktop.secrets` keyed by profile path, falling back to the old
-//! `0600` file with a warning where there is no secret service. It used to be
-//! that file unconditionally, and ADR-012 records why that was wrong and whose
-//! argument made it so.
+//! [`crate::secrets`], the same `0600` file store the cookie goes into.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

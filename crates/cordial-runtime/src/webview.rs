@@ -241,8 +241,7 @@ fn take_err(err: Vec<u8>) -> String {
 //
 // `native/init_params.cpp`'s `build_user_agent` is what fills
 // `InitParams.userAgent` -- the string the engine's own HTTP client sends.
-// `cordial_build_user_agent` hands the identical bytes out to Rust, so the
-// desktop web view (`cordial_shell::webview::open`) and
+// `cordial_build_user_agent` hands the identical bytes out to Rust, so
 // `NativeGLInterface.setWebviewUserAgent` (`load.rs`'s call, beside the
 // other `NativeGLInterface` calls) can present the same client the engine
 // already told the server it was, rather than a second, Rust-side
@@ -274,10 +273,10 @@ pub fn user_agent() -> Option<String> {
 
 // ------------------------------------------------------------- opening it
 //
-// Everything above this point receives the message and, until this change,
-// only measured it. What follows turns the JSON into something
-// `cordial_shell::webview::open` can act on, and names the one call site that
-// is still missing — see [`set_presenter`].
+// Everything above this point receives the message. What follows turns the
+// JSON into a request the presenter `load.rs` installs can act on (it hands
+// the URL to the browser; there is no in-client web view) -- see
+// [`set_presenter`].
 
 /// The JSON keys this build's engine uses for an `openWindow` message.
 ///
@@ -328,11 +327,7 @@ impl OpenWindowKeys {
     }
 }
 
-/// An `openWindow` request, parsed and ready to become a
-/// `cordial_shell::webview::WindowRequest` — kept as this crate's own type
-/// rather than that one directly, so [`parse_open_window`] and its tests
-/// compile without `webkitgtk6.0-devel` even when the `webview` feature is
-/// off (see `Cargo.toml`).
+/// An `openWindow` request, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWindowRequest {
     pub url: String,
@@ -347,9 +342,8 @@ pub struct OpenWindowRequest {
 /// `url` is the one field a window cannot open without, so a payload missing
 /// it — or carrying it empty — is refused outright rather than opening a
 /// blank window that says nothing about why. The three booleans default to
-/// `false` when absent, which is [`cordial_shell::webview::WindowRequest`]'s
-/// own conservative default (see that type's test): a flag the engine did not
-/// send is a flag Cordial should not invent an opinion about.
+/// `false` when absent: a flag the engine did not send is a flag Cordial
+/// should not invent an opinion about.
 pub fn parse_open_window(json: &str, keys: &OpenWindowKeys) -> Result<OpenWindowRequest, String> {
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("openWindow payload is not JSON: {e}"))?;
@@ -428,12 +422,10 @@ pub fn extract_roblosecurity(jar: &str) -> Result<String, &'static str> {
 /// [`crate::cookies::load`] already uses when there is nothing to restore.
 ///
 /// Deliberately not called from [`on_open_window`]. That callback runs on
-/// whichever thread the engine published `openWindow` from, which this crate
-/// has never established is safe to block on a Secret Service round trip
-/// (`secrets.rs`'s own `CALL_TIMEOUT` is five seconds) — reading a stored
-/// cookie belongs at the point something is about to call
-/// `cordial_shell::webview::open`, on whatever thread that turns out to be,
-/// not folded into message receipt on a thread this module does not own.
+/// whichever thread the engine published `openWindow` from, and reading a
+/// stored cookie belongs at the point something is about to open a web view
+/// with it, not folded into message receipt on a thread this module does not
+/// own.
 ///
 /// Never logs the value — only [`extract_roblosecurity`]'s error strings,
 /// which name a reason and never a byte of the cookie, are fit to print, the
@@ -548,12 +540,19 @@ static SIGNAL_JAVASCRIPT_CALLBACK_NATIVE: OnceLock<usize> = OnceLock::new();
 /// request is handed to whatever [`set_presenter`] installed rather than
 /// acted on directly here.
 ///
-/// **The URL itself is never printed**, only what
-/// `cordial_shell::webview_policy::evaluate` says about it — a scheme and a
-/// host — because a Roblox web-view URL can carry a one-time authentication
-/// ticket in its query string (`docs/analysis/webview-surface.md` §4's rule,
-/// applied here). That module needs no `webkitgtk6.0-devel` and is always
-/// compiled, so this call does not need the `webview` feature either.
+/// **The URL itself is never printed**, only its scheme and host, because a
+/// Roblox web-view URL can carry a one-time authentication ticket in its query
+/// string (`docs/analysis/webview-surface.md` §4's rule, applied here).
+fn scheme_and_host(url: &str) -> (&str, &str) {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return ("none", "none");
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Never the userinfo, which is a credential.
+    let host = authority.rsplit('@').next().unwrap_or("");
+    (scheme, host)
+}
+
 extern "C" fn on_open_window(json: *const c_char) {
     if json.is_null() {
         println!("[webview] openWindow published with a null payload");
@@ -576,14 +575,11 @@ extern "C" fn on_open_window(json: *const c_char) {
     };
     match parse_open_window(json, keys) {
         Ok(request) => {
-            let verdict = cordial_shell::webview_policy::evaluate(&request.url);
+            let (scheme, host) = scheme_and_host(&request.url);
             println!(
-                "[webview] openWindow message arrived: {} bytes, host {} (scheme {}), privileged \
-                 {}, hideHeader {}, backButtonVisible {}, showDomainAsTitle {}",
+                "[webview] openWindow message arrived: {} bytes, host {host} (scheme {scheme}), \
+                 hideHeader {}, backButtonVisible {}, showDomainAsTitle {}",
                 bytes.len(),
-                verdict.host,
-                verdict.scheme,
-                verdict.privileged_bridge_allowed,
                 request.hide_header,
                 request.back_button_visible,
                 request.show_domain_as_title,
@@ -873,11 +869,9 @@ pub fn report_window_closed() {
 
 /// Hand an approved bridge message to `WebViewProtocol.signalJavascriptCallback`.
 ///
-/// The receiving half of `cordial_shell::webview::set_bridge_sink`, wired to
-/// it by `load.rs`'s `install_webview_presenter` — see that setter's doc for
-/// the crate dependency edge that rules out the shell calling this directly,
-/// and `cordial_shell::webview::open`'s bridge handler for the policy every
-/// message has already passed before it arrives here.
+/// Nothing calls this now: its caller was the GTK web view's bridge, removed
+/// with that web view. Kept because the argument shape below is established
+/// and a future web view needs exactly this.
 ///
 /// This is the half whose absence made "pressing Join opens the game's detail
 /// page instead of joining it" look like a WebKit bug. It was not: the page's

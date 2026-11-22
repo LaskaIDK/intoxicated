@@ -1,52 +1,29 @@
 //! Layered FastFlag overrides, with provenance.
 //!
-//! Flags come from more than one place: Roblox's own settings document, the
-//! user, and — once plugins exist — any plugin that needs a flag set to do its
-//! job. Merging those into one file would be the obvious thing and it is wrong
-//! in three specific ways:
-//!
-//! * a plugin could silently overwrite a value the user chose deliberately;
-//! * uninstalling a plugin would leave its flags behind, because nothing records
-//!   which line belonged to whom;
-//! * "why is this flag set to that?" would have no answer.
-//!
-//! So each source owns its own file and they are resolved in a fixed order,
-//! recording where every effective value came from.
+//! Flags come from more than one place, and each source keeps its own values so
+//! that "why is this flag set to that?" has an answer. They are resolved in a
+//! fixed order, lowest first, recording where every effective value came from:
 //!
 //! ```text
-//! <profile>/flags.json                                user      (wins)
-//! ~/.local/share/cordial/plugins/<id>/flags.json      plugin
-//! the client-settings document from Roblox            base
+//! <profile>/flags.json                 user              (wins)
+//! CORDIAL_PERFORMANCE                  performance mode
+//! BUILTIN below                        built-in
 //! ```
 //!
 //! **The user always wins.** An explicit setting is the one thing that must not
-//! be overridable by software the user installed to do something else.
+//! be overridable by a default.
 //!
 //! **The user's file is per profile** (ADR-013). It used to be one file at
 //! `~/.config/cordial/flags.json` for the whole machine, which meant a flag set
 //! while debugging something on a test account was silently still set on the
-//! account someone actually plays — and flags are exactly the setting people
-//! change temporarily and forget. `migrate_legacy_user_file` moves an existing
-//! one in rather than leaving it to be ignored, because a launch that quietly
-//! stopped honouring overrides is indistinguishable from the overrides never
-//! having worked.
-//!
-//! A plugin's own `flags.json` stays beside its installed code, which is global
-//! — a plugin is installed once. That is a real asymmetry and it is recorded in
-//! ADR-013's open question, because an installed plugin currently contributes
-//! its flags in every profile whether or not it was granted anything there.
-//!
-//! **Plugin-against-plugin conflicts are reported, not resolved.** Two plugins
-//! wanting the same flag set differently is a real disagreement, and picking one
-//! by filesystem order would hide it. Both are named and the first-loaded wins,
-//! so the behaviour is at least deterministic and visible.
+//! account someone actually plays. `migrate_legacy_user_file` moves an existing
+//! one in rather than leaving it to be ignored. The file's format lives in
+//! [`crate::flag_file`].
 //!
 //! One property matters to anything built on this, and it is not obvious:
-//! `FFlag`, `FInt` and `FString` are read once during engine startup, so a
-//! plugin can only influence them if its flags are resolved *before the process
-//! starts*. Only the `DFFlag`/`DFInt`/`DFString` family is re-read while the
-//! client runs. A plugin loaded on demand, part-way through a session, cannot
-//! change a startup flag no matter what it writes.
+//! `FFlag`, `FInt` and `FString` are read once during engine startup, so they
+//! must be resolved *before the engine starts*. Only the `DFFlag`/`DFInt`/
+//! `DFString` family is re-read while the client runs.
 //!
 //! **Being re-read is a cost, not a capability, and this paragraph used to read
 //! as though it were the other way round.** The engine fetches Roblox's settings
@@ -66,8 +43,6 @@ use std::path::{Path, PathBuf};
 pub enum Source {
     /// The user's own `flags.json`.
     User,
-    /// A plugin, by its directory name.
-    Plugin(String),
     /// Cordial's own defaults, below every other layer.
     Builtin,
     /// The engine worker-pool flags the chosen [`Performance`] mode asks for.
@@ -76,8 +51,8 @@ pub enum Source {
     /// because the two answer different questions and the report is read to
     /// find out why a flag has the value it has. `Builtin` means "Cordial
     /// always sets this"; this means "you chose a mode in Settings and it set
-    /// this". Sitting immediately above `Builtin` and below every plugin, it
-    /// is a default a plugin or the user may still overrule -- which is right
+    /// this". Sitting immediately above `Builtin` and below the user, it is a
+    /// default the user may still overrule -- which is right
     /// for a mode whose tables nothing on this project's hardware has
     /// measured.
     Performance,
@@ -87,7 +62,6 @@ impl Source {
     pub fn describe(&self) -> String {
         match self {
             Source::User => "user".into(),
-            Source::Plugin(id) => format!("plugin:{id}"),
             Source::Builtin => "built-in".into(),
             Source::Performance => "performance mode".into(),
         }
@@ -205,9 +179,7 @@ pub fn resolve(layers: Vec<Layer>) -> BTreeMap<String, Resolved> {
 /// it makes one file serve every profile — so it is a development switch, not a
 /// supported arrangement.
 pub fn user_path_in(profile_dir: &Path) -> PathBuf {
-    // Delegated so the settings window, which cannot depend on this crate, can
-    // name the identical file. See `cordial_plugins::flag_document::path_in`.
-    cordial_plugins::flag_document::path_in(profile_dir)
+    crate::flag_file::path_in(profile_dir)
 }
 
 /// The user's overrides file for the profile this instance is running.
@@ -222,8 +194,8 @@ pub fn legacy_user_path() -> PathBuf {
 
 /// Move a pre-existing global overrides file into `profile_dir`, once.
 ///
-/// Same guard and the same reasoning as `profile::migrate_legacy_layout` and
-/// `cordial_plugins::grants::migrate_legacy_into`: only when the old file
+/// Same guard and the same reasoning as `profile::migrate_legacy_layout`: only
+/// when the old file
 /// exists and the new one does not, so it can never overwrite overrides already
 /// made in this profile. Moved rather than copied, and into whichever profile
 /// first goes looking, because there is no record of which profile a global
@@ -260,128 +232,20 @@ pub fn migrate_legacy_user_file(profile_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The **writable** plugin directory: where a plugin's own overrides live, one
-/// subdirectory per plugin id. A plugin owns its file and nothing else writes
-/// to it, so removing the plugin removes its flags.
-///
-/// This is the user's directory specifically, and the write path uses it
-/// directly rather than searching — [`plugin_dirs`] is for *discovery*, and its
-/// first entry is read-only.
-pub fn plugin_dir() -> PathBuf {
-    std::env::var_os("CORDIAL_PLUGIN_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir().join("cordial/plugins"))
-}
-
-/// Where first-party plugins ship, read-only, installed alongside the binary.
-///
-/// Delegates to [`cordial_plugins::manifest::system_plugin_root`], which is now
-/// the single definition: the settings window has to list built-in plugins
-/// beside user ones, and it reaches `cordial-plugins` rather than this crate.
-/// This wrapper stays so the two-tier search path below still reads as one
-/// idea in one place.
-pub fn system_plugin_dir() -> PathBuf {
-    cordial_plugins::manifest::system_plugin_root()
-}
-
-/// Every directory plugins are discovered from, **system first**.
-///
-/// The same two-tier arrangement GNOME Shell shows as "System Extensions" and
-/// "User-Installed Extensions", and Flatpak as system and user installations.
-///
-/// **A user plugin may not shadow a first-party one, and this is deliberate.**
-/// The usual XDG convention lets the user directory win, but a first-party
-/// plugin ships a trusted opinion — the built-in web-view interceptor decides
-/// that a Studio link means the software centre — and a same-id directory in a
-/// writable location silently replacing that is an impersonation route, not a
-/// customisation. So on a collision the system copy is used and the conflict is
-/// **reported by name** rather than resolved quietly. See [`collect`].
-///
-/// Disabling a first-party plugin is a different thing and is built:
-/// `cordial_plugins::enablement` records it per profile, the settings window
-/// has a switch for every plugin in both tiers plus a master one, and
-/// [`collect`] below skips a disabled plugin's layer. Refusing to shadow was
-/// never a substitute for that, and no longer has to be.
-pub fn plugin_dirs() -> Vec<PathBuf> {
-    vec![system_plugin_dir(), plugin_dir()]
-}
-
-/// How large one plugin's own `flags.json` may grow.
-///
-/// Nothing here validates the *keys* a plugin sends — only Roblox's own C++
-/// knows which FastFlag names are real, and an unrecognised one simply
-/// resolves to nothing, harmlessly. The size cap exists for the reason
-/// `settings.rs`'s does: an ordinary bug that keeps appending values must not
-/// be able to fill a plugin's directory silently just because nothing else
-/// was watching.
-const MAX_PLUGIN_FLAGS_BYTES: usize = 256 * 1024;
-
-/// Replace plugin `id`'s own `flags.json` with `values` — the effect behind
-/// the `flags.write` capability (`plugin_host.rs`'s `dispatch`).
-///
-/// A whole-document replace, not a merge, for the same reason
-/// `settings::Store::write` is: a plugin is the only writer of its own file,
-/// so it always knows the complete set it means to leave in place, and a
-/// merge would give it no way to withdraw a flag it has stopped wanting
-/// overridden. Written to a sibling file and renamed in — the same
-/// atomic-write shape every other per-plugin document in this project
-/// uses — so a process killed mid-write leaves the previous, valid document
-/// rather than one `read_layer` has to report and skip.
-///
-/// Takes effect at the **next launch only**: `FFlag`/`FInt`/`FString` are
-/// read once during `nativeInitClientSettings`, and this file is one layer
-/// `collect` reads before the engine process starts (see the module note) —
-/// there is no live effect here to have, which is the whole reason
-/// `flags.write` and `flags.write.dynamic` are two capabilities rather than
-/// one (ADR-005).
-pub fn write_plugin_layer(id: &str, values: &BTreeMap<String, String>) -> Result<(), String> {
-    if !cordial_plugins::manifest::is_valid_id(id) {
-        return Err(format!("{id:?} is not a usable plugin id"));
-    }
-    let text = serde_json::to_string_pretty(values).map_err(|e| e.to_string())?;
-    if text.len() > MAX_PLUGIN_FLAGS_BYTES {
-        return Err(format!(
-            "{} bytes of flags is more than the {MAX_PLUGIN_FLAGS_BYTES} byte limit",
-            text.len()
-        ));
-    }
-    let dir = plugin_dir().join(id);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join("flags.json");
-    let tmp = path.with_extension("json.new");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Parse the text of a user flags document, the way [`read_layer`] would.
-///
-/// Delegates to [`cordial_plugins::flag_document::parse`], which is where the
-/// format lives so that the settings window can use the identical rule --
-/// `cordial-runtime` depends on `cordial-shell`, so the window cannot depend
-/// back on this crate. That module's header has the argument in full; the
-/// short version is that two implementations of "is this document valid" is
-/// how a window comes to say "Saved 40 flags" about a file the client then
-/// ignores.
+/// Parse the text of a user flags document. See [`crate::flag_file::parse`].
 pub fn parse_user_text(text: &str) -> Result<BTreeMap<String, String>, String> {
-    cordial_plugins::flag_document::parse(text)
+    crate::flag_file::parse(text)
 }
 
 /// Replace the user's own `flags.json` for `profile_dir`.
 pub fn write_user_layer(profile_dir: &Path, values: &BTreeMap<String, String>) -> Result<(), String> {
-    cordial_plugins::flag_document::write(&user_path_in(profile_dir), values)
+    crate::flag_file::write(&user_path_in(profile_dir), values)
 }
 
 fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(std::env::temp_dir)
-}
-
-fn data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(std::env::temp_dir)
 }
 
@@ -422,10 +286,10 @@ fn data_dir() -> PathBuf {
 /// something measured on this project's own hardware, not something read off
 /// another project's commit title.
 ///
-/// The flag itself still works through the ordinary layers — a user or plugin
-/// can set it in `flags.json` — so nothing is lost except the default.
+/// The flag itself still works through the ordinary layers (the user can set
+/// it in `flags.json`), so nothing is lost except the default.
 ///
-/// ## The one entry, and why it is Cordial's rather than a plugin's
+/// ## The one entry
 ///
 /// `FFlagUserLaunchedWithBloxstrap` is how a game finds out that the launcher
 /// it is running under implements BloxstrapRPC. An experience reads it with
@@ -440,17 +304,6 @@ fn data_dir() -> PathBuf {
 /// assumed — `client_settings`'s own call table records
 /// `{"applicationSettings":{"FFlagNotARealFlag":"True"}}` returning `0`, so
 /// the engine takes names it does not define.
-///
-/// **This belongs to Cordial and not to `discord-presence`.** The claim is
-/// about the launcher, and it is Cordial's runtime that makes it true:
-/// `bloxstrap_rpc` parses the protocol and `game_log` publishes
-/// `cordial/game.presence` to whatever is listening, with no presence plugin
-/// involved. Putting it in a plugin would mean a capability of the runtime
-/// switching off when an unrelated plugin was disabled, two presence plugins
-/// each setting it, and `discord-presence` needing `flags.write` for something
-/// outside what it does -- ADR-007 brokers *effects*, and "tell games this
-/// launcher speaks a protocol" is not a presence effect. `hide-gui` sets a
-/// flag because that flag is its entire feature; this one is not.
 ///
 /// **The name is a small lie and worth saying so.** Cordial is not Bloxstrap.
 /// The flag is a de-facto protocol handshake that happens to be named after
@@ -547,15 +400,12 @@ pub fn performance_flags(mode: Performance, physical_cores: usize) -> Vec<(Strin
     }
 }
 
-/// The environment variable the shell sets to choose a [`Performance`] mode.
+/// The environment variable that chooses a [`Performance`] mode.
 ///
 /// Named and passed the same way [`DEVICE_PROFILE_ENV`] and `CORDIAL_GRAPHICS`
 /// are, and for the same reason all three are environment rather than a file:
 /// `FInt`/`FFlag` overrides are read once during engine startup, so the mode
-/// has to be settled before the process starts. `crates/cordial-shell`'s
-/// `launch.rs` sets it, and omits it entirely for the default -- an absent
-/// variable is what leaves a plugin room to have an opinion, which is the
-/// argument that block already makes about `CORDIAL_GRAPHICS`.
+/// has to be settled before the process starts. Absent means the default.
 pub const PERFORMANCE_ENV: &str = "CORDIAL_PERFORMANCE";
 
 impl Performance {
@@ -658,72 +508,17 @@ fn builtin_layer() -> Layer {
 }
 
 /// Every layer, in precedence order: Cordial's own defaults first so anything
-/// can overrule them, then plugins (alphabetically, so the outcome does not
-/// depend on directory iteration order), then the user.
+/// can overrule them, then the performance mode, then the user.
 pub fn collect() -> Vec<Layer> {
     // The move happens here because this is the one path every reader of the
-    // user's overrides goes through, and the runtime has no single startup hook
-    // that a launcher-started client and a hand-started one both pass. Once per
-    // process: `collect` runs again for every `flags.list` a plugin makes, and
-    // re-stating a file that has already moved on each of those is noise in a
-    // log people read.
+    // user's overrides goes through. Once per process, so a file that has
+    // already moved is not re-stated in the log.
     static MIGRATED: std::sync::Once = std::sync::Once::new();
     MIGRATED.call_once(|| {
         migrate_legacy_user_file(&crate::profile::active());
     });
 
     let mut layers = vec![builtin_layer(), performance_layer()];
-
-    // System first, so a first-party id is claimed before the user directory is
-    // read and a same-id user directory cannot take it. Sorted within each root
-    // so the outcome does not depend on directory iteration order.
-    let mut seen: std::collections::BTreeMap<String, PathBuf> = Default::default();
-    for root in plugin_dirs() {
-        let mut ids: Vec<String> = std::fs::read_dir(&root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect();
-        ids.sort();
-        for id in ids {
-            if let Some(kept) = seen.get(&id) {
-                // Loud, and naming both paths, because the quiet version of
-                // this is indistinguishable from the plugin simply working.
-                println!(
-                    "  plugins: ignoring {} because the id {id} is already \
-                     provided by {} -- a user plugin may not replace a \
-                     first-party one, only be disabled",
-                    root.join(&id).display(),
-                    kept.display()
-                );
-                continue;
-            }
-            seen.insert(id, root.clone());
-        }
-    }
-
-    // A plugin switched off in Settings contributes no flags either. This was
-    // the half the disable switch did not cover: `plugin_host::start_all`
-    // consulted `enablement` and refused to spawn the process, while this
-    // function went on reading the same plugin's `flags.json` and handing its
-    // overrides to the engine -- so "off" meant "its code does not run, but its
-    // opinions about the renderer still do". Nobody looking at the switch could
-    // have guessed that, which makes it the same class of defect as a stub that
-    // reports success.
-    let profile = crate::profile::active();
-    for (id, root) in seen {
-        if !cordial_plugins::enablement::is_enabled(&profile, &id) {
-            println!("  plugins: {id} is switched off; its flags.json is not read");
-            continue;
-        }
-        let path = root.join(&id).join("flags.json");
-        if let Some(layer) = read_layer(&path, Source::Plugin(id)) {
-            layers.push(layer);
-        }
-    }
-
     if let Some(layer) = read_layer(&user_path(), Source::User) {
         layers.push(layer);
     }
@@ -946,15 +741,9 @@ pub(crate) mod tests {
     }
     use super::*;
 
-    /// **What the editor writes, the loader reads back identically.**
-    ///
-    /// The one test that has to live here rather than beside the parser in
-    /// `cordial_plugins::flag_document`: it spans both crates. The window
-    /// validates and writes through that module; the client reads through
-    /// `read_layer` in this one. Nothing else asserts that those two agree,
-    /// and them disagreeing is the failure the shared module exists to stop --
-    /// a page that says "Saved 40 flags" about a file the client then reports
-    /// as malformed and ignores.
+    /// **What `flag_file` writes, the loader reads back identically.** The
+    /// writer and `read_layer` are two readings of one format, and nothing else
+    /// asserts that they agree.
     #[test]
     fn a_written_document_round_trips_through_the_loader() {
         let dir = std::env::temp_dir().join(format!("cordial-flags-rt-{}", std::process::id()));
@@ -1001,9 +790,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_user_beats_a_plugin() {
+    fn the_user_beats_a_default() {
         let r = resolve(vec![
-            layer(Source::Plugin("fps".into()), &[("DFFlagX", "false")]),
+            layer(Source::Builtin, &[("DFFlagX", "false")]),
             layer(Source::User, &[("DFFlagX", "true")]),
         ]);
         assert_eq!(r["DFFlagX"].value, "true");
@@ -1013,25 +802,14 @@ pub(crate) mod tests {
     #[test]
     fn a_losing_value_is_kept_so_the_conflict_can_be_explained() {
         let r = resolve(vec![
-            layer(Source::Plugin("fps".into()), &[("DFFlagX", "false")]),
+            layer(Source::Builtin, &[("DFFlagX", "false")]),
+            layer(Source::Performance, &[("DFFlagX", "1")]),
             layer(Source::User, &[("DFFlagX", "true")]),
         ]);
         assert_eq!(
             r["DFFlagX"].overridden,
-            vec![(Source::Plugin("fps".into()), "false".to_string())]
+            vec![(Source::Builtin, "false".to_string()), (Source::Performance, "1".to_string())]
         );
-    }
-
-    #[test]
-    fn two_plugins_disagreeing_is_recorded_not_hidden() {
-        let r = resolve(vec![
-            layer(Source::Plugin("a".into()), &[("FIntQ", "1")]),
-            layer(Source::Plugin("b".into()), &[("FIntQ", "2")]),
-        ]);
-        // Deterministic — later layer wins — but the disagreement survives.
-        assert_eq!(r["FIntQ"].value, "2");
-        assert_eq!(r["FIntQ"].overridden.len(), 1);
-        assert_eq!(r["FIntQ"].overridden[0].0, Source::Plugin("a".into()));
     }
 
     #[test]
@@ -1091,11 +869,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_users_flag_file_beats_a_plugin_asking_for_the_other_identity() {
-        // Same precedence rule as everything else in this module: the user's
-        // own choice is the one thing a plugin must not override.
+    fn the_users_flag_file_beats_a_default_identity() {
         let resolved = resolve(vec![
-            layer(Source::Plugin("fps".into()), &[(DEVICE_PROFILE_KEY, "pc-windows-11")]),
+            layer(Source::Builtin, &[(DEVICE_PROFILE_KEY, "pc-windows-11")]),
             layer(Source::User, &[(DEVICE_PROFILE_KEY, "android-tablet")]),
         ]);
         assert_eq!(device_profile_from_resolved(&resolved), Some(DeviceProfile::AndroidTablet));
@@ -1128,16 +904,11 @@ pub(crate) mod tests {
         std::env::remove_var(DEVICE_PROFILE_ENV);
     }
 
-    /// `XDG_CONFIG_HOME`, `CORDIAL_FLAGS` and `CORDIAL_PLUGIN_DIR` are
-    /// process-wide, and cargo runs these in parallel threads of one process.
-    /// Same reasoning as `profile`'s own test mutex, which records that the
-    /// unserialised version passed anyway on its first run.
-    ///
-    /// `pub(crate)` so `plugin_host.rs`'s tests can take the same lock before
-    /// touching `CORDIAL_PLUGIN_DIR` themselves — two module-local mutexes
-    /// guarding one process-wide variable would not actually exclude each
-    /// other, which is the flake this is written to avoid rather than repeat.
-    pub(crate) static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// `XDG_CONFIG_HOME` and `CORDIAL_FLAGS` are process-wide, and cargo runs
+    /// these in parallel threads of one process. Same reasoning as `profile`'s
+    /// own test mutex, which records that the unserialised version passed
+    /// anyway on its first run.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn scratch(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
         let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -1200,117 +971,6 @@ pub(crate) mod tests {
         let layer = read_layer(&user_path_in(&profile), Source::User).unwrap();
         assert_eq!(layer.values["FIntQ"], "1", "the profile's own file must win");
         assert!(legacy.exists(), "and the old file is left untouched");
-    }
-
-    fn scratch_plugin_dir(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
-        let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("cordial-flags-plugin-write-test-{tag}"));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::env::set_var("CORDIAL_PLUGIN_DIR", &root);
-        (root, guard)
-    }
-
-    #[test]
-    fn a_plugin_can_write_its_own_flags_layer_and_read_it_back() {
-        let (root, _g) = scratch_plugin_dir("roundtrip");
-        let values: BTreeMap<String, String> =
-            [("FFlagFoo".to_string(), "true".to_string())].into_iter().collect();
-        write_plugin_layer("tuner", &values).unwrap();
-
-        let layer = read_layer(&root.join("tuner/flags.json"), Source::Plugin("tuner".into()))
-            .expect("the written file should read back");
-        assert_eq!(layer.values["FFlagFoo"], "true");
-    }
-
-    #[test]
-    fn writing_a_plugins_flags_replaces_rather_than_merges() {
-        // The plugin is the only writer of its own file, so it must be able
-        // to drop a flag it has stopped wanting overridden — a merge would
-        // leave it there with nothing able to remove it.
-        let (root, _g) = scratch_plugin_dir("replace");
-        let first: BTreeMap<String, String> =
-            [("FFlagA".to_string(), "true".to_string()), ("FFlagStale".to_string(), "true".to_string())]
-                .into_iter()
-                .collect();
-        write_plugin_layer("tuner", &first).unwrap();
-        let second: BTreeMap<String, String> = [("FFlagA".to_string(), "false".to_string())].into_iter().collect();
-        write_plugin_layer("tuner", &second).unwrap();
-
-        let layer = read_layer(&root.join("tuner/flags.json"), Source::Plugin("tuner".into())).unwrap();
-        assert_eq!(layer.values["FFlagA"], "false");
-        assert!(layer.values.get("FFlagStale").is_none(), "{:?}", layer.values);
-    }
-
-    #[test]
-    fn a_plugin_id_that_is_not_valid_is_refused_rather_than_used_as_a_path() {
-        let (_root, _g) = scratch_plugin_dir("bad-id");
-        let values = BTreeMap::new();
-        for bad in ["..", "../../etc", "a/b", "/etc/passwd"] {
-            assert!(write_plugin_layer(bad, &values).is_err(), "{bad:?} should be refused");
-        }
-    }
-
-    #[test]
-    fn an_oversized_flags_layer_is_refused() {
-        let (_root, _g) = scratch_plugin_dir("oversized");
-        let huge: BTreeMap<String, String> =
-            [("FFlagHuge".to_string(), "x".repeat(MAX_PLUGIN_FLAGS_BYTES + 1))].into_iter().collect();
-        assert!(write_plugin_layer("tuner", &huge).is_err());
-    }
-
-    #[test]
-    fn one_plugins_write_does_not_touch_another_plugins_flags_json() {
-        let (root, _g) = scratch_plugin_dir("isolation");
-        let a: BTreeMap<String, String> = [("FFlagA".to_string(), "true".to_string())].into_iter().collect();
-        let b: BTreeMap<String, String> = [("FFlagB".to_string(), "true".to_string())].into_iter().collect();
-        write_plugin_layer("plugin-a", &a).unwrap();
-        write_plugin_layer("plugin-b", &b).unwrap();
-
-        let layer_a = read_layer(&root.join("plugin-a/flags.json"), Source::Plugin("plugin-a".into())).unwrap();
-        let layer_b = read_layer(&root.join("plugin-b/flags.json"), Source::Plugin("plugin-b".into())).unwrap();
-        assert!(layer_a.values.get("FFlagB").is_none());
-        assert!(layer_b.values.get("FFlagA").is_none());
-    }
-
-    /// A user plugin may not take an id a first-party plugin already provides.
-    ///
-    /// The failure guarded here is not a wrong flag value; it is a plugin the
-    /// user did not install answering as one they trust. Cordial ships the
-    /// web-view interceptor that decides a Studio link means the software
-    /// centre, and a same-id directory in a writable location must not become
-    /// that. Disabling a first-party plugin stays a separate, legitimate thing.
-    #[test]
-    fn a_user_plugin_cannot_shadow_a_first_party_id() {
-        let (root, _g) = scratch("shadow");
-        let sys = root.join("sys");
-        let usr = root.join("usr");
-        std::fs::create_dir_all(sys.join("studio-links")).unwrap();
-        std::fs::create_dir_all(usr.join("studio-links")).unwrap();
-        std::fs::create_dir_all(usr.join("mine")).unwrap();
-        std::fs::write(sys.join("studio-links/flags.json"), r#"{"FFlagFirstParty":"true"}"#)
-            .unwrap();
-        std::fs::write(usr.join("studio-links/flags.json"), r#"{"FFlagImposter":"true"}"#)
-            .unwrap();
-        std::fs::write(usr.join("mine/flags.json"), r#"{"FFlagMine":"true"}"#).unwrap();
-        // SAFETY: `scratch` holds the lock these tests share for process env.
-        unsafe {
-            std::env::set_var("CORDIAL_SYSTEM_PLUGIN_DIR", &sys);
-            std::env::set_var("CORDIAL_PLUGIN_DIR", &usr);
-        }
-
-        let resolved = resolve(collect());
-
-        unsafe {
-            std::env::remove_var("CORDIAL_SYSTEM_PLUGIN_DIR");
-            std::env::remove_var("CORDIAL_PLUGIN_DIR");
-        }
-        assert!(resolved.contains_key("FFlagFirstParty"), "the system plugin should load");
-        assert!(
-            !resolved.contains_key("FFlagImposter"),
-            "a user plugin must not take a first-party id"
-        );
-        assert!(resolved.contains_key("FFlagMine"), "a user plugin with its own id still loads");
     }
 
 }

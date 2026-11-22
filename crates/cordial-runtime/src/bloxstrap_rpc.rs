@@ -245,10 +245,9 @@ impl Presence {
                     map.insert(id_key.into(), serde_json::json!(""));
                 }
                 Slot::Value(image) => {
-                    // The key, not the id: `presence` looks pictures up by a
-                    // token Cordial issued rather than accepting anything a
-                    // plugin composes. `crate::roblox_api::asset_key` mints it.
-                    map.insert(id_key.into(), serde_json::json!(crate::roblox_api::asset_key(&image.asset_id)));
+                    // A key rather than the bare id, prefixed so an asset id
+                    // can never be mistaken for a universe id.
+                    map.insert(id_key.into(), serde_json::json!(format!("a{}", image.asset_id)));
                     if let Some(hover) = &image.hover_text {
                         map.insert(text_key.into(), serde_json::json!(hover));
                     }

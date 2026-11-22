@@ -93,7 +93,7 @@ path?" questions; `CORDIAL_TRACE_PATHS=1` can.
 ## Things that are permanently out of scope
 
 **No in-process code execution against the Roblox process.** No hooking, no
-memory patching, no injected script environment, and no API by which a plugin
+memory patching, no injected script environment, and no API by which anything
 could request one. Not disabled — *absent*, so there is no primitive in the
 binary to extract or re-enable in a fork. See
 [ADR-001](docs/adr/ADR-001-in-process-hooking.md).
@@ -106,10 +106,9 @@ is the mechanism behind wallhacks. That reasoning did not survive checking — a
 Roblox part is geometry with a `BasePart` colour and material, so a transparent
 material texture gives a differently shaded surface rather than a see-through
 one, and both Sober and Bloxstrap ship exactly this feature in the open. They are
-now supported, non-destructively and off by default: see
-[ADR-010](docs/adr/ADR-010-plugin-asset-overlays.md), which supersedes
-[ADR-004](docs/adr/ADR-004-plugin-asset-overrides.md). What remains refused is
-in-process injection, which is a different primitive.
+now supported, non-destructively and off by default, from the user's own
+overlay directory (`crates/cordial-runtime/src/android/asset.rs`). What remains
+refused is in-process injection, which is a different primitive.
 
 Also out: client-side integrity flags or watermarks, and
 obfuscation-as-security.
@@ -149,18 +148,8 @@ it.
 
 ## Practical
 
-Besides Clang, `crates/cordial-shell` (the core shell — window, chooser,
-minimal settings; see [ADR-002](docs/adr/ADR-002-core-shell-and-ui-handoff.md)
-and [ADR-011](docs/adr/ADR-011-wayland-and-libadwaita.md)) needs GTK4 ≥ 4.10
-and libadwaita ≥ 1.4 development headers on `PKG_CONFIG_PATH`, because
-`gtk4-sys`/`libadwaita-sys` link against the system libraries rather than
-vendoring them:
-
-```bash
-sudo dnf install gtk4-devel libadwaita-devel      # Fedora
-sudo apt install libgtk-4-dev libadwaita-1-dev    # Debian/Ubuntu
-sudo pacman -S gtk4 libadwaita                    # Arch
-```
+The build needs Clang and nothing from GTK: the client window is plain Xlib
+and nothing in the workspace links GTK, GLib or libadwaita any more.
 
 ```bash
 git clone --recursive https://github.com/luohoa97/cordial
@@ -176,9 +165,9 @@ here is why" is welcome and will be reviewed. It is not a lesser contribution an
 you do not need to apologise for it — that assumption has already cost this
 project one perfectly good patch from someone who made it.
 
-This matters more here than in most repositories. The build wants Clang, GTK4,
-libadwaita and, for the web view, `webkitgtk6.0-devel`, and an immutable or
-sandboxed host will not give you those without layering packages and rebooting.
+This matters more here than in most repositories. The build wants Clang and a
+handful of native libraries, and an immutable or sandboxed host will not give
+you those without layering packages and rebooting.
 If that is your situation, say so in the pull request and a maintainer will run
 the suite for you.
 

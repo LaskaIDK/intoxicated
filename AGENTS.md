@@ -12,8 +12,8 @@ platform.
 ## The development control socket
 
 `CORDIAL_DEV_CONTROL=1` makes the client listen on a socket in its profile
-directory (`crates/cordial-runtime/src/devctl.rs`); `just dev` and `just client`
-turn it on by default. It drives Cordial's own input entry points and reads
+directory (`crates/cordial-runtime/src/devctl.rs`); `just client` turns it on by
+default. It drives Cordial's own input entry points and reads
 frames out of Cordial's own Vulkan swapchain, so it is unaffected by occlusion
 or by another window covering the client. Never synthesise input at the
 compositor; see the caution near the end of this file.
@@ -58,7 +58,7 @@ the diagnostics for each.
 |---|---|---|
 | A new Roblox build fails to load, or needs symbols we lack | `roblox_update.yml` | `cannot locate symbol` at load, or a called stub on exit |
 | An Android expectation is unanswered, so a feature silently does nothing | `broken_feature.yml` | `Constructed Unresolved symbol` in the jnivm log; audio is the live example |
-| Something Cordial or a plugin should be able to do | `feature.yml` | No engine call is involved |
+| Something Cordial should be able to do | `feature.yml` | No engine call is involved |
 | Cordial misbehaves at something it already does | `bug_report.yml` | It used to work, or clearly should |
 | You established or disproved something | `finding.yml` | The output is knowledge, not code |
 
@@ -86,10 +86,9 @@ that is the pattern. Reporting failure keeps the gap where someone can find it.
 ## Permanently out of scope
 
 **No in-process code execution against the Roblox process.** No hooking, no
-memory patching, no injected script environment, and no API by which a plugin
+memory patching, no injected script environment, and no API by which anything
 could request one. Not disabled — *absent*, so there is no primitive to extract
-or re-enable in a fork. [ADR-001](docs/adr/ADR-001-in-process-hooking.md),
-[ADR-003](docs/adr/ADR-003-plugin-isolation.md).
+or re-enable in a fork. [ADR-001](docs/adr/ADR-001-in-process-hooking.md).
 
 **No Roblox code, ever.** No APK, asset, or decompiled material committed,
 vendored, or pasted into an issue. Observing a running binary is fine and is how
@@ -100,26 +99,20 @@ it is what you take away. Any `decompiled/` directory is off-limits.
 
 **No client-side integrity flags, watermarks, or obfuscation-as-security.**
 
-Asset overlays **are** in scope, non-destructively and off by default
-([ADR-010](docs/adr/ADR-010-plugin-asset-overlays.md), superseding ADR-004).
+Asset overlays **are** in scope, non-destructively and off by default, from
+the user's own overlay directory (`android/asset.rs`).
 
-## Plugin capabilities expose effects, not channels
-
-A plugin never receives a socket, a D-Bus connection, or a file descriptor.
-Cordial holds the permission and performs the effect; the plugin sends a payload.
-`presence.set` takes a presence structure and Cordial owns the Discord socket.
-
-A broker should be a payload type and an effect. If a proposed capability needs a
-design document, it is too broad and wants splitting.
-[ADR-007](docs/adr/ADR-007-host-resources-are-brokered.md).
+**There is no plugin system.** It was removed with `cordial-plugins`; so were
+the GTK shell (`cordial-shell`), the AT-SPI bridge and the keyring backend.
+Do not bring any of them back as a side effect of something else.
 
 ## The ADRs are the decision record
 
 `docs/adr/` records what was decided and why, including reversals. Before
 proposing something that contradicts one, read it.
 
-**Arguing with an ADR is welcome and expected** — ADR-004 was reversed exactly
-that way, by someone pointing out the reasoning did not hold. What is not
+**Arguing with an ADR is welcome and expected**: the old asset-override ADR was
+reversed exactly that way, by someone pointing out the reasoning did not hold. What is not
 acceptable is quietly contradicting one in code. If a change makes an ADR wrong,
 update the ADR in the same change, and mark the old one superseded rather than
 deleting its reasoning.
@@ -193,7 +186,6 @@ Where the user-facing writing lives, and who it is for:
 | | For |
 |---|---|
 | `README.md` | Somebody deciding whether to install it, and then installing it |
-| `docs/plugin-api.md` | Somebody writing a plugin |
 | `docs/adr/` | Somebody about to contradict a decision |
 | `docs/analysis/`, `docs/NEXT.md` | Somebody continuing an investigation |
 | Release notes in `docs/releases/` | Somebody who just installed it and hit something |
@@ -265,10 +257,11 @@ gives 49.4 even in fullscreen at four times the pixels.
 
 ## Say which build you are talking about
 
-The window title is `Cordial <version> (<commit>)` -- the version from
+The window title is `Intoxicated <version> (<commit>)` -- the version from
 `Cargo.toml` and the commit from `git rev-parse --short=9`, stamped at compile
-time by `crates/cordial-shell/build.rs`. A release reads `Cordial 0.11.0
-(0fdbb4425)`; a build from a source drop with no git reads `Cordial 0.11.0`.
+time by `crates/cordial-runtime/build.rs` (`CORDIAL_GIT_SHA` overrides it for a
+build with no `.git`). It reads `Intoxicated 0.13.2 (e1f183f00)`; a build from a
+source drop with no git reads `Intoxicated 0.13.2`.
 
 **This used to be `git describe --tags --always --dirty`, and that was wrong.**
 The version and the commit are two facts, not two spellings of one: a tree whose
@@ -278,14 +271,11 @@ User-Agent `cordial-update` builds from `CARGO_PKG_VERSION`. Two numbers that
 can disagree eventually do. `Cargo.toml` is the version, it compares as semver,
 and it survives a tarball, an AUR source package and the Flatpak's `type: dir`
 source -- none of which has a usable `.git`. See
-`crates/cordial-shell/src/version.rs`; a CI gate refuses a tag that disagrees
-with the manifest.
+`crates/cordial-runtime/src/desktop.rs`.
 
 **`-dirty` on the commit means the binary was built from a tree with
 uncommitted changes.** It rides on the commit now rather than the version, which
-is where it belonged. Quote the full string in any report -- or better, the
-whole block from `cordial --diagnostics`, which carries it along with the
-distribution and how Cordial was installed. A build made from a working tree several
+is where it belonged. Quote the full string in any report. A build made from a working tree several
 agents were editing is otherwise indistinguishable from a committed one, which
 cost an afternoon of chasing an input regression nobody could attribute to a
 tree.
@@ -398,7 +388,8 @@ and hands it back by exiting, however it exits.
 
 **So expect to start being refused where you were not.** A second client on the
 same profile now stops with `profile "default" is already open in another
-Cordial client`, names the process holding it, and exits 3. That is the lock
+client`, names the process holding it (found through `kern.proc`), and exits 3.
+The lock is `crates/cordial-runtime/src/profile_lock.rs`. That is the lock
 working, not a regression — but everyone here has been running several clients
 against `default` without knowing it was unprotected, so the habit breaks
 before the message is read.
@@ -411,7 +402,7 @@ working on:
 XDG_DATA_HOME=~/.cache/cordial-agent-<yours> just client --run 30
 ```
 
-Both the shell's profile root and the client's data directory derive from
+The profile root and the client's data directory both derive from
 `XDG_DATA_HOME`, so that redirects the lot. Use a path on disk — `/tmp` is tmpfs
 and comes out of RAM — and delete it when you are done. `CORDIAL_PROFILE_ROOT`
 redirects `profile.rs` only, which is what the unit tests use; it does **not**

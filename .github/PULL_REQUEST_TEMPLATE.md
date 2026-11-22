@@ -26,8 +26,6 @@ can carry.
 - [ ] No in-process hooking, script execution, or memory access is added
 - [ ] Nothing here came from a decompiler, and no Roblox code, assets or APK
       contents are included
-- [ ] If this adds a plugin capability, it exposes an *effect* and not a channel
-      ([ADR-007](../docs/adr/ADR-007-host-resources-are-brokered.md))
 - [ ] If this contradicts an ADR, the ADR is updated in the same change rather
       than left stale
 

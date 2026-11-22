@@ -3,8 +3,6 @@ resolver = "2"
 members = [
     "crates/cordial-linker-sys",
     "crates/cordial-runtime",
-    "crates/cordial-plugins",
-    "crates/cordial-shell",
     "crates/cordial-update",
     "crates/intoxicated-fetch",
 ]

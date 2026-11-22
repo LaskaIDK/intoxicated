@@ -12,15 +12,8 @@ method is that claims are verified by running them.
 
 ## What counts
 
-Cordial runs a large proprietary binary inside a runtime it supplies, and hosts
-plugins alongside it. In scope:
+Cordial runs a large proprietary binary inside a runtime it supplies. In scope:
 
-- **Sandbox escape from a plugin** — a plugin reaching Cordial's memory, the
-  Roblox process, or the host beyond its granted capabilities. Plugins are
-  isolated by process ([ADR-003](docs/adr/ADR-003-plugin-isolation.md)); a way
-  around that is the most serious class of bug here.
-- **Capability broker bypass** — obtaining an effect without the capability that
-  should gate it.
 - **Anything in the runtime that lets untrusted content reach the host** — path
   traversal out of the asset tree, the `/system` redirect
   (`native/system_paths.cpp`) resolving somewhere it should not, or the flag
@@ -37,10 +30,8 @@ plugins alongside it. In scope:
 - **The ban risk from using a third-party client.** That is documented in the
   README, is inherent to what this is, and is not a vulnerability.
 - **Requests for an exploit surface.** Cordial deliberately has no script
-  execution, no hooking and no asset override
-  ([ADR-001](docs/adr/ADR-001-in-process-hooking.md),
-  [ADR-004](docs/adr/ADR-004-plugin-asset-overrides.md)). "Cordial cannot cheat"
-  is the design, not a bug.
+  execution and no hooking ([ADR-001](docs/adr/ADR-001-in-process-hooking.md)).
+  "Cordial cannot cheat" is the design, not a bug.
 
 ## Forks, and clients built on Cordial
 
@@ -48,10 +39,8 @@ Cordial does not support script execution, exploiting, botting or
 multi-accounting, and it will not. That is not a gap waiting to be filled.
 [ADR-001](docs/adr/ADR-001-in-process-hooking.md) makes in-process hooking,
 memory patching and injected script environments **absent** rather than
-disabled — there is no primitive here to switch on, and no API by which a plugin
-could ask for one. [ADR-003](docs/adr/ADR-003-plugin-isolation.md) is why a
-plugin never receives a socket, a file descriptor or a connection: it sends a
-payload and Cordial performs the effect.
+disabled: there is no primitive here to switch on, and no API by which
+anything could ask for one.
 
 **Cordial is GPL-3.0, so anyone may fork it, including in directions we
 disagree with.** That is the licence working as intended and we are not going to

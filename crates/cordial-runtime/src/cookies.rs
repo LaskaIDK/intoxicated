@@ -36,22 +36,8 @@
 //! what cookies are held. [`crate::identity`] is the other half, and neither
 //! half alone signs anybody in.
 //!
-//! **Where it goes: the desktop secret service, and the paragraph that used to
-//! stand here was wrong.** It said a keyring "adds an unlock prompt to every
-//! launch and protects against nothing extra here, because the token has to be
-//! handed to the engine in plaintext on every start regardless". The second
-//! half is true and does not lead where it was taken: a token in the clear
-//! inside a running process is not a token in the clear on disk for ever, and
-//! it is the disk copy a backup, a sync client or a second application running
-//! as the same user actually reaches. The first half was false on this
-//! platform — `org.freedesktop.secrets` answers, and its default collection is
-//! unlocked by the session login without anything being typed.
-//!
-//! So the store is [`crate::secrets`], which puts both this and
-//! [`crate::identity`] into `org.freedesktop.secrets` keyed by profile path,
-//! falls back to the old `0600` file with a warning where there is no service,
-//! and never blocks a launch or raises a prompt to do it. ADR-012 records the
-//! reversal and names the mistaken objection as mine.
+//! **Where it goes:** [`crate::secrets`], a `0600` file in the profile, the
+//! same store [`crate::identity`] uses.
 //!
 //! **Two things about the engine's contract that were measured here and are
 //! not what the design document assumed**, both of which produced a working
@@ -87,8 +73,7 @@ use crate::secrets::{self, Kind, Store};
 
 pub use cordial_linker_sys::game_activity::Jar;
 
-/// What the store is called: a file name under [`Store::File`], and the `store`
-/// attribute under [`Store::Keyring`]. No extension: it is not a document
+/// What the store is called: its file name under [`Store::File`]. No extension: it is not a document
 /// anybody should open, and `.txt` invites exactly that.
 const KIND: Kind = Kind::Cookies;
 

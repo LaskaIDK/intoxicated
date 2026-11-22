@@ -12,11 +12,9 @@
 //! the paths Roblox passes are relative to it.
 //!
 //! Before the zip is ever consulted, every lookup is checked against the
-//! overlay stack — see the `overlay` section below. That is
-//! [ADR-010](../../../../docs/adr/ADR-010-plugin-asset-overlays.md): plugins
-//! and the user may provide files that resolve in place of the APK's own,
-//! without Cordial ever writing into the APK or into anything extracted from
-//! it.
+//! user's overlay directory -- see the `overlay` section below. Files there
+//! resolve in place of the APK's own, without Cordial ever writing into the APK
+//! or into anything extracted from it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -226,7 +224,7 @@ impl Manager {
 
         if let Some((source, path)) = resolve_overlay(name) {
             // A file that resolved a moment ago and is gone now (removed
-            // mid-registration-change, races with `unregister_plugin_root`) is
+            // between the index build and this read) is
             // not a reason to fail a lookup that has a perfectly good
             // fallback — fall through to the APK exactly as if the overlay
             // had never had it.
@@ -282,10 +280,9 @@ impl Manager {
 
 // ---------------------------------------------------------------- the overlay
 //
-// ADR-010 decided that a plugin, or the user directly, may provide a file that
-// resolves in place of the APK's own for the same name.
-// [ADR-021](../../../../docs/adr/ADR-021-everything-is-a-plugin.md) settles how,
-// and extends it to the second route the engine uses. The whole mechanism is a
+// The user may provide a file that resolves in place of the APK's own for the
+// same name, through both routes the engine reads assets by. The whole
+// mechanism is a
 // lookup interposed ahead of the zip read above — nothing is ever copied into
 // the APK, nothing is ever copied into `extract_to`'s output, and removing a
 // root is exactly as simple as no longer consulting it. There is no cleanup
@@ -303,7 +300,7 @@ impl Manager {
 // complete cold launches — 136 samples, `libroblox.so` mapped in every one —
 // `/proc/<pid>/maps` and `/proc/<pid>/fd` held zero references to `base.apk`
 // and zero to the extracted asset tree. There was never a whole-archive
-// mapping to find. ADR-021 records the reading.
+// mapping to find.
 //
 // One thing this does *not* attempt: if an asset is already cached (served
 // once, from either the overlay or the APK), it stays cached for the rest of
@@ -319,12 +316,6 @@ impl Manager {
 /// nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OverlaySource {
-    /// A plugin's overlay root, named by the plugin's id.
-    ///
-    /// Ordered before `User` deliberately: the derived `Ord` is what sorts a
-    /// shadow report, and the user's layer belongs at the top of it because
-    /// the user's layer is the one that won.
-    Plugin(String),
     /// The user's own overlay root — see [`user_root`].
     User,
 }
@@ -333,7 +324,6 @@ impl OverlaySource {
     pub fn describe(&self) -> String {
         match self {
             OverlaySource::User => "user".into(),
-            OverlaySource::Plugin(id) => format!("plugin:{id}"),
         }
     }
 }
@@ -345,11 +335,6 @@ struct OverlayLayer {
     source: OverlaySource,
     root: PathBuf,
 }
-
-/// Every plugin-registered overlay root, in registration order. The user's
-/// root is not kept here — it has nowhere to be "registered" from, it is
-/// always whatever `user_root` resolves to — so this only ever holds plugins.
-static PLUGIN_OVERLAYS: Mutex<Vec<OverlayLayer>> = Mutex::new(Vec::new());
 
 /// What one name resolves to, and what it beat to get there.
 #[derive(Debug, Clone)]
@@ -438,32 +423,6 @@ pub fn user_root() -> PathBuf {
         })
 }
 
-/// Register (or re-register) a plugin's overlay root.
-///
-/// Re-registering an id already on the stack moves it to the end rather than
-/// leaving a stale entry in its old position, so "last registered wins" also
-/// covers a plugin that changes its own root mid-session rather than only
-/// covering the order plugins first started in.
-pub fn register_plugin_root(id: &str, root: PathBuf) {
-    let source = OverlaySource::Plugin(id.to_string());
-    if let Ok(mut stack) = PLUGIN_OVERLAYS.lock() {
-        stack.retain(|l| l.source != source);
-        stack.push(OverlayLayer { source, root });
-    }
-    invalidate();
-}
-
-/// Remove a plugin's overlay root. Everything it was serving falls straight
-/// back to whatever would have resolved without it — a lower-priority overlay,
-/// or the APK — because nothing was ever written into either to begin with.
-pub fn unregister_plugin_root(id: &str) {
-    let source = OverlaySource::Plugin(id.to_string());
-    if let Ok(mut stack) = PLUGIN_OVERLAYS.lock() {
-        stack.retain(|l| l.source != source);
-    }
-    invalidate();
-}
-
 /// Drop the built index so the next lookup rebuilds it.
 fn invalidate() {
     if let Ok(mut held) = INDEX.lock() {
@@ -471,16 +430,11 @@ fn invalidate() {
     }
 }
 
-/// The layer stack in precedence order, **lowest first**: plugins in
-/// registration order, then the user, who therefore beats every plugin.
-///
-/// This mirrors the rule [`crate::flags::resolve`] already uses, for the
-/// reason recorded there — an explicit choice the user made must not be
-/// silently overridden by something they installed to do something else.
+/// The layer stack in precedence order, **lowest first**. Only the user's
+/// root now; the index still takes a stack so a second source can be added
+/// without reshaping it.
 fn layers() -> Vec<OverlayLayer> {
-    let mut layers = PLUGIN_OVERLAYS.lock().map(|s| s.clone()).unwrap_or_default();
-    layers.push(OverlayLayer { source: OverlaySource::User, root: user_root() });
-    layers
+    vec![OverlayLayer { source: OverlaySource::User, root: user_root() }]
 }
 
 /// Every file under `root`, as names relative to it with `/` separators.
@@ -697,7 +651,7 @@ fn resolve_overlay(name: &str) -> Option<(OverlaySource, PathBuf)> {
     index().get(name).map(|r| (r.source.clone(), r.path.clone()))
 }
 
-/// Which layer currently serves `name` — `"user"`, `"plugin:<id>"`, or `None`
+/// Which layer currently serves `name`: `"user"`, or `None`
 /// meaning the APK itself. Diagnostic only; it reads the current index rather
 /// than remembering what was actually served, so it can disagree with an asset
 /// that was cached before the stack last changed. That is the same page the
@@ -776,8 +730,8 @@ pub fn is_write_intent(flags: i32) -> bool {
 /// **Writes are never redirected**, and this is decided here rather than left
 /// to be discovered from a corrupted cache. ADR-010's entire claim is that
 /// nothing is written into the APK or into anything extracted from it, so
-/// handing a writable fd to a plugin's file would make an overlay a place the
-/// engine can scribble — neither non-destructive nor anything the plugin's
+/// handing a writable fd to an overlay file would make an overlay a place the
+/// engine can scribble, neither non-destructive nor anything the overlay's
 /// author agreed to. Refusing the open outright would break an engine write to
 /// a path that merely collides with an overlay name, and copy-on-write needs
 /// the manifest of what was copied that ADR-010 declined to build. So reads
@@ -1043,7 +997,7 @@ pub fn unrequested() -> Vec<Stale> {
     out
 }
 
-/// A one-line summary per plugin of what its overlay is not doing, in the
+/// A one-line summary per overlay source of what it is not doing, in the
 /// words a user can act on.
 ///
 /// Names the client build, because "no longer matches anything" is only
@@ -1064,7 +1018,8 @@ pub fn stale_report(apk: &BTreeSet<String>, build: &str) -> Vec<String> {
 
 /// Which layer beat which, for every name more than one layer offered.
 ///
-/// `user:my-fonts wins over plugin:retro-ui   content/fonts/…`
+/// `<winner> wins over <loser>   content/fonts/...`. Empty while the user's
+/// root is the only layer.
 pub fn shadow_report() -> Vec<String> {
     let index = index();
     index
@@ -1594,9 +1549,6 @@ mod overlay_tests {
     fn isolate(tag: &str) -> PathBuf {
         let empty = scratch(&format!("{tag}-user"));
         std::env::set_var("CORDIAL_OVERLAY", &empty);
-        if let Ok(mut stack) = PLUGIN_OVERLAYS.lock() {
-            stack.clear();
-        }
         if let Ok(mut held) = REQUESTED.lock() {
             *held = None;
         }
@@ -1604,74 +1556,10 @@ mod overlay_tests {
         empty
     }
 
-    #[test]
-    fn the_user_root_beats_a_plugin_root() {
-        // The user always wins over anything they installed to do something
-        // else — the same rule flags.rs already enforces for FastFlags, and
-        // for the same reason: a plugin quietly overriding a choice the user
-        // made on purpose would make "the user's own overlay" a polite
-        // fiction rather than a real one.
-        let dir = scratch("user-beats-plugin");
-        let plugin_dir = dir.join("plugin");
-        let user_dir = dir.join("user");
-        write(&plugin_dir, "content/textures/wood.png", b"plugin-version");
-        write(&user_dir, "content/textures/wood.png", b"user-version");
-
-        let index = build_index(&[
-            layer(OverlaySource::Plugin("themer".into()), &plugin_dir),
-            layer(OverlaySource::User, &user_dir),
-        ]);
-        let hit = index.get("content/textures/wood.png").unwrap();
-        assert_eq!(hit.source, OverlaySource::User);
-        assert_eq!(std::fs::read(&hit.path).unwrap(), b"user-version");
-    }
-
-    #[test]
-    fn the_last_registered_plugin_wins() {
-        // Two plugins wanting the same asset is a real disagreement between
-        // them, and resolving it by directory-iteration order would make the
-        // outcome depend on something nobody chose. Registration order is at
-        // least a fact — deterministic, and one a user can be told.
-        let dir = scratch("last-plugin-wins");
-        let a = dir.join("a");
-        let b = dir.join("b");
-        write(&a, "content/sounds/click.ogg", b"a");
-        write(&b, "content/sounds/click.ogg", b"b");
-
-        let index = build_index(&[
-            layer(OverlaySource::Plugin("a".into()), &a),
-            layer(OverlaySource::Plugin("b".into()), &b),
-        ]);
-        let hit = index.get("content/sounds/click.ogg").unwrap();
-        assert_eq!(hit.source, OverlaySource::Plugin("b".into()));
-        assert_eq!(std::fs::read(&hit.path).unwrap(), b"b");
-    }
-
-    #[test]
-    fn the_loser_of_a_collision_is_named_rather_than_dropped() {
-        // "Why did this file not change" is otherwise indistinguishable from
-        // "the overlay is broken", and it is the question users ask most. The
-        // losers only exist at merge time, so a map holding winners alone
-        // cannot answer it afterwards at any price.
-        let dir = scratch("shadow");
-        let a = dir.join("retro-ui");
-        let b = dir.join("my-fonts");
-        write(&a, "content/fonts/SourceSansPro-Regular.ttf", b"retro");
-        write(&b, "content/fonts/SourceSansPro-Regular.ttf", b"mine");
-
-        let index = build_index(&[
-            layer(OverlaySource::Plugin("retro-ui".into()), &a),
-            layer(OverlaySource::User, &b),
-        ]);
-        let shadowing = index.shadowing();
-        assert_eq!(shadowing.len(), 1);
-        let (name, resolved) = shadowing[0];
-        assert_eq!(name, "content/fonts/SourceSansPro-Regular.ttf");
-        assert_eq!(resolved.source.describe(), "user");
-        assert_eq!(
-            resolved.shadowed.iter().map(OverlaySource::describe).collect::<Vec<_>>(),
-            vec!["plugin:retro-ui".to_string()]
-        );
+    /// Put `dir` on the live stack as the user's root.
+    fn use_overlay(dir: &Path) {
+        std::env::set_var("CORDIAL_OVERLAY", dir);
+        invalidate();
     }
 
     #[test]
@@ -1684,7 +1572,7 @@ mod overlay_tests {
         let dir = scratch("miss");
         write(&dir, "content/textures/other.png", b"unrelated");
 
-        let index = build_index(&[layer(OverlaySource::Plugin("x".into()), &dir)]);
+        let index = build_index(&[layer(OverlaySource::User, &dir)]);
         assert!(index.get("content/textures/wood.png").is_none());
         assert!(index.get("content/textures/other.png").is_some());
     }
@@ -1702,7 +1590,7 @@ mod overlay_tests {
         write(&dir, "content/legit.png", b"inside");
         std::os::unix::fs::symlink(&outside, dir.join("content/escape.png")).unwrap();
 
-        let index = build_index(&[layer(OverlaySource::Plugin("x".into()), &dir)]);
+        let index = build_index(&[layer(OverlaySource::User, &dir)]);
         assert!(index.get("content/escape.png").is_none(), "a symlink out of the root must not be indexed");
         assert!(index.get("content/legit.png").is_some(), "the defence is about leaving the root, not refusing everything");
     }
@@ -1718,21 +1606,20 @@ mod overlay_tests {
     #[test]
     fn removing_a_root_restores_the_original_with_no_cleanup_step() {
         // This is the whole point of an overlay that only ever reads:
-        // uninstalling a plugin is "stop consulting its directory", full
-        // stop. There is nothing on disk to undo, because the asset the
+        // removing one is "stop consulting its directory", full stop. There is nothing on disk to undo, because the asset the
         // overlay was standing in for was never touched.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("removal");
-        let dir = scratch("removal-plugin");
+        let dir = scratch("removal-overlay");
         write(&dir, "content/fonts/custom.ttf", b"overlay-font");
 
-        register_plugin_root("overlay-removal-test", dir.clone());
+        use_overlay(&dir);
         assert_eq!(
             resolve_overlay("content/fonts/custom.ttf").map(|(s, _)| s),
-            Some(OverlaySource::Plugin("overlay-removal-test".into()))
+            Some(OverlaySource::User)
         );
 
-        unregister_plugin_root("overlay-removal-test");
+        isolate("removal");
         // Nothing else provides it, so this is exactly what a real lookup
         // would see: no overlay hit, fall through to the APK.
         assert!(resolve_overlay("content/fonts/custom.ttf").is_none());
@@ -1741,19 +1628,16 @@ mod overlay_tests {
     #[test]
     fn registering_a_root_invalidates_an_index_already_built() {
         // The index is the thing that makes a lookup one probe, and a stale
-        // one is a plugin that installed and did nothing. Registration has to
-        // drop it, or hot reload and plugin startup both silently fail in the
-        // same way.
+        // one is an overlay that was added and did nothing. Changing the root
+        // has to drop it, or hot reload silently fails.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("invalidate");
         assert!(index().is_empty(), "isolated: nothing registered yet");
 
-        let dir = scratch("invalidate-plugin");
+        let dir = scratch("invalidate-overlay");
         write(&dir, "content/textures/new.png", b"new");
-        register_plugin_root("late", dir);
+        use_overlay(&dir);
         assert!(index().get("content/textures/new.png").is_some(), "the index must have been rebuilt");
-
-        unregister_plugin_root("late");
     }
 
     #[test]
@@ -1764,17 +1648,15 @@ mod overlay_tests {
         // be reported for the case where it is not.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("reload");
-        let dir = scratch("reload-plugin");
+        let dir = scratch("reload-overlay");
         write(&dir, "content/textures/a.png", b"a");
         write(&dir, "content/textures/b.png", b"b");
-        register_plugin_root("reloadable", dir);
+        use_overlay(&dir);
 
         let report = reload();
         assert_eq!(report.files, 2);
-        assert_eq!(report.layers, 2, "the plugin root and the user root");
+        assert_eq!(report.layers, 1, "the user root");
         assert_eq!(report.already_cached, 0);
-
-        unregister_plugin_root("reloadable");
     }
 
     #[test]
@@ -1795,8 +1677,8 @@ mod overlay_tests {
     fn a_write_is_never_redirected_to_an_overlay() {
         // Decided in ADR-021 rather than discovered from a corrupted cache.
         // The overlay is read-only by definition: handing a writable fd to a
-        // plugin's file would make it somewhere the engine can scribble, which
-        // is neither non-destructive nor anything the plugin's author agreed
+        // overlay file would make it somewhere the engine can scribble, which
+        // is neither non-destructive nor anything the overlay's author agreed
         // to. Reads resolve to the overlay; writes go to the original.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("write");
@@ -1804,14 +1686,12 @@ mod overlay_tests {
         std::fs::create_dir_all(root.join("content")).unwrap();
         let overlay = scratch("write-overlay");
         write(&overlay, "content/cache.bin", b"overlay");
-        register_plugin_root("writer", overlay);
+        use_overlay(&overlay);
         set_asset_root(&root);
 
         let target = root.join("content/cache.bin").to_string_lossy().into_owned();
         assert!(resolve_asset_path(&target, false).is_some(), "a read must find the overlay");
         assert!(resolve_asset_path(&target, true).is_none(), "a write must fall through to the real file");
-
-        unregister_plugin_root("writer");
     }
 
     #[test]
@@ -1844,7 +1724,7 @@ mod overlay_tests {
         let root = scratch("outside-assets");
         let overlay = scratch("outside-overlay");
         write(&overlay, "content/textures/wood.png", b"overlay");
-        register_plugin_root("outsider", overlay);
+        use_overlay(&overlay);
         set_asset_root(&root);
 
         assert!(resolve_asset_path("/etc/passwd", false).is_none());
@@ -1853,8 +1733,6 @@ mod overlay_tests {
             resolve_asset_path(&root.join("content/textures/wood.png").to_string_lossy(), false).is_some(),
             "a path genuinely under the asset root still resolves"
         );
-
-        unregister_plugin_root("outsider");
     }
 
     #[test]
@@ -1865,13 +1743,13 @@ mod overlay_tests {
         // costs a lookup and no allocation.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("recorder");
-        record("content/textures/wood.png", Served::Overlay(OverlaySource::Plugin("retro-ui".into())));
+        record("content/textures/wood.png", Served::Overlay(OverlaySource::User));
         record("content/sounds/oof.ogg", Served::Apk);
         record("content/textures/absent.png", Served::Missing);
 
         let asked = requested();
         assert_eq!(asked.len(), 3);
-        assert_eq!(asked["content/textures/wood.png"].describe(), "plugin:retro-ui");
+        assert_eq!(asked["content/textures/wood.png"].describe(), "user");
         assert_eq!(asked["content/sounds/oof.ogg"].describe(), "apk");
         assert_eq!(asked["content/textures/absent.png"].describe(), "missing");
 
@@ -1897,18 +1775,16 @@ mod overlay_tests {
         let overlay = scratch("stale-overlay");
         write(&overlay, "content/sounds/ouch.ogg", b"classic oof");
         write(&overlay, "content/sounds/oof.ogg", b"the one that lands");
-        register_plugin_root("retro-ui", overlay);
+        use_overlay(&overlay);
 
         let apk: BTreeSet<String> = ["content/sounds/oof.ogg".to_string()].into_iter().collect();
         let orphans = stale(&apk);
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].name, "content/sounds/ouch.ogg");
-        assert_eq!(orphans[0].source, OverlaySource::Plugin("retro-ui".into()));
+        assert_eq!(orphans[0].source, OverlaySource::User);
 
         let report = stale_report(&apk, "2.7xx");
-        assert_eq!(report, vec!["plugin:retro-ui: 1 file no longer matches anything in client 2.7xx".to_string()]);
-
-        unregister_plugin_root("retro-ui");
+        assert_eq!(report, vec!["user: 1 file no longer matches anything in client 2.7xx".to_string()]);
     }
 
     #[test]
@@ -1922,7 +1798,7 @@ mod overlay_tests {
         let overlay = scratch("unrequested-overlay");
         write(&overlay, "content/textures/asked.png", b"a");
         write(&overlay, "content/textures/never.png", b"b");
-        register_plugin_root("pack", overlay);
+        use_overlay(&overlay);
 
         let apk: BTreeSet<String> =
             ["content/textures/asked.png".to_string(), "content/textures/never.png".to_string()]
@@ -1930,12 +1806,10 @@ mod overlay_tests {
                 .collect();
         assert!(stale(&apk).is_empty(), "both names exist in the build, so neither is stale");
 
-        record("content/textures/asked.png", Served::Overlay(OverlaySource::Plugin("pack".into())));
+        record("content/textures/asked.png", Served::Overlay(OverlaySource::User));
         let quiet = unrequested();
         assert_eq!(quiet.len(), 1);
         assert_eq!(quiet[0].name, "content/textures/never.png");
-
-        unregister_plugin_root("pack");
     }
 
     #[test]
@@ -1946,17 +1820,15 @@ mod overlay_tests {
         // into a thread where it is harder to notice.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("signature");
-        let dir = scratch("signature-plugin");
+        let dir = scratch("signature-overlay");
         write(&dir, "content/textures/a.png", b"a");
-        register_plugin_root("watched", dir.clone());
+        use_overlay(&dir);
 
         let before = roots_signature();
         write(&dir, "content/textures/b.png", b"b");
         let after = roots_signature();
         assert_ne!(before, after, "a new file must change the signature");
         assert_eq!(after.0, before.0 + 1);
-
-        unregister_plugin_root("watched");
     }
 
     #[test]
@@ -1967,9 +1839,9 @@ mod overlay_tests {
         // never reloaded would make the switch do nothing.
         let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         isolate("tick");
-        let dir = scratch("tick-plugin");
+        let dir = scratch("tick-overlay");
         write(&dir, "content/textures/a.png", b"a");
-        register_plugin_root("ticker", dir.clone());
+        use_overlay(&dir);
 
         let mut last = roots_signature();
         assert!(watch_tick(&mut last).is_none(), "nothing changed, so nothing to do");
@@ -1978,8 +1850,6 @@ mod overlay_tests {
         let report = watch_tick(&mut last).expect("a new file must trigger a reload");
         assert_eq!(report.files, 2);
         assert!(watch_tick(&mut last).is_none(), "the signature must be carried forward");
-
-        unregister_plugin_root("ticker");
     }
 
     #[test]
@@ -2000,23 +1870,5 @@ mod overlay_tests {
         assert!(!is_client_version("1.2"));
         assert!(!is_client_version("2.734.917-beta"));
         assert!(!is_client_version(""));
-    }
-
-    #[test]
-    fn the_shadow_report_names_the_winner_first() {
-        // The line a user reads. It has to say who won, because the whole
-        // point is answering "why is my file not the one being used".
-        let _guard = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
-        let user = isolate("shadow-report");
-        write(&user, "content/fonts/x.ttf", b"mine");
-        let plugin = scratch("shadow-report-plugin");
-        write(&plugin, "content/fonts/x.ttf", b"theirs");
-        register_plugin_root("retro-ui", plugin);
-        invalidate();
-
-        let report = shadow_report();
-        assert_eq!(report, vec!["user wins over plugin:retro-ui   content/fonts/x.ttf".to_string()]);
-
-        unregister_plugin_root("retro-ui");
     }
 }

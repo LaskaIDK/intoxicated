@@ -3,22 +3,12 @@
 //! See [ADR-012](../../../docs/adr/ADR-012-profiles-and-instances.md) for the
 //! vocabulary, which matters here. An *instance* is a running Cordial process —
 //! a window, which is what Roblox means by the word. A *profile* is the
-//! directory this module resolves: one account's Roblox storage, plugin set and
+//! directory this module resolves: one account's Roblox storage, session and
 //! flag overrides. An instance runs a profile.
 //!
-//! **The lock that makes "one instance per profile" true is not here.** It was,
-//! in a `Lock`/`acquire` pair that read almost identically to
-//! `cordial_shell::profile`'s and that nothing ever called: `cordial-run` used
-//! this module for `set_active` and `active` and took no lock at all, so four
-//! `--profile CordialTest` engines ran at once on 2026-08-22 and not one was
-//! refused. Deleting the copy rather than wiring it up was the fix, because the
-//! shell's version already carries the two things the client needs and this one
-//! never grew — holder detection for the refusal message, and
-//! `Claim::hand_to`'s descriptor inheritance, without which a shell-launched
-//! client would be refused its own profile by its own lock. `main` in
-//! `bin/load.rs` now calls `cordial_shell::profile::claim_for_instance` before
-//! anything touches the directory. This module still decides *which* directory
-//! that is.
+//! **The lock that makes "one instance per profile" true is in
+//! [`crate::profile_lock`]**, claimed by `main` in `bin/load.rs` before anything
+//! touches the directory. This module decides *which* directory that is.
 //!
 //! Nothing structurally prevents two Cordial processes opening the same profile.
 //! Unlike Fishstrap on Windows there is no singleton mutex to defeat, because
@@ -29,35 +19,32 @@
 //! look like "you did something unsupported"; it looks like Cordial corrupting a
 //! login.
 //!
-//! A profile now holds configuration as well as storage — the user's
-//! `flags.json`, `plugin-grants.json`, and `plugins/<id>/settings.json` for
-//! each plugin that keeps anything. It briefly held the session too, once the
-//! engine turned out never to write its cookies anywhere: `cookies` and
-//! `identity`, both `0600`. Those moved to the desktop secret service
-//! (`secrets.rs`, and ADR-012's second correction) and land here only on a
-//! machine that has none. The directory still *keys* them — an item is found by
-//! this path — so what a profile is has not changed, only where the bytes are.
-//! See
-//! [ADR-013](../../../docs/adr/ADR-013-per-profile-configuration.md), which
-//! extends ADR-012 and records why grants in particular had to stop being
-//! global: a plugin approved in a throwaway profile was silently approved in
-//! the profile someone plays on. Only the profile *directory* is decided here;
-//! what goes in it is resolved by `flags.rs` and by `cordial_plugins`, both of
-//! which take the directory rather than looking it up for themselves.
+//! A profile holds configuration as well as storage: the user's `flags.json`
+//! and the session (`cookies` and `identity`, both `0600`, see `secrets.rs`).
+//! See [ADR-013](../../../docs/adr/ADR-013-per-profile-configuration.md).
+//! Only the profile *directory* is decided here; what goes in it is resolved by
+//! `flags.rs` and the others, which take the directory rather than looking it
+//! up for themselves.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Where profiles live. `$XDG_DATA_HOME/cordial/profiles`, falling back the way
-/// the rest of the tree does.
-///
-/// One implementation, in the shell, rather than the same environment walk
-/// written twice. The client claims its profile through
-/// `cordial_shell::profile`, so a second copy of this that drifted by a
-/// character would lock one directory and write to another.
+/// Where profiles live: `$XDG_DATA_HOME/cordial/profiles`, else
+/// `~/.local/share/cordial/profiles`. `CORDIAL_PROFILE_ROOT` replaces the
+/// whole path, which is what the unit tests use.
 pub fn root() -> PathBuf {
-    cordial_shell::profile::root()
+    if let Some(root) = std::env::var_os("CORDIAL_PROFILE_ROOT") {
+        return PathBuf::from(root);
+    }
+    let data = match std::env::var_os("XDG_DATA_HOME") {
+        Some(d) => PathBuf::from(d),
+        None => match std::env::var_os("HOME") {
+            Some(h) => PathBuf::from(h).join(".local/share"),
+            None => std::env::temp_dir(),
+        },
+    };
+    data.join("cordial/profiles")
 }
 
 /// The profile an instance runs when it was told nothing else.
@@ -70,7 +57,7 @@ pub const DEFAULT_NAME: &str = "default";
 ///
 /// One process runs one profile for its whole life — that is ADR-012's
 /// definition of an instance, and the `flock`
-/// `cordial_shell::profile::claim_for_instance` takes in `main` is what makes
+/// [`crate::profile_lock::claim`] takes in `main` is what makes
 /// it true rather than a convention — so this is a fact about the process and
 /// is recorded once as one.
 static ACTIVE: OnceLock<PathBuf> = OnceLock::new();
@@ -78,9 +65,8 @@ static ACTIVE: OnceLock<PathBuf> = OnceLock::new();
 /// Record which profile this instance runs.
 ///
 /// **The profile arrives as a command-line argument, and everything else lives
-/// underneath it.** Flag overrides, plugin grants and each plugin's settings
-/// are all resolved from this one directory, so a second argument naming any
-/// of them would be a second source of truth for something already decided.
+/// underneath it.** Flag overrides and the session are resolved from this one
+/// directory, so a second argument naming either would be a second source of truth for something already decided.
 /// Settings in particular must not be passed in on the command line: they are
 /// read from the profile while the client runs, and the `DFFlag`/`DFInt`/
 /// `DFString` families exist precisely so that a value can change mid-session
@@ -91,15 +77,10 @@ static ACTIVE: OnceLock<PathBuf> = OnceLock::new();
 /// which is the corruption ADR-012's lock exists to prevent — arriving by a
 /// different door.
 pub fn set_active(dir: PathBuf) -> Result<(), String> {
-    // Create and tighten here as well as in the shell's `acquire`, because they
-    // are not the same door and this one runs first: `parse()` resolves
-    // `--profile` before `main` claims anything. A hand-started `cordial-run
-    // --profile <name>` used to reach only this, and so ran against a
-    // directory `create_dir_all` had left at the umask's `0755`. That was
-    // survivable while the profile only held Roblox's own storage. It is not
-    // now that Cordial writes a session token into it — see `cookies.rs` and
-    // ADR-012 — so the mode is applied wherever a profile is chosen, not only
-    // where it is locked.
+    // Created and tightened here because this runs first: `parse()` resolves
+    // `--profile` before `main` claims anything, and `create_dir_all` alone
+    // would leave the umask's `0755` on a directory that holds a session token
+    // (see `cookies.rs` and ADR-012).
     let _ = std::fs::create_dir_all(&dir);
     restrict_to_owner(&dir);
     match ACTIVE.set(dir.clone()) {
@@ -128,13 +109,19 @@ pub fn active() -> PathBuf {
 /// rewriting a name would mean the profile a user selected is not the one they
 /// get. Same reasoning as the zip-slip defence in `android::asset`.
 ///
-/// The rule itself lives with the lock that enforces the directory it protects.
+/// ASCII letters, digits, `-` and `_`, at most 64 of them.
 pub fn is_valid_name(name: &str) -> bool {
-    cordial_shell::profile::is_valid_name(name)
+    (1..=64).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The directory for profile `name`, refusing a name that is not valid.
 pub fn dir(name: &str) -> Result<PathBuf, String> {
-    cordial_shell::profile::dir(name)
+    if is_valid_name(name) {
+        Ok(root().join(name))
+    } else {
+        Err(format!("{name:?} is not a usable profile name; use letters, digits, - and _"))
+    }
 }
 
 /// Make a profile directory readable only by its owner.
@@ -143,33 +130,12 @@ pub fn dir(name: &str) -> Result<PathBuf, String> {
 /// umask — `0755` on a normal desktop — would let any other account on the
 /// machine take it.
 ///
-/// **The paragraph that used to stand here was wrong, and the correction is the
-/// point of this comment.** It said Cordial "never reads or handles" a session
-/// token, that the engine reads its cookie from a file at startup, and rejected
-/// a keyring partly on that basis. The engine does no such thing: a complete
-/// `CORDIAL_TRACE_PATHS=1` inventory of every non-system file it opens contains
-/// no cookie jar, and `grep -rl ROBLOSECURITY` over a real profile tree finds
-/// nothing. The engine keeps its cookies in memory and expects the Java side of
-/// the app to persist them, which on Android it does and under Cordial nothing
-/// did — that is the whole of why signing in and restarting presented as being
-/// logged out. Cordial now reads the jar out of the engine and writes it here,
-/// so it *is* the custodian of a session token. See `cookies.rs` and ADR-012,
-/// which records the reversal rather than quietly dropping the old reasoning.
+/// The engine keeps its cookies in memory and expects the Java side of the app
+/// to persist them, so Cordial reads the jar out of the engine and writes it
+/// here: it *is* the custodian of a session token. See `cookies.rs` and ADR-012.
 ///
-/// **And the paragraph that replaced it was wrong in its turn.** It said the
-/// keyring was "still rejected... the token has to be handed to the engine in
-/// plaintext on every launch, so a keyring would encrypt it only while nothing
-/// is using it, in exchange for an unlock prompt on every start". A token in
-/// the clear inside a running process is not a token in the clear on disk for
-/// ever, and there is no prompt: `org.freedesktop.secrets` answers on this
-/// platform and its default collection is unlocked by the session login. The
-/// session and the identity now live in the Secret Service — see
-/// [`crate::secrets`], and ADR-012's second correction, which names the
-/// objection as mine.
-///
-/// This mode still matters, and for more than the fallback. The profile holds
-/// `flags.json`, `plugin-grants.json` and Roblox's own `appData`, and the
-/// `0600` store is still what a machine with no secret service falls back to.
+/// This mode still matters: the profile holds `flags.json`, Roblox's own
+/// `appData` and the `0600` session store.
 ///
 /// Best-effort: a filesystem without Unix permissions is not a reason to refuse
 /// to launch, and the failure is reported by the launch continuing rather than
@@ -193,15 +159,7 @@ fn restrict_to_owner(path: &Path) {
 ///
 /// Runs only when the old path exists and the new one does not, so it cannot
 /// clobber a profile someone has already used.
-///
-/// **Not delegated to `cordial_shell::profile`'s copy, unlike everything else
-/// in this module, and the reason is not obvious enough to leave unwritten.**
-/// The shell's version defers the rename while any `cordial-run` is up, because
-/// a rename can land underneath a live engine holding paths inside the old
-/// directory. Called from `cordial-run` that check finds *itself* in `/proc`
-/// and would defer for ever, so the migration would never happen for a client
-/// started any way but through the launcher — which is exactly the case it was
-/// added for. Two functions, one guard, on purpose.
+
 pub fn migrate_legacy_layout() -> Option<PathBuf> {
     let legacy = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -240,11 +198,6 @@ pub fn migrate_legacy_layout() -> Option<PathBuf> {
     }
 }
 
-/// Profiles that exist, for the launcher's switcher.
-pub fn list() -> Vec<String> {
-    cordial_shell::profile::list()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,11 +232,7 @@ mod tests {
         assert!(is_valid_name("alt_account-2"));
     }
 
-    // The lock's own tests — refusal, inheritance across `exec`, release on
-    // exit — live with the lock, in `cordial_shell::profile`. They used to be
-    // duplicated here against a duplicate implementation that no caller
-    // reached, which is how this module came to pass its tests while
-    // `cordial-run` took no lock at all.
+    // The lock's own tests live with the lock, in `profile_lock.rs`.
 
     #[test]
     fn the_active_profile_is_decided_once_and_defaults_to_the_migrated_one() {
@@ -307,9 +256,8 @@ mod tests {
         // calling `set_active` would be refused by whichever ran first, and a
         // test that passes because of test ordering is worse than no test.
         // `create_dir_all` applies the umask, which on a normal desktop gives
-        // `0755` — another account could read the flag overrides, the plugin
-        // grants, Roblox's own appData, and the fallback session store on a
-        // machine with no secret service. This is the door a hand-run
+        // `0755`, so another account could read the flag overrides, Roblox's
+        // own appData and the session store. This is the door a hand-run
         // `cordial-run --profile <name>` comes through, and it has to hold
         // whether or not the lock is taken afterwards.
         let mode = std::fs::metadata(&chosen).unwrap().permissions().mode();

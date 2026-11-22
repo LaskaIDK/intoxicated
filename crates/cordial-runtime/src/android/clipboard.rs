@@ -35,9 +35,8 @@
 //! verbosity, behind any flag. `crate::deeplink` sets the same rule for URLs and
 //! for the same reason.
 //!
-//! **Which host clipboard.** On Wayland it is GDK's, on the display GTK
-//! opened. On X11 GTK is never initialised, so it is the `CLIPBOARD` selection
-//! spoken directly on `window.rs`'s Xlib connection -- see
+//! **Which host clipboard.** The X11 `CLIPBOARD` selection, spoken directly
+//! on `window.rs`'s Xlib connection -- see
 //! [`super::x11_clipboard`] for why, and for what it does and does not serve.
 //!
 //! `CORDIAL_SKIP_CLIPBOARD=1` is the control: the Java classes are still
@@ -229,11 +228,10 @@ fn member_names(object: &serde_json::Map<String, serde_json::Value>) -> String {
 
 // -------------------------------------------------------------- engine -> host
 //
-// The engine publishes on whichever thread the copy happened on. GTK is not
-// that thread and never is, so nothing here touches GDK: the sink parks the
-// text and the looper thread — the one that ran `gtk_init`, and the one every
-// other native call in this process is made from — picks it up. On X11 the
-// same thread is the one that drains the X connection, so the reason carries
+// The engine publishes on whichever thread the copy happened on, so the sink
+// parks the text and the looper thread -- the one every other native call in
+// this process is made from -- picks it up. That thread is also the one that
+// drains the X connection, so the reason carries
 // over unchanged. That is the
 // same split `cordial_app_ready_set_sink` describes in
 // `native/android_classes.cpp`, made for the same reason.
@@ -281,8 +279,7 @@ extern "C" fn on_payload(json: *const c_char) {
 
 /// Hand anything the engine published to the host clipboard.
 ///
-/// **Must be called on the thread that ran `gtk_init`** (on X11, the one that
-/// drains the X connection). [`super::looper::pump`] is that thread; nothing
+/// **Must be called on the thread that drains the X connection.** [`super::looper::pump`] is that thread; nothing
 /// else in this process may call it.
 pub fn pump_pending() {
     let Some(extracted) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else {
@@ -298,31 +295,15 @@ pub fn pump_pending() {
     }
 }
 
-/// The GDK clipboard of the display GTK opened.
-///
-/// There is exactly one display in this process and the engine's own
-/// `wl_surface` is a subsurface on its connection — see `wayland.rs`'s module
-/// doc on why a second connection is not an option — so this is the host
-/// clipboard, not a second view of one.
-fn host_clipboard() -> Result<gtk4::gdk::Clipboard, String> {
-    use gtk4::prelude::DisplayExt;
-    // X11 is routed before this is reached, so a missing display here means
-    // neither backend has a window open yet.
-    let display = gtk4::gdk::Display::default()
-        .ok_or_else(|| "no window is open yet, so there is no clipboard to reach".to_string())?;
-    Ok(display.clipboard())
+/// The X11 CLIPBOARD selection on the window's own connection, or why there
+/// is none yet.
+fn host_clipboard() -> Result<&'static super::x11_clipboard::X11Clipboard, String> {
+    super::x11_clipboard::current()
+        .unwrap_or_else(|| Err("no window is open yet, so there is no clipboard to reach".to_string()))
 }
 
 fn set_host_text(text: &str) -> Result<(), String> {
-    // **X11 first, and its error is final.** Falling through to GDK on an X11
-    // failure would report "no display" instead of what actually went wrong,
-    // and that misleading line is the one this backend printed for every copy
-    // until the X11 selection existed.
-    if let Some(x11) = super::x11_clipboard::current() {
-        return x11?.set_text(text);
-    }
-    host_clipboard()?.set_text(text);
-    Ok(())
+    host_clipboard()?.set_text(text)
 }
 
 // -------------------------------------------------------------- host -> engine
@@ -330,59 +311,11 @@ fn set_host_text(text: &str) -> Result<(), String> {
 /// Read the host clipboard, blocking this thread until it answers or the wait
 /// runs out.
 ///
-/// GDK has no synchronous read and cannot have one: on Wayland the text lives
-/// in whichever *other* client owns the selection, and getting it is a pipe and
-/// a round trip. `read_text_async` plus a bounded turn of the main loop is the
-/// whole of what a synchronous caller can do, and this caller is synchronous
-/// because a paste happens inside one turn of the engine's own pump.
-///
-/// The timeout is short on purpose. A clipboard owner that has gone away, or
-/// one that is slow, must not stall the engine's loop — a paste that does not
-/// arrive is a paste that did not happen, and that is recoverable in a way that
-/// a frozen client is not.
+/// The text lives in whichever other client owns the selection, so getting it
+/// is a round trip. The timeout is short on purpose: a clipboard owner that has
+/// gone away, or one that is slow, must not stall the engine's loop.
 fn host_text(timeout: std::time::Duration) -> Result<String, String> {
-    use gtk4::glib;
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    // The X11 read has the same shape and the same budget: non-blocking checks
-    // for the one answer, a short wait on the connection between them.
-    if let Some(x11) = super::x11_clipboard::current() {
-        return x11?.read_text(timeout, MAX_BYTES);
-    }
-
-    let clipboard = host_clipboard()?;
-    let answer: Rc<RefCell<Option<Result<String, String>>>> = Rc::new(RefCell::new(None));
-    let sink = answer.clone();
-    clipboard.read_text_async(gtk4::gio::Cancellable::NONE, move |r| {
-        *sink.borrow_mut() = Some(match r {
-            Ok(Some(text)) => Ok(text.to_string()),
-            Ok(None) => Err("the host clipboard holds no text".to_string()),
-            // The error is GIO's and names a transfer format or a broken pipe,
-            // never a value.
-            Err(e) => Err(e.to_string()),
-        });
-    });
-
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + timeout;
-    while answer.borrow().is_none() {
-        if std::time::Instant::now() >= deadline {
-            return Err(format!(
-                "the host clipboard did not answer within {} ms",
-                timeout.as_millis()
-            ));
-        }
-        // Non-blocking, then a short sleep, rather than `iteration(true)`: a
-        // blocking iteration here would sit in the main loop for as long as the
-        // clipboard owner cared to take, which is exactly the stall the
-        // deadline exists to prevent.
-        if !context.iteration(false) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-    let answered = answer.borrow_mut().take().expect("just checked it is Some");
-    answered
+    host_clipboard()?.read_text(timeout, MAX_BYTES)
 }
 
 /// Put the host clipboard's text into the focused Roblox text box.
@@ -397,7 +330,7 @@ fn host_text(timeout: std::time::Duration) -> Result<String, String> {
 /// is a result and not a failure: text sent with nothing focused goes to handle
 /// 0 and the engine drops it in silence (see [`super::input::pass_text`]).
 ///
-/// **Must be called on the thread that ran `gtk_init`.**
+/// **Must be called on the thread that drains the X connection.**
 pub fn paste_into_engine(handle: i64) -> Result<usize, String> {
     if !enabled() {
         return Err("the clipboard bridge is off (CORDIAL_SKIP_CLIPBOARD)".into());

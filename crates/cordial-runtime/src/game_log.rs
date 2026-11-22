@@ -31,13 +31,7 @@
 //! ```
 //!
 //! **The log carries no game name, and this module does not invent one.** It
-//! reports the place and universe ids, which is what is actually there;
-//! resolving either to a title needs a request to Roblox's web API and belongs
-//! to whoever wants the title, not to a log parser. Saying so matters because
-//! the README currently states that Discord presence "cannot name the game yet
-//! -- no core event carries which place is running", and that is still true of
-//! *core events*: what changes is that the id is now available from somewhere
-//! else, so the sentence is worth revisiting rather than deleting.
+//! reports the place and universe ids, which is what is actually there.
 //!
 //! **`UDMUX Address` is the server's address and not its location.** Turning
 //! one into the other is a geo-IP lookup against a third party, which is a
@@ -336,140 +330,8 @@ fn close_on_leave_for(v: Option<&str>) -> bool {
 ///
 /// Called every pump tick. Costs one `read_dir` a second and, in between, one
 /// `File::open` and a metadata read that usually finds nothing new -- the same
-/// order of work as the cookie flush it sits beside.
-/// The game's presence so far, folded from every `[BloxstrapRPC]` line seen.
-///
-/// One per process because there is one engine in it. Reset when the user
-/// leaves, so a presence from the last experience does not outlive it.
-static PRESENCE: Mutex<crate::bloxstrap_rpc::Presence> =
-    Mutex::new(crate::bloxstrap_rpc::Presence::new());
-
-/// What the client is doing, as the log has revealed it so far.
-///
-/// **Cordial keeps this so plugins do not each keep their own.** See
-/// `cordial_plugins::state`: the alternative is every plugin folding the same
-/// event stream into a private copy and getting it wrong in its own way. The
-/// core events are published from the same updates that write this, so the
-/// snapshot and the stream are one thing seen twice rather than two things
-/// that can disagree.
-static STATE: Mutex<cordial_plugins::state::SessionState> =
-    Mutex::new(cordial_plugins::state::SessionState {
-        place_id: None,
-        universe_id: None,
-        job_id: None,
-        server_address: None,
-        user_id: None,
-        joined_at: None,
-    });
-
-/// A copy of the session state, for `state.get`.
-pub fn session_state() -> cordial_plugins::state::SessionState {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// The presence payload plus what the buttons need.
-///
-/// Merged here rather than in `Presence::to_payload`, which is the parsed
-/// BloxstrapRPC protocol and has no business knowing about a job id it never
-/// sees.
-/// The name of the Roblox badge asset in Cordial's Discord application.
-///
-/// Bloxstrap uses the literal key `roblox` for the same badge, and a Discord
-/// asset key is a plain name rather than a URL -- so this renders only once an
-/// image called `roblox` has been uploaded to the application's Rich Presence
-/// assets in Discord's developer portal. That is a one-off manual step nobody
-/// but the application's owner can take, and until it is taken Discord simply
-/// draws no badge; nothing else about the presence changes.
-const ROBLOX_BADGE_KEY: &str = "roblox";
-
-/// What Cordial shows for a game that says nothing of its own.
-///
-/// Resolved once per experience by [`resolve_game_in_background`].
-static DEFAULTS: Mutex<Option<crate::roblox_api::GameDetails>> = Mutex::new(None);
-
-/// Look up the experience and republish, off the poll thread.
-///
-/// **Spawned rather than called inline.** These are HTTP requests on the house
-/// client's twenty-second worst case, and the log watcher's poll loop is not a
-/// place to spend that -- a stalled watcher stops noticing BloxstrapRPC lines,
-/// which is the one thing it exists to notice.
-fn resolve_game_in_background(universe_id: u64) {
-    std::thread::spawn(move || {
-        let details = crate::roblox_api::resolve_game(universe_id);
-        if let Some(d) = &details {
-            println!("[intoxicated] game: {} by {}", d.name, d.creator);
-        }
-        *DEFAULTS.lock().unwrap_or_else(|e| e.into_inner()) = details;
-        // The join already published a presence without any of this; this is
-        // the second one, with the name and the icon filled in.
-        crate::plugin_host::publish_core(
-            cordial_plugins::core_events::GAME_PRESENCE,
-            presence_payload(),
-        );
-    });
-}
-
-/// The presence to publish: what the game asked for, over Cordial's defaults.
-///
-/// **The default set is Bloxstrap's, field for field**, because a user moving
-/// between the two should not find the presence means something different --
-/// the experience's name as `details`, `by <creator>` as `state`, the game's
-/// icon as the large image with the name as its hover text, and the Roblox
-/// badge as the small image. Read from `DiscordRichPresence.cs` (MIT,
-/// Bloxstrap Labs); the shape adapted, not the code.
-///
-/// A game's own BloxstrapRPC wins wherever it said something, which is what
-/// `Slot::Default` already means -- so this fills only the keys `to_payload`
-/// left out, and never overwrites one it wrote.
-fn presence_payload() -> serde_json::Value {
-    let mut payload = PRESENCE.lock().unwrap_or_else(|e| e.into_inner()).to_payload();
-    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = payload.as_object_mut() else {
-        return payload;
-    };
-    let Some(place) = state.place_id else {
-        return payload;
-    };
-
-    map.insert("place_id".into(), serde_json::json!(place));
-    if let Some(job) = &state.job_id {
-        map.insert("job_id".into(), serde_json::json!(job));
-    }
-    if let Some(joined) = state.joined_at {
-        map.entry("start").or_insert_with(|| serde_json::json!(joined));
-    }
-
-    if let Some(universe) = state.universe_id {
-        // The icon is only a default: a game that set its own large image has
-        // already written the key, and `or_insert_with` leaves it alone.
-        map.entry("large_image_key")
-            .or_insert_with(|| serde_json::json!(crate::roblox_api::universe_key(universe)));
-    }
-    // **The small image is a Discord application asset, not a URL**, which is
-    // what Bloxstrap does too -- its `SmallImageKey` is the literal string
-    // `roblox`. It renders only if an asset by that name has been uploaded to
-    // the Discord application the presence is published under; if it has not,
-    // Discord shows no badge and everything else is unaffected.
-    map.entry("small_image_key").or_insert_with(|| serde_json::json!(ROBLOX_BADGE_KEY));
-    map.entry("small_text").or_insert_with(|| serde_json::json!("Roblox"));
-
-    if let Some(details) = DEFAULTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        map.entry("details").or_insert_with(|| serde_json::json!(details.name));
-        map.entry("large_text").or_insert_with(|| serde_json::json!(details.name));
-        if !details.creator.is_empty() {
-            map.entry("state").or_insert_with(|| serde_json::json!(format!("by {}", details.creator)));
-        }
-    }
-    payload
-}
-
+/// order of work as the cookie flush it sits beside. Everything it learns is
+/// logged; the one thing it acts on is `CORDIAL_CLOSE_ON_LEAVE`.
 pub fn poll() {
     static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
     let mut guard = WATCHER.lock().unwrap_or_else(|e| e.into_inner());
@@ -477,132 +339,30 @@ pub fn poll() {
 
     for event in watcher.poll() {
         match event {
-            Event::Joined { place_id, universe_id, user_id } => {
-                println!(
-                    "[intoxicated] game: joined place {place_id} (universe {universe_id}) as {user_id}"
-                );
-                {
-                    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    // A job id belongs to the place it was seen for. Keeping
-                    // one across a teleport would name a server the player has
-                    // left, and the join button would send people to it.
-                    if state.place_id != Some(place_id) {
-                        state.job_id = None;
-                    }
-                    state.place_id = Some(place_id);
-                    state.universe_id = Some(universe_id);
-                    state.user_id = Some(user_id);
-                    // Set here rather than at `Joining`, because this is the
-                    // line that means the join finished. `joined_at` is a
-                    // timestamp and not a duration on purpose -- see
-                    // `SessionState` -- so two plugins asking a second apart
-                    // agree.
-                    state.joined_at = Some(now_secs());
-                }
-                crate::plugin_host::publish_core(
-                    cordial_plugins::core_events::GAME_PRESENCE,
-                    presence_payload(),
-                );
-                resolve_game_in_background(universe_id);
-            }
+            Event::Joined { place_id, universe_id, user_id } => println!(
+                "[intoxicated] game: joined place {place_id} (universe {universe_id}) as {user_id}"
+            ),
             Event::Joining { job_id, place_id } => {
-                println!("[intoxicated] game: joining server {job_id} of place {place_id}");
-                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                // A different place means a different visit, so nothing from
-                // the last one carries over. Same place is a rejoin of the
-                // server we were told about, and the rest is still true.
-                if state.place_id != Some(place_id) {
-                    state.left();
-                }
-                state.place_id = Some(place_id);
-                state.job_id = Some(job_id);
+                println!("[intoxicated] game: joining server {job_id} of place {place_id}")
             }
-            Event::Server { address, port } => {
-                println!("[intoxicated] game: server {address}:{port}");
-                STATE.lock().unwrap_or_else(|e| e.into_inner()).server_address = Some(address);
-            }
+            Event::Server { address, port } => println!("[intoxicated] game: server {address}:{port}"),
             Event::Left => {
                 println!("[intoxicated] game: left");
-                // The experience's presence goes with the experience. Without
-                // this, leaving a game that set a presence would leave its
-                // details on the Discord profile until another game replaced
-                // them -- and on the home screen that is simply wrong.
-                *PRESENCE.lock().unwrap_or_else(|e| e.into_inner()) =
-                    crate::bloxstrap_rpc::Presence::new();
-                // The experience's name and creator go with the experience too.
-                *DEFAULTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                STATE.lock().unwrap_or_else(|e| e.into_inner()).left();
-                crate::plugin_host::publish_core(
-                    cordial_plugins::core_events::GAME_PRESENCE,
-                    serde_json::json!({}),
-                );
                 if close_on_leave() {
                     // Through the same door the window's close button uses,
-                    // not `process::exit`. The profile lock is released by
-                    // exiting however it happens (see ADR-012), but the engine
-                    // has a cookie jar and storage that a hard exit would drop
-                    // mid-write, and `request_quit` is what every other way
-                    // out of this client already goes through.
+                    // not `process::exit`: the engine has a cookie jar and
+                    // storage that a hard exit would drop mid-write.
                     println!("[intoxicated] game: CORDIAL_CLOSE_ON_LEAVE is set; closing");
                     crate::android::looper::request_quit();
                 }
             }
-            Event::Rpc(line) => match crate::bloxstrap_rpc::parse_line(&line) {
-                // **This is the first caller `bloxstrap_rpc` has ever had.**
-                // Everything below the parse is still unwired: the presence
-                // broker lives in `cordial-plugins` and the client does not
-                // hold one yet, so for now the command is reported and
-                // dropped. Reported rather than silently dropped, because a
-                // game author testing their own presence needs to see that
-                // Cordial read the line.
-                Ok(Some(command)) => {
-                    // **Folded, then published.** BloxstrapRPC is a stream of
-                    // partial updates -- a game sends `details` on one line
-                    // and `state` on another, and "leave this field alone" is
-                    // a distinct value from "clear it". `Presence::apply` is
-                    // what knows that, so the subscriber receives the merged
-                    // picture rather than having to reimplement the folding.
-                    let mut merged = PRESENCE.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(launch) = merged.apply(command) {
-                        // The join button's payload. Carried no further yet:
-                        // acting on it means building a launch URL and
-                        // handing it to Discord as a join secret, which is a
-                        // different capability from showing a presence and
-                        // has not been asked for.
-                        println!("[intoxicated] game: BloxstrapRPC launch data ({} bytes)", launch.len());
-                    } else {
-                        // Whatever pictures the game is now asking for have to
-                        // be resolved before they can be shown, and that is
-                        // HTTP -- so it happens on its own thread and the
-                        // presence is published again when it lands. The first
-                        // publish below carries the text immediately, which is
-                        // the part a game changes often.
-                        let wanted: Vec<String> = [merged.large_image.value(), merged.small_image.value()]
-                            .into_iter()
-                            .flatten()
-                            .map(|image| image.asset_id.clone())
-                            .collect();
-                        drop(merged);
-                        crate::plugin_host::publish_core(
-                            cordial_plugins::core_events::GAME_PRESENCE,
-                            presence_payload(),
-                        );
-                        if !wanted.is_empty() {
-                            std::thread::spawn(move || {
-                                for asset in &wanted {
-                                    crate::roblox_api::resolve_asset(asset);
-                                }
-                                crate::plugin_host::publish_core(
-                                    cordial_plugins::core_events::GAME_PRESENCE,
-                                    presence_payload(),
-                                );
-                            });
-                        }
-                    }
+            // Parsed so a game author testing their BloxstrapRPC output can see
+            // whether Cordial could read it. Nothing consumes the presence.
+            Event::Rpc(line) => {
+                if let Err(e) = crate::bloxstrap_rpc::parse_line(&line) {
+                    println!("[intoxicated] game: unusable BloxstrapRPC line: {e}");
                 }
-                Ok(None) => {}
-                Err(e) => println!("[intoxicated] game: unusable BloxstrapRPC line: {e}"),
-            },
+            }
         }
     }
 }
@@ -834,8 +594,8 @@ mod tests {
         }
     }
 
-    /// **A game's own presence, from the line it printed to the payload a
-    /// plugin receives.** The whole chain in one test, because it crosses three
+    /// **A game's own presence, from the line it printed to the folded
+    /// payload.** The whole chain in one test, because it crosses three
     /// modules -- this one recognises the line, `bloxstrap_rpc` parses and
     /// folds it, and `Presence::to_payload` shapes what goes on the bus -- and
     /// a break anywhere in it looks identical from Discord: nothing happens.

@@ -8,8 +8,8 @@ Icon=intoxicated
 Terminal=false
 Categories=Game;
 StartupNotify=true
-# Must equal cordial-shell's host_window::APP_ID and cordial-runtime's
-# WM_RES_CLASS; both are pinned to this line by a test. A taskbar or capture
+# Must equal cordial-runtime's WM_RES_CLASS, which a test in
+# android/window.rs pins to this line. A taskbar or capture
 # picker matches a window to this entry through it, and a drift shows up as a
 # nameless, iconless window rather than as an error.
 StartupWMClass=Intoxicated

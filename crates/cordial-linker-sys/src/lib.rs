@@ -2720,10 +2720,10 @@ pub mod game_activity {
 /// `AccessibilityNodeInfo`/`AccessibilityManager`/`AccessibilityEvent` calls
 /// Roblox's engine makes over JNI. Kept as its own top-level module rather
 /// than folded into [`game_activity`]: unlike everything else there, nothing
-/// here is on the render/input critical path, and
-/// `crates/cordial-runtime/src/android/accessibility.rs` is the only caller,
-/// so a clean boundary keeps that file's own header comment about what is and
-/// is not verified from getting lost among touch/key/IME plumbing.
+/// here is on the render/input critical path. Its one caller, the AT-SPI
+/// bridge in `cordial-runtime`, has been removed (Roblox builds no
+/// accessibility tree to expose), so nothing calls this now and the engine's
+/// `AccessibilityManager.isEnabled()` answers false.
 pub mod accessibility {
     use std::ffi::{c_char, c_int, CString};
 

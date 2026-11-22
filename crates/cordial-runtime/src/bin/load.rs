@@ -4,16 +4,11 @@
 //! layout work against the real 116 MB object, and turns
 //! docs/framework-api-inventory.md into a prioritised list of what to implement.
 
-use std::cell::Cell;
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::time::Instant;
 
 use cordial_linker_sys as linker;
 use cordial_runtime::{stubs, symtab};
-// `ListModelExt` (`n_items`/`item`) and `Cast` (`downcast`), for
-// `refresh_outputs` walking `gdk::Display::monitors()`.
-use gtk4::prelude::*;
 
 struct Options {
     lib_dir: String,
@@ -960,145 +955,28 @@ fn requested_resolution() -> (u32, u32) {
     (1280, 720)
 }
 
-/// Every monitor GDK currently knows about, as `cordial_runtime::refresh::Output`.
-///
-/// This is `cordial_shell::refresh_watch::outputs` in spirit but not in fact:
-/// that function marks an output `current` by asking `gdk::Display::
-/// monitor_at_surface` about the specific `gtk::Window` the caller passes it,
-/// and the engine's window is an Xlib one, not a `gtk::Window`. So every
-/// `Output` below carries `current: false`; see `wire_refresh_rate` for what
-/// that means for the rate actually reported as current.
-///
-/// Empty when nothing in the process has brought GDK up, which
-/// `refresh::supported_from`/`current_for` already treat as "nothing
-/// plausible is known" rather than a fault.
-fn refresh_outputs() -> Vec<cordial_runtime::refresh::Output> {
-    let Some(display) = gtk4::gdk::Display::default() else { return Vec::new() };
-    let monitors = display.monitors();
-    (0..monitors.n_items())
-        .filter_map(|i| monitors.item(i))
-        .filter_map(|obj| obj.downcast::<gtk4::gdk::Monitor>().ok())
-        .map(|m| cordial_runtime::refresh::Output {
-            // Reusing `refresh::hz_from_millihertz` rather than repeating its
-            // one-line body: `refresh_watch.rs` only re-derives that division
-            // because the Cargo cycle noted in its header leaves it no other
-            // choice, and load.rs is on the correct side of that edge.
-            hz: cordial_runtime::refresh::hz_from_millihertz(m.refresh_rate()),
-            current: false,
-        })
-        .collect()
-}
-
-/// Tell the engine what the display can do, and keep it told.
+/// Say what the engine's refresh-rate natives are, and report nothing.
 ///
 /// `NativeGLInterface.nativePassSupportedRefreshRates`/
 /// `nativePassCurrentDisplayRefreshRate` are exported by every build this
-/// project has looked at and neither had ever been called -- see
-/// `cordial_runtime::refresh` for the policy this follows.
-///
-/// **What this does not achieve.** The design in `refresh.rs` and
-/// `refresh_watch.rs` reports "current" as the output the engine's own window
-/// is *mostly on*, tracked as the window moves and re-announced through
-/// `worth_announcing`. That needs a live `gtk::Window` to call `watch` on, and
-/// -- see `refresh_outputs` -- none is reachable from this file. What this
-/// does instead: send the real supported-rate list at startup and on every
-/// hotplug, and send a "current" rate chosen by `current_for`'s own documented
-/// fallback (the first plausible rate, when nothing is marked current) rather
-/// than inventing a second heuristic here. On a single-monitor machine that
-/// fallback is exact, because there is only one candidate. On a multi-monitor
-/// one -- this is true of the machine this was tested on -- it is a real rate
-/// of a real attached output, not a fabricated number, but it is **not**
-/// verified to be the output the window actually landed on, and must not be
-/// read as though it were.
-///
-/// Window-crosses-a-boundary tracking specifically -- the case
-/// `refresh_watch.rs`'s own header calls out -- is therefore not wired.
+/// project has looked at. The monitor list that used to feed them came from
+/// GDK, and GDK was never initialised on this X11 path, so the list was always
+/// empty and nothing was ever passed. That is still the behaviour; it is now
+/// said plainly instead of being the result of an empty enumeration. Feeding
+/// these from XRandR is the way to make them do something.
 fn wire_refresh_rate(lib: linker::Library) {
-    let supported_native = lib.symbol(
+    let supported = lib.symbol(
         "Java_com_roblox_engine_jni_NativeGLInterface_nativePassSupportedRefreshRates",
     );
-    let current_native = lib.symbol(
+    let current = lib.symbol(
         "Java_com_roblox_engine_jni_NativeGLInterface_nativePassCurrentDisplayRefreshRate",
     );
     println!(
-        "  refresh: nativePassSupportedRefreshRates {}",
-        if supported_native.is_some() { "resolved" } else { "NOT exported" }
+        "  refresh: nativePassSupportedRefreshRates {}, nativePassCurrentDisplayRefreshRate {}; \
+         no monitor list is read, so neither is called",
+        if supported.is_some() { "resolved" } else { "NOT exported" },
+        if current.is_some() { "resolved" } else { "NOT exported" },
     );
-    println!(
-        "  refresh: nativePassCurrentDisplayRefreshRate {}",
-        if current_native.is_some() { "resolved" } else { "NOT exported" }
-    );
-    let (Some(supported_native), Some(current_native)) = (supported_native, current_native) else {
-        return;
-    };
-
-    // Shared between the startup call below and the hotplug callback, so a
-    // hotplug that leaves the rate unchanged does not re-announce -- see
-    // `refresh::worth_announcing`'s own reasoning for why that matters.
-    let previous_current: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
-    let announce = {
-        let previous_current = previous_current.clone();
-        move || {
-            let outputs = refresh_outputs();
-            let supported = cordial_runtime::refresh::supported_from(&outputs);
-            if supported.is_empty() {
-                println!("  refresh: no plausible output to report yet");
-            } else {
-                match linker::game_activity::pass_supported_refresh_rates(supported_native, &supported) {
-                    Ok(()) => println!("  refresh: nativePassSupportedRefreshRates {supported:?}"),
-                    Err(e) => println!("  refresh: nativePassSupportedRefreshRates failed: {e}"),
-                }
-            }
-            // Only when there is no ambiguity about which output that is.
-            //
-            // Nothing reachable from here holds the engine's window, so no
-            // `Output` built above can carry `current: true`, and
-            // `current_for`'s fallback picks the first plausible rate -- which
-            // is GDK's enumeration order, not where the window is. On the
-            // machine this was written on that is a coin flip between 49.998
-            // and 60.002 Hz.
-            //
-            // Sending it anyway would be telling the engine something specific
-            // and unverified, in the one area AGENTS.md is most emphatic about:
-            // with input flowing the frame rate is a hard FIFO vsync lock to
-            // the output's refresh, so a client that names the wrong output has
-            // asked the engine to schedule against a display it is not on. The
-            // supported list above is complete and true whatever the window is
-            // doing, and goes regardless; this one waits.
-
-            let unambiguous = supported.len() == 1;
-            let current = if unambiguous {
-                cordial_runtime::refresh::current_for(&outputs)
-            } else {
-                None
-            };
-            if cordial_runtime::refresh::worth_announcing(previous_current.get(), current) {
-                if let Some(hz) = current {
-                    match linker::game_activity::pass_current_refresh_rate(current_native, hz) {
-                        Ok(()) => println!("  refresh: nativePassCurrentDisplayRefreshRate {hz}"),
-                        Err(e) => println!("  refresh: nativePassCurrentDisplayRefreshRate failed: {e}"),
-                    }
-                }
-            } else if !unambiguous && previous_current.get().is_none() {
-                println!(
-                    "  refresh: {} outputs differ and nothing here knows which the window is on; \
-                     not naming a current rate",
-                    supported.len()
-                );
-            }
-            previous_current.set(current);
-        }
-    };
-
-    announce();
-
-    // Hotplug only -- a monitor appearing or disappearing changes
-    // `display.monitors()` regardless of where the window is, so this needs
-    // no window reference either. GDK's `items-changed` fires from whichever
-    // code pumps the process's one `glib::MainContext`.
-    if let Some(display) = gtk4::gdk::Display::default() {
-        display.monitors().connect_items_changed(move |_, _, _, _| announce());
-    }
 }
 
 /// Tell the engine about the battery, and keep it told.
@@ -1110,13 +988,10 @@ fn wire_refresh_rate(lib: linker::Library) {
 /// things travel together and roughly how often; `INFERRED` on which int is
 /// which and their exact numbering).
 ///
-/// Polls `/sys/class/power_supply` every fifteen seconds — the cadence
-/// `docs/traces/waydroid-roblox-startup.log.gz` shows the real Android app's
-/// own `BatteryStatusObserver` using for this same job, not a number invented
-/// here — well below the rate the engine itself polls cpufreq at, and only
-/// calls the engine when the reading actually differs from the one last
-/// reported, the same "do not re-announce nothing" shape `wire_refresh_rate`
-/// above uses `worth_announcing` for.
+/// Reads `/sys/class/power_supply` once, at startup. A fifteen-second re-poll
+/// used to be scheduled on GLib's main context, which nothing in this process
+/// ever iterated, so it never fired; it went with GLib rather than being
+/// rebuilt on a timer of its own.
 fn wire_battery_reporting(lib: linker::Library) {
     let state_changed_native =
         lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_reportBatteryStateChanged");
@@ -1136,13 +1011,10 @@ fn wire_battery_reporting(lib: linker::Library) {
     };
 
     let power_supply_dir = std::path::PathBuf::from("/sys/class/power_supply");
-    let last: Rc<Cell<Option<cordial_runtime::battery::Reading>>> = Rc::new(Cell::new(None));
 
-    let report = move || {
+    {
         let reading = cordial_runtime::battery::scan(&power_supply_dir);
-        let previous = last.take();
-        let changed = previous.as_ref() != Some(&reading);
-        if changed {
+        {
             match cordial_runtime::battery::state_changed_args(&reading) {
                 Some((status, plugged)) => {
                     match linker::game_activity::report_battery_state_changed(
@@ -1187,15 +1059,7 @@ fn wire_battery_reporting(lib: linker::Library) {
                 Err(e) => println!("  battery: reportBatteryStatus failed: {e}"),
             }
         }
-        last.set(Some(reading));
-    };
-
-    report();
-
-    gtk4::glib::timeout_add_local(std::time::Duration::from_secs(15), move || {
-        report();
-        gtk4::glib::ControlFlow::Continue
-    });
+    }
 }
 
 /// Send the engine's `openWindow` to the user's browser instead of dropping it.
@@ -1213,13 +1077,13 @@ fn wire_battery_reporting(lib: linker::Library) {
 /// one.
 ///
 /// Same gate as `Linking.openURL` and for the same reason -- the URL comes
-/// from the engine, which got it from Lua. `urlopen` refuses anything that is
-/// not http or https, and the address is never logged because it can carry
-/// credentials in its query string.
+/// from the engine, which got it from Lua. `desktop::open_url` refuses
+/// anything that is not http or https, and the address is never logged
+/// because it can carry credentials in its query string.
 fn install_webview_presenter() {
     println!("  webview: openWindow will open in your browser");
     cordial_runtime::webview::set_presenter(|request| {
-        match cordial_plugins::urlopen::open(&request.url) {
+        match cordial_runtime::desktop::open_url(&request.url) {
             Ok(()) => println!("  webview: openWindow handed to the browser"),
             Err(e) => println!("  webview: openWindow could not be opened: {e}"),
         }
@@ -1309,41 +1173,11 @@ fn update_screen_orientation(f: *mut std::ffi::c_void, width: i32, height: i32) 
 }
 
 /// Take this instance's claim on its profile, or produce the refusal that says
-/// why the client is not starting.
-///
-/// **ADR-012 says a profile is held by at most one instance at a time, and
-/// until 2026-08-22 that was only true of clients the shell launched.**
-/// `launch.rs` builds a claim and `Claim::hand_to` passes it down; `cordial-run`
-/// had no claim code at all, so `cordial-run --profile X` — the invocation
-/// AGENTS.md documents — took no lock whatsoever. Four of them ran against one
-/// profile that day and not one was refused, which is precisely the two-writers
-/// corruption the ADR exists to prevent, in the command every contributor here
-/// is told to type.
-///
-/// `claim_for_instance` rather than `acquire` because both entry points have to
-/// work. A `flock` belongs to the open file description, so a client that
-/// always opened the lock file and locked it would be refused by the lock it
-/// had just inherited from the shell — every shell launch would fail. See that
-/// function for the adoption path and what it verifies before believing it.
-///
-/// The name, not `profile::active()`: `active()` is a path, and the shell's
-/// `acquire` wants the name it validates. They cannot disagree about where that
-/// lands — `cordial_runtime::profile::root()` is now the shell's own `root()`
-/// rather than a second copy of the same environment walk.
-fn claim_profile(opt: &Options) -> Result<cordial_shell::profile::Claim, String> {
+/// why the client is not starting. See `cordial_runtime::profile_lock`.
+fn claim_profile(opt: &Options) -> Result<cordial_runtime::profile_lock::Claim, String> {
     let name = opt.profile.as_deref().unwrap_or(cordial_runtime::profile::DEFAULT_NAME);
-    match cordial_shell::profile::claim_for_instance(name) {
-        Ok(claim) => Ok(claim),
-        Err(e) => Err(match e.advice() {
-            // A refusal, not a crash, and it has to read as one. Everybody who
-            // has been running two clients against `default` starts being
-            // stopped here, so the message carries its own explanation and the
-            // separate-data-root recipe from AGENTS.md rather than a bare line
-            // about a lock.
-            Some(advice) => format!("{e}\n\n{advice}"),
-            None => e.to_string(),
-        }),
-    }
+    let dir = cordial_runtime::profile::dir(name)?;
+    cordial_runtime::profile_lock::claim(name, &dir).map_err(|e| e.to_string())
 }
 
 /// Free bytes on the filesystem holding `path`, or `None` if it cannot be asked.
@@ -1554,26 +1388,22 @@ fn main() -> ExitCode {
         }
     };
 
-    // Before anything this profile might do reaches a network, including the
-    // client-settings fetch further down -- which is a real HTTP request over
-    // `ureq`, made by Cordial itself, and would otherwise go out whatever
-    // route this instance happens to have. `--profile` (or its absence) has
-    // just been resolved by `parse()`, above, so `profile::active()` is
-    // settled and this is the earliest point this can be checked.
-    //
-    // This duplicates the same call `cordial-shell`'s `launch.rs` makes
-    // before it ever spawns this process -- deliberately, not by accident.
-    // AGENTS.md documents running `cordial-run` directly, without the shell,
-    // as a fully supported path (`cargo run --release --bin cordial-run --
-    // ...`), and a gate that only lived in the shell would be a `vpn-required`
-    // profile that silently stopped meaning anything the moment somebody
-    // started the client the other documented way. See
-    // `cordial_shell::network`'s own doc for what this does and does not
-    // guarantee.
-    if let Err(refusal) =
-        cordial_shell::network::ensure_launchable(&cordial_runtime::profile::active())
-    {
-        eprintln!("error: {refusal}");
+    // A profile set to `vpn-required` in its `network.json` asked not to run
+    // without a VPN check. The check went with the launcher that ran it, so
+    // such a profile is refused outright rather than started unprotected.
+    let network = cordial_runtime::profile::active().join("network.json");
+    if std::fs::read_to_string(&network).is_ok_and(|t| t.contains("vpn-required")) {
+        eprintln!(
+            "error: {} asks for vpn-required, and this client no longer runs that check. \
+             Remove the file to start this profile without it.",
+            network.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    // The session store, before anything reads a session.
+    if let Err(e) = cordial_runtime::secrets::check_setting() {
+        eprintln!("error: {e}");
         return ExitCode::FAILURE;
     }
 
@@ -1604,17 +1434,6 @@ fn main() -> ExitCode {
     // anything asks the engine to resolve a path.
     if opt.apk.is_some() {
         let _ = asset_folder(&opt.apk);
-        // Before the engine reads a single asset, and therefore long before
-        // `plugin_host::start_all` further down: an overlay registered after
-        // the engine has already loaded a texture cannot change it, because
-        // the bytes are cached and the engine holds a pointer into them
-        // (ADR-010's caching note). A data-only plugin has no process to
-        // register anything of its own, so this is the only point at which a
-        // texture pack can take effect at all.
-        let n = cordial_runtime::plugin_host::register_static_overlays();
-        if n > 0 {
-            println!("  {n} plugin asset overlay(s) registered");
-        }
         if cordial_runtime::android::asset::start_watcher() {
             println!("  overlay: watching for changes (CORDIAL_OVERLAY_WATCH)");
         }
@@ -1694,16 +1513,6 @@ fn main() -> ExitCode {
     cordial_runtime::identity::listen();
     cordial_runtime::identity::restore();
 
-    // Started this early, before `JNI_OnLoad`, so the AT-SPI bus connection
-    // (a D-Bus round trip) has as much time as possible to finish before the
-    // engine's first `AccessibilityManager.isEnabled()` check — the whole
-    // point of `native/accessibility.cpp` reading a plain atomic there rather
-    // than blocking on D-Bus is wasted if this is started too late for the
-    // atomic to have flipped by the time it matters. Not a hard ordering
-    // guarantee (the bridge thread and the engine's own load sequence race),
-    // but every millisecond of head start narrows that race rather than
-    // widening it.
-    cordial_runtime::android::accessibility::start();
 
     // Before the table is built, because `symtab::build` consults the same
     // selection to decide whether `libaaudio.so` exists at all, and a reader
@@ -2188,7 +1997,7 @@ fn main() -> ExitCode {
                     // The bridge sequence, without a handle and without AGDK.
                     let (rw, rh) = requested_resolution();
                     match cordial_runtime::android::open_window(
-                        rw, rh, &cordial_shell::host_window::title(),
+                        rw, rh, &cordial_runtime::desktop::title(),
                     ) {
                         Err(e) => println!("  no window: {e}"),
                         Ok(w) => {
@@ -2610,15 +2419,10 @@ fn main() -> ExitCode {
                         // cache directory and the early post, all three being
                         // the right answer at the wrong moment.
                         //
-                        // Read from libadwaita's style manager, so from
-                        // `org.freedesktop.appearance`'s `color-scheme`. Logged
-                        // because "dark mode does not work" is three different
-                        // failures and this line separates them.
-                        // No `libadwaita::is_initialized()` here: that call
-                        // panics when GTK is not up, and at this point it is
-                        // not. It was in the first version of this line and
-                        // took the process down twice.
-                        let dark = cordial_shell::prefers_dark();
+                        // Read from `GTK_THEME` (see `desktop::prefers_dark`).
+                        // Logged because "dark mode does not work" is three
+                        // different failures and this line separates them.
+                        let dark = cordial_runtime::desktop::prefers_dark();
                         println!("  uiMode: night={}", if dark { "yes" } else { "no" });
                         linker::game_activity::set_ui_mode_night(if dark { 1 } else { 0 });
 
@@ -2632,7 +2436,7 @@ fn main() -> ExitCode {
                                 // callbacks arrive.
                                 let (rw, rh) = requested_resolution();
                                 match cordial_runtime::android::open_window(
-                                    rw, rh, &cordial_shell::host_window::title(),
+                                    rw, rh, &cordial_runtime::desktop::title(),
                                 ) {
                                     Err(e) => println!("  no window: {e}"),
                                     Ok(w) => {
@@ -3056,13 +2860,10 @@ fn main() -> ExitCode {
                                         // reads it back out of
                                         // `native/init_params.cpp`'s
                                         // `build_user_agent` rather than
-                                        // recomputing it, so the engine and
-                                        // the desktop web view
-                                        // (`cordial_shell::webview::open`,
-                                        // fed the same string through
-                                        // `to_shell_request`) cannot disagree
-                                        // about what this client claims to
-                                        // be. `getWebViewUserAgent()V` on
+                                        // recomputing it, so the engine's
+                                        // web view and its HTTP client cannot
+                                        // disagree about what this client
+                                        // claims to be. `getWebViewUserAgent()V` on
                                         // `NativeGLJavaInterface` is the
                                         // engine's own *request* for this
                                         // value (`native/android_classes.cpp`,
@@ -4901,103 +4702,7 @@ fn main() -> ExitCode {
                                                 // delivers it through this
                                                 // handle's onTouchEventNative /
                                                 // onKeyDownNative/UpNative.
-                                                // Plugins run alongside the
-                                                // client, in their own
-                                                // processes. Started here
-                                                // rather than earlier so they
-                                                // observe a client that is
-                                                // already up, and so a plugin
-                                                // that misbehaves cannot
-                                                // interfere with bring-up.
-                                                let n = cordial_runtime::plugin_host::start_all();
-                                                if n > 0 {
-                                                    println!("  {n} plugin(s) running");
-                                                }
-
-                                                // ADR-026's core bus, from the
-                                                // client rather than from a
-                                                // plugin. Until this line
-                                                // existed the bus had no
-                                                // producer under `cordial-run`
-                                                // at all: `discord-presence`
-                                                // called `lifecycle.subscribe`,
-                                                // was told `ok`, and then waited
-                                                // for a `cordial/client.launch`
-                                                // nothing in the shipping client
-                                                // could publish.
                                                 //
-                                                // Published here rather than at
-                                                // the top of `main`, where the
-                                                // client was actually asked to
-                                                // start, because plugins are
-                                                // deliberately started late --
-                                                // see the comment above -- and a
-                                                // publish before `start_all` has
-                                                // nobody to reach. This is the
-                                                // first moment the fact can be
-                                                // told, not the moment it became
-                                                // true.
-                                                //
-                                                // The profile's *name*, not its
-                                                // path. A plugin may reasonably
-                                                // key what it remembers by which
-                                                // profile is running; it has no
-                                                // business learning where the
-                                                // user's home directory is, and
-                                                // ADR-007's rule that a plugin
-                                                // gets the effect rather than the
-                                                // channel reads the same way here.
-                                                cordial_runtime::plugin_host::publish_core(
-                                                    cordial_plugins::core_events::CLIENT_LAUNCH,
-                                                    serde_json::json!({
-                                                        "profile": cordial_runtime::profile::active()
-                                                            .file_name()
-                                                            .map(|n| n.to_string_lossy().into_owned()),
-                                                    }),
-                                                );
-
-                                                // `engine_ver`, read once
-                                                // during bring-up, rather than
-                                                // `engine_version(&opt.lib_dir)`
-                                                // again here. This line called
-                                                // it a second time, on the
-                                                // reasoning that
-                                                // `build_user_agent` reads the
-                                                // version by the same function
-                                                // -- which is not true.
-                                                // `native/init_params.cpp:372`
-                                                // reads the environment
-                                                // variable set from the very
-                                                // read above. Nothing reads
-                                                // `libroblox.so` twice, and the
-                                                // second read was not free:
-                                                // `cordial_update::engine::scan`
-                                                // has no early exit, because it
-                                                // must reach EOF to notice a
-                                                // second, differing candidate.
-                                                // That is a byte walk over the
-                                                // whole 118 MB library, on the
-                                                // main thread, at the moment
-                                                // the engine is up and waiting
-                                                // for its first pump.
-                                                //
-                                                // Empty means it was not
-                                                // readable, and then nothing is
-                                                // published at all -- inventing
-                                                // a version is exactly the bug
-                                                // `engine_version`'s own
-                                                // comment records.
-                                                if engine_ver.is_empty() {
-                                                    println!(
-                                                        "  plugins: engine version not readable, so cordial/engine.version is not published"
-                                                    );
-                                                } else {
-                                                    cordial_runtime::plugin_host::publish_core(
-                                                        cordial_plugins::core_events::ENGINE_VERSION,
-                                                        serde_json::json!({ "version": engine_ver }),
-                                                    );
-                                                }
-
                                                 // Subscribe to the engine's
                                                 // openWindow before the pump
                                                 // starts, the same point
@@ -5335,45 +5040,6 @@ fn main() -> ExitCode {
     // and the answer used to be spread across four kinds of line.
     cordial_runtime::unimplemented::report();
 
-    // The last thing any plugin is told, and the one event that has to be
-    // waited for. Delivery is asynchronous by design, so a publish followed by
-    // `_exit` is a race the exit wins -- the pump thread is still holding the
-    // event when the process goes. `flush_core_events` is bounded for the
-    // opposite reason: a plugin that stopped reading must not be able to hold
-    // up Cordial's exit.
-    //
-    // Every path that gets a plugin running comes through here: `start_all` is
-    // called after the engine has the surface, and every `return` in this
-    // function is upstream of that, so there is no exit that skips this except
-    // a crash.
-    cordial_runtime::plugin_host::publish_core(
-        cordial_plugins::core_events::CLIENT_SHUTDOWN,
-        serde_json::Value::Null,
-    );
-    // 500 ms for the whole flush rather than 500 ms per plugin, which is what
-    // a loop over `Pump::flush` would cost: it takes a fresh deadline each
-    // call, and the number of plugins is the user's choice, so the promise
-    // above would have been one the code could not keep. Named, because "a
-    // plugin" sends whoever reads it to look at all of them.
-    for id in cordial_runtime::plugin_host::flush_core_events(std::time::Duration::from_millis(500))
-    {
-        println!("  plugin {id}: still had queued core events when the 500 ms shutdown budget ran out; exiting without it");
-    }
-    // Said once, at the end, because an event that nobody counts is the silent
-    // failure the bounded queue exists to avoid becoming. Which of the two
-    // reasons it was comes from the pump rather than from a guess: this line
-    // used to say "its queue was full" for every one, including a plugin that
-    // had crashed, which points a reader at the queue depth and the plugin's
-    // read loop for a plugin that was not slow at all.
-    for u in cordial_runtime::plugin_host::undelivered_core_events() {
-        let why = if u.plugin_gone {
-            "it had stopped reading"
-        } else {
-            "its queue was full"
-        };
-        println!("  plugin {}: {} core event(s) never delivered, {why}", u.id, u.events);
-    }
-
     // Leave via _exit rather than returning.
     //
     // Roblox's static initialisers registered atexit handlers and DT_FINI_ARRAY
@@ -5398,45 +5064,18 @@ extern "C" {
 /// values, which is a different thing from `RbxStorage` (the content cache)
 /// and from `LocalStorageManager`'s own `initStorageManagerNativeV3`. See that
 /// file's header for the full account of what the interface is and how it was
-/// confirmed; this module is the half of it the task that added it could not
-/// put in `secrets.rs`.
+/// confirmed.
 ///
-/// **Why this is not a third `secrets::Kind`.** `secrets.rs` is this project's
-/// settled answer for where a per-profile secret goes -- the desktop Secret
-/// Service first, an announced `0600` file second, never a reason startup
-/// fails -- and the right move would have been to add a variant and call it.
-/// Two things stopped that. First, the task this module was written under
-/// left `secrets.rs` off limits to edit, on the reasoning that a file several
-/// agents have been relying on as a fixed reference should not move under
-/// them mid-session. Second, and the reason a variant would not have been
-/// enough even without that restriction: `Kind::load`/`save` hold exactly one
-/// document per profile, and what this interface asks for is an arbitrary
-/// number of small values keyed by an account id *and* a name the engine
-/// picks — `getSecureValue`, `setSecureValueForUser`, `deleteUserValues`, all
-/// of them shaped around a key that is not fixed at compile time the way
-/// `"cookies"` and `"identity"` are. So this reuses `secrets::active()` --
-/// the same environment variable, the same keyring-vs-file-vs-none decision,
-/// decided once and shared with the cookie jar and the identity mirror rather
-/// than asked a second time -- and carries its own small read/write/remove
-/// against the same `org.freedesktop.secrets` interface under its own schema,
-/// because that half of `secrets.rs` is `HashMap<String,String>`-shaped for
-/// one document and cannot be reused as-is for many.
+/// **Why this is not a third `secrets::Kind`.** `Kind` holds exactly one
+/// document per profile, and this interface asks for an arbitrary number of
+/// small values keyed by an account id *and* a name the engine picks
+/// (`getSecureValue`, `setSecureValueForUser`, `deleteUserValues`). So it is
+/// one JSON document of its own, `local-storage-secrets.json` in the profile,
+/// at `0600` like the session files.
 ///
 /// **The same restraint on printing.** Nothing below prints a stored value or
-/// a user id at any verbosity, matching `secrets.rs`'s own header and
-/// AGENTS.md's rule that this project's stubs answer honestly rather than
-/// pretending. Key *names* are printed, the same way `secrets.rs` prints
-/// `"cookies"`/`"identity"` -- they identify which field failed, not whose
-/// account or what the field held.
-///
-/// **Why a fresh connection per call rather than `secrets.rs`'s worker
-/// thread.** That thread exists because `secrets.rs` is called on a flush
-/// cadence and a stuck keyring daemon must not freeze whichever thread asks
-/// next. Local storage's calls are a handful of account-scoped values, not a
-/// periodic save, so the simpler shape here — connect, ask, time out, drop
-/// the connection — is enough: a wedged daemon leaks one thread for the one
-/// call that hit it rather than jamming every later call behind a single
-/// stuck worker the way a shared thread would.
+/// a user id at any verbosity. Key *names* are printed -- they identify which
+/// field failed, not whose account or what the field held.
 mod local_storage_secrets {
     use std::collections::HashMap;
     use std::ffi::CStr;
@@ -5444,161 +5083,14 @@ mod local_storage_secrets {
     use std::os::raw::{c_char, c_int, c_longlong};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::PathBuf;
-    use std::time::Duration;
 
-    use cordial_runtime::secrets::{self, Store};
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-
-    const SERVICE: &str = "org.freedesktop.secrets";
-    const SERVICE_PATH: &str = "/org/freedesktop/secrets";
-    const IFACE_SERVICE: &str = "org.freedesktop.Secret.Service";
-    const IFACE_ITEM: &str = "org.freedesktop.Secret.Item";
-    /// A schema of its own, distinct from `secrets.rs`'s `org.cordial.Session`
-    /// -- so `secret-tool`/Seahorse show the two families separately, and so a
-    /// search for one can never turn up an item that belongs to the other.
-    const SCHEMA: &str = "org.cordial.LocalStorageSecureValue";
-    const CONTENT_TYPE: &str = "text/plain; charset=utf8";
-    const CALL_TIMEOUT: Duration = Duration::from_secs(3);
     const FILE_NAME: &str = "local-storage-secrets.json";
 
     fn profile_dir() -> PathBuf {
         cordial_runtime::profile::active()
     }
 
-    /// Keyed by profile path (never by name — see `secrets.rs`'s own
-    /// `attributes()` for why two profiles both called `default` must not
-    /// share an item) plus the account id and, for a single value, the name
-    /// the engine gave it. Omitting `key` widens a search to every value held
-    /// for that account, which `delete_user` below relies on.
-    fn attrs(user_id: i64, key: Option<&str>) -> HashMap<String, String> {
-        let mut m = HashMap::from([
-            ("xdg:schema".to_string(), SCHEMA.to_string()),
-            ("application".to_string(), "cordial".to_string()),
-            ("profile".to_string(), profile_dir().display().to_string()),
-            ("user".to_string(), user_id.to_string()),
-        ]);
-        if let Some(k) = key {
-            m.insert("key".to_string(), k.to_string());
-        }
-        m
-    }
-
-    fn with_timeout<T: Send + 'static>(
-        f: impl FnOnce() -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<T, String>>(1);
-        if std::thread::Builder::new()
-            .name("cordial-ls-secret".to_string())
-            .spawn(move || {
-                let _ = tx.send(f());
-            })
-            .is_err()
-        {
-            return Err("could not start a worker thread".to_string());
-        }
-        rx.recv_timeout(CALL_TIMEOUT).unwrap_or_else(|_| {
-            Err(format!(
-                "the secret service did not answer within {} seconds",
-                CALL_TIMEOUT.as_secs()
-            ))
-        })
-    }
-
-    fn session() -> Result<(Connection, Proxy<'static>, OwnedObjectPath, OwnedObjectPath), String> {
-        let conn = Connection::session().map_err(|_| "there is no session bus".to_string())?;
-        let service = Proxy::new_owned(conn.clone(), SERVICE, SERVICE_PATH, IFACE_SERVICE)
-            .map_err(|e| format!("the secret service could not be addressed ({e})"))?;
-        let (_output, open_session): (OwnedValue, OwnedObjectPath) = service
-            .call("OpenSession", &("plain", Value::from("")))
-            .map_err(|_| "there is no secret service on the session bus".to_string())?;
-        let collection: OwnedObjectPath = service
-            .call("ReadAlias", &("default",))
-            .map_err(|e| format!("the secret service has no default collection ({e})"))?;
-        if collection.as_str() == "/" {
-            return Err("the secret service has no default collection".to_string());
-        }
-        Ok((conn, service, open_session, collection))
-    }
-
-    fn proxy(conn: &Connection, path: &OwnedObjectPath, iface: &'static str) -> Result<Proxy<'static>, String> {
-        Proxy::new_owned(conn.clone(), SERVICE, path.clone().into_inner(), iface)
-            .map_err(|e| format!("{path} could not be addressed ({e})"))
-    }
-
-    fn keyring_read(request_attrs: HashMap<String, String>) -> Result<Option<String>, String> {
-        with_timeout(move || {
-            let (conn, service, item_session, _collection) = session()?;
-            let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
-                .call("SearchItems", &(request_attrs,))
-                .map_err(|e| format!("the keyring could not be searched ({e})"))?;
-            let Some(item) = unlocked.into_iter().next() else {
-                return Ok(None);
-            };
-            let (_session, _parameters, value, _content): (
-                OwnedObjectPath,
-                Vec<u8>,
-                Vec<u8>,
-                String,
-            ) = proxy(&conn, &item, IFACE_ITEM)?
-                .call("GetSecret", &(&item_session,))
-                .map_err(|e| format!("the stored value could not be read ({e})"))?;
-            String::from_utf8(value)
-                .map(Some)
-                .map_err(|_| "the stored value is not text".to_string())
-        })
-    }
-
-    fn keyring_write(
-        request_attrs: HashMap<String, String>,
-        label: String,
-        body: String,
-    ) -> Result<(), String> {
-        with_timeout(move || {
-            let (conn, _service, item_session, collection) = session()?;
-            let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
-            properties.insert("org.freedesktop.Secret.Item.Label", Value::from(label.as_str()));
-            properties.insert(
-                "org.freedesktop.Secret.Item.Attributes",
-                Value::from(request_attrs),
-            );
-            let secret = (item_session, Vec::<u8>::new(), body.into_bytes(), CONTENT_TYPE);
-            let (_item, prompt): (OwnedObjectPath, OwnedObjectPath) =
-                proxy(&conn, &collection, "org.freedesktop.Secret.Collection")?
-                    .call("CreateItem", &(properties, secret, true))
-                    .map_err(|e| format!("the value could not be stored ({e})"))?;
-            if prompt.as_str() != "/" {
-                return Err("storing the value would have needed a prompt".to_string());
-            }
-            Ok(())
-        })
-    }
-
-    fn keyring_remove(request_attrs: HashMap<String, String>) -> Result<(), String> {
-        with_timeout(move || {
-            let (conn, service, _item_session, _collection) = session()?;
-            let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = service
-                .call("SearchItems", &(request_attrs,))
-                .map_err(|e| format!("the keyring could not be searched ({e})"))?;
-            for item in unlocked {
-                let _prompt: OwnedObjectPath = proxy(&conn, &item, IFACE_ITEM)?
-                    .call("Delete", &())
-                    .map_err(|e| format!("a stored value could not be removed ({e})"))?;
-            }
-            Ok(())
-        })
-    }
-
-    // -----------------------------------------------------------------
-    // The file backend: one JSON document per profile rather than one file
-    // per value, for the same reason `secrets.rs`'s file store is one
-    // document rather than one file per cookie — a directory full of
-    // ad-hoc-named files in a profile is a worse audit surface than one
-    // named store, and `write_file` below is the same temp-then-rename
-    // shape `secrets.rs`'s `write_private` uses, for the same reason: a
-    // reader must see the old body or the new one, never half of either.
-    // -----------------------------------------------------------------
-
+    /// Account id, then key, then value.
     type FileMap = HashMap<String, HashMap<String, String>>;
 
     fn file_path() -> PathBuf {
@@ -5612,6 +5104,8 @@ mod local_storage_secrets {
             .unwrap_or_default()
     }
 
+    /// Temporary then rename, so a reader sees the old document or the new
+    /// one and never half of either; `0600` before anything is written.
     fn file_save(map: &FileMap) -> std::io::Result<()> {
         let final_path = file_path();
         let tmp = profile_dir().join(format!("{FILE_NAME}.new"));
@@ -5630,111 +5124,42 @@ mod local_storage_secrets {
         std::fs::rename(&tmp, &final_path)
     }
 
-    // -----------------------------------------------------------------
-    // The three operations, dispatched on the same `Store` cookies and
-    // identity already settled on this launch.
-    // -----------------------------------------------------------------
+    /// Apply `change` to the document and save it, reporting a failure under
+    /// `what` (a key name, never a value).
+    fn update(what: &str, change: impl FnOnce(&mut FileMap)) -> bool {
+        let mut map = file_load();
+        change(&mut map);
+        match file_save(&map) {
+            Ok(()) => true,
+            Err(e) => {
+                println!("  [local-storage] {what}: not saved ({e})");
+                false
+            }
+        }
+    }
 
     fn get(user_id: i64, key: &str) -> Option<String> {
-        match secrets::active() {
-            Store::None => None,
-            Store::File => file_load().get(&user_id.to_string()).and_then(|m| m.get(key)).cloned(),
-            Store::Keyring => match keyring_read(attrs(user_id, Some(key))) {
-                Ok(v) => v,
-                Err(why) => {
-                    println!("  [local-storage] {key}: not read back ({why})");
-                    None
-                }
-            },
-        }
+        file_load().get(&user_id.to_string()).and_then(|m| m.get(key)).cloned()
     }
 
     fn set(user_id: i64, key: &str, value: &str) -> bool {
-        match secrets::active() {
-            // Matches secrets.rs's own `Store::None` save: accepted and
-            // discarded rather than refused, so a user who opted out of
-            // storage entirely is not additionally punished with a JNI
-            // `false` the engine has no way to explain to anyone.
-            Store::None => true,
-            Store::File => {
-                let mut map = file_load();
-                map.entry(user_id.to_string())
-                    .or_default()
-                    .insert(key.to_string(), value.to_string());
-                match file_save(&map) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        println!("  [local-storage] {key}: not saved ({e})");
-                        false
-                    }
-                }
-            }
-            Store::Keyring => {
-                let label = format!(
-                    "Cordial: Roblox local storage ({key}) for profile {:?}",
-                    profile_dir().file_name().map(|n| n.to_string_lossy().into_owned())
-                );
-                match keyring_write(attrs(user_id, Some(key)), label, value.to_string()) {
-                    Ok(()) => true,
-                    Err(why) => {
-                        println!("  [local-storage] {key}: not saved ({why})");
-                        false
-                    }
-                }
-            }
-        }
+        update(key, |map| {
+            map.entry(user_id.to_string()).or_default().insert(key.to_string(), value.to_string());
+        })
     }
 
     fn delete(user_id: i64, key: &str) -> bool {
-        match secrets::active() {
-            Store::None => true,
-            Store::File => {
-                let mut map = file_load();
-                if let Some(m) = map.get_mut(&user_id.to_string()) {
-                    m.remove(key);
-                }
-                match file_save(&map) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        println!("  [local-storage] {key}: not removed ({e})");
-                        false
-                    }
-                }
+        update(key, |map| {
+            if let Some(m) = map.get_mut(&user_id.to_string()) {
+                m.remove(key);
             }
-            Store::Keyring => match keyring_remove(attrs(user_id, Some(key))) {
-                Ok(()) => true,
-                Err(why) => {
-                    println!("  [local-storage] {key}: not removed ({why})");
-                    false
-                }
-            },
-        }
+        })
     }
 
     fn delete_user(user_id: i64) -> bool {
-        match secrets::active() {
-            Store::None => true,
-            Store::File => {
-                let mut map = file_load();
-                map.remove(&user_id.to_string());
-                match file_save(&map) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        println!("  [local-storage] account values: not removed ({e})");
-                        false
-                    }
-                }
-            }
-            // No "key" attribute: every item this profile holds for the
-            // account, not one value of it.
-            Store::Keyring => match keyring_remove(attrs(user_id, None)) {
-                Ok(()) => true,
-                Err(why) => {
-                    println!("  [local-storage] account values: not removed ({why})");
-                    false
-                }
-            },
-        }
+        update("account values", |map| {
+            map.remove(&user_id.to_string());
+        })
     }
 
     // -----------------------------------------------------------------

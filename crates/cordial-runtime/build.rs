@@ -48,4 +48,44 @@ fn main() {
     std::fs::write(&dest, out).unwrap();
 
     println!("cargo:warning=generated {} stubs", symbols.len());
+
+    stamp_commit();
+}
+
+/// `CORDIAL_GIT_SHA` for `desktop::title`: the short commit, with `-dirty`
+/// when tracked files have uncommitted changes. A packager building without a
+/// `.git` can set `CORDIAL_GIT_SHA` itself. Neither leaves it unset.
+fn stamp_commit() {
+    println!("cargo:rerun-if-env-changed=CORDIAL_GIT_SHA");
+    if let Ok(sha) = std::env::var("CORDIAL_GIT_SHA") {
+        if !sha.trim().is_empty() {
+            println!("cargo:rustc-env=CORDIAL_GIT_SHA={}", sha.trim());
+            return;
+        }
+    }
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8(out.stdout).ok()?.trim().to_string())
+    };
+    // Rebuild when HEAD moves or the index changes. `--git-path` resolves
+    // these inside a linked worktree as well as in a plain checkout.
+    let mut watch = vec!["HEAD".to_string(), "index".to_string()];
+    if let Some(head_ref) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch.push(head_ref);
+    }
+    for name in watch {
+        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", &name]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let Some(sha) = git(&["rev-parse", "--short=9", "HEAD"]).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    println!("cargo:rustc-env=CORDIAL_GIT_SHA={sha}{}", if dirty { "-dirty" } else { "" });
 }

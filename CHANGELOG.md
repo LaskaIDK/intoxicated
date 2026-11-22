@@ -7,9 +7,10 @@ that was tested says what it was tested with, and a claim that was not is marked
 `INFERRED`. Several entries are retractions of earlier claims, because that is
 what the history contains and hiding it would make the rest less trustworthy.
 
-The version in `Cargo.toml` is stamped into the window title by
-`crates/cordial-shell/build.rs` via `git describe --tags`. A release reads
-`Cordial 0.6.0`; a development build reads `Cordial 0.6.0-14-g8db7100`.
+The version in `Cargo.toml` and the short commit are stamped into the window
+title by `crates/cordial-runtime/build.rs`: `Intoxicated <version> (<commit>)`.
+Entries below that describe an older stamping scheme describe what was true at
+the time.
 
 **There was never a 0.1.0.** The first version this project gave itself was
 0.2.0, in `8db7100`, once there was something a person could sign into. The 178

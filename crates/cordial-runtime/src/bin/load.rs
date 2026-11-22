@@ -1404,8 +1404,8 @@ fn install_webview_presenter() {
 fn install_webview_presenter() {
     println!(
         "  webview: built without the `webview` feature (needs webkitgtk6.0-devel); \
-         openWindow will open in your browser instead of an in-app window -- see \
-         `just build toolbox` for the embedded one"
+         openWindow will open in your browser instead of an in-app window -- build \
+         with `--features cordial-shell/webview,cordial-runtime/webview` for the embedded one"
     );
     cordial_runtime::webview::set_presenter(|request| {
         match cordial_plugins::urlopen::open(&request.url) {

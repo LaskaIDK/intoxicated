@@ -21,11 +21,8 @@ appData/LocalStorage/_memProfStorage*.json
 # Agent worktrees; these are live checkouts, not project content.
 .claude/worktrees/
 
-# Per-environment build outputs (just build distrobox|nix)
-target-distrobox/
-target-nix/
 # Any out-of-tree build directory, not a hand-maintained list of the ones that
-# exist today. `just build toolbox` makes `target-toolbox/`, agents working in
+# exist today. Agents working in
 # parallel make their own to dodge the shared `target/` lock, and three of them
 # were swept into a commit by a `git add -A` because the list did not cover them.
 target-*/

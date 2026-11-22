@@ -187,16 +187,7 @@ explicit about what you did and did not verify.** "Builds here, tests not run,
 reasoning checked against the dex" is a good pull request. "Should work" is not,
 and that is true whether or not you could run anything.
 
-The recommended way to get a complete environment, if you can, is the container
-this project builds in — it pins Fedora 44 and installs the pieces most hosts
-lack:
-
-```bash
-just build toolbox     # the recipe's comment has how to create the container
-```
-
-`just build host` works too if you have the headers listed above. Neither is
-required to open a pull request.
+`just build` builds the workspace on the host, with the headers listed above.
 
 Install `pipewire-devel` (`libpipewire-0.3-dev` on Debian/Ubuntu) before
 building if you want to work on OpenSL ES audio — `native/CMakeLists.txt`
@@ -210,45 +201,6 @@ compiles either way and quietly produces a different Cordial, so two people on
 the same commit can measure different binaries and neither can tell. In a
 project whose method is "verify by running", that costs more than a missing
 feature.
-
-### Or use the flake
-
-```bash
-nix develop      # or `direnv allow`, using the .envrc
-just check
-```
-
-`flake.nix` pins Clang, Rust, GTK4, libadwaita **and** both optional
-dependencies, so everyone builds the same thing. It prints the version of each
-on entry. It builds Cordial and nothing else: you still run the client on your
-own host with `just dev`, because the engine's behaviour depends on the real
-graphics stack, compositor and glibc — `--host-libc` makes that dependence
-explicit — and a hermetic runtime would be measuring something nobody ships.
-Users install the Flatpak; this is a contributor's shell.
-
-The per-distro lists above stay first-class. Most contributors do not have Nix
-and should not need it.
-
-**The flake has still not been built successfully by anyone, and this is now
-measured rather than `INFERRED`.** Run on the developer's Fedora Atomic host on
-2026-08-06, `nix develop` fails before evaluating anything:
-
-```text
-error: creating directory "/nix/store/.links": Read-only file system
-```
-
-`findmnt /nix` reports no mount at all — `/nix` is inside the read-only
-composefs image, `/nix/store` is not writable, and `nix-daemon` is inactive.
-Nix itself is present and working (`nix-core-2.34.8-1.fc44`); it has nowhere to
-put a store.
-
-So on an ostree host the store must be made writable first — the Determinate
-Systems installer handles ostree, or a systemd mount unit can bind a writable
-directory over `/nix`. **That is a larger change to the host than installing the
-one devel package Nix was reached for in order to avoid**, which is worth
-weighing before going down this road.
-
-If you are the first to build the flake successfully, say so and replace this.
 
 `webkitgtk6.0-devel` (`libwebkitgtk-6.0-dev` on Debian/Ubuntu) will be needed by
 whoever picks up the web view — Marketplace, Profile, Communities and most

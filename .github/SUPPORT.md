@@ -6,8 +6,7 @@
 pick the template that matches. Every one of them asks for the same
 **Diagnostics** block — get it from **Settings → Report a Problem** in
 Cordial, or run `cordial --diagnostics` (`cordial-shell --diagnostics` from a
-checkout, or `flatpak run io.github.luohoa97.Cordial --diagnostics` under
-Flatpak). It carries the Cordial and Roblox build, your kernel and
+checkout). It carries the Cordial and Roblox build, your kernel and
 distribution, and how Cordial was installed — no account, no token, no
 profile name, and nothing from your home directory. It is shown on screen
 before it is copied, so read it before you paste it.

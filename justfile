@@ -12,8 +12,8 @@ _default:
 clean what="":
     #!/usr/bin/env bash
     set -euo pipefail
-    # Written after a session filled a 728 GB disk to 99% across four target
-    # directories and one Flatpak build tree, and the failure did not look like
+    # Written after a session filled a 728 GB disk to 99% across several target
+    # directories, and the failure did not look like
     # a disk failure. Cargo cannot finish writing an rlib, and the next build
     # reports `can't find crate for winnow` — so it reads as a broken toolchain
     # or a corrupt registry, and the fix people reach for is reinstalling one of
@@ -27,7 +27,7 @@ clean what="":
     #                                       (TASKS.md U2)
     # Both are recoverable only by re-downloading or re-signing-in, and neither
     # is a build artifact.
-    for d in target-distrobox target-toolbox target-nix target-jnitrace .flatpak-builder; do
+    for d in target-jnitrace; do
         [ -e "$d" ] || continue
         printf '  %-18s %s\n' "$d" "$(du -sh "$d" 2>/dev/null | cut -f1)"
         rm -rf "$d"
@@ -42,122 +42,9 @@ clean what="":
     fi
     df -h . | tail -1
 
-# Build: just build [host|toolbox|distrobox|nix]  (Clang required; bionic will not build with GCC)
-build where="host":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Each environment gets its own CARGO_TARGET_DIR. They have different
-    # toolchains and different libraries visible, so sharing target/ between
-    # them means every switch is a full rebuild at best, and at worst a binary
-    # linked against headers from one and libraries from the other.
-    #
-    # A container-built binary still runs on the host: distrobox shares the
-    # filesystem, and the libraries this needs are present on the host already —
-    # webkitgtk in particular is installed there as a runtime library, and only
-    # its *headers* were missing, which is why building outside the host works
-    # and running outside it is unnecessary.
-    case "{{ where }}" in
-      host)
-        cargo build --release
-        ;;
-      distrobox)
-        # The optional dependencies are the point of this one. native/CMakeLists.txt
-        # silently omits the audio backend when libpipewire-0.3 is absent, and the
-        # web views want webkitgtk6.0-devel, both of which mean `dnf install` and a
-        # reboot on an immutable host. A container is neither.
-        # Superseded by `toolbox` above, which pins the image and installs a
-        # known dependency set. Kept because people already have a
-        # `my-distrobox`: it builds with whatever that container carries, and on
-        # a Fedora 43 image that is gtk4 4.20.3 against the 4.22 this workspace
-        # pins, which dies in three *-sys build scripts.
-        box="${CORDIAL_DISTROBOX:-my-distrobox}"
-        # Not `grep -q`. It exits at the first match and closes the pipe, which
-        # SIGPIPEs `distrobox list`, and `set -o pipefail` then reports the whole
-        # pipeline as failed — so the check inverted and claimed a container that
-        # plainly exists did not. Plain grep reads all of its input.
-        if ! distrobox list 2>/dev/null | grep "| $box " >/dev/null; then
-            echo "no distrobox called '$box' (set CORDIAL_DISTROBOX to pick another)" >&2
-            distrobox list 2>/dev/null >&2 || true
-            exit 1
-        fi
-        # The `webview` features, for the same reason `toolbox` below passes
-        # them: this recipe's own comment says the web views are the point of
-        # building in a container, and it then built without them for as long
-        # as it has existed. A container that carries webkitgtk6.0-devel and
-        # produces a binary with no libwebkitgtk in it is the worst of both --
-        # the dependency was installed, the build succeeded, and `openWindow`
-        # still did nothing.
-        distrobox enter "$box" -- bash -lc \
-          'CARGO_TARGET_DIR=target-distrobox cargo build --release --features cordial-shell/webview,cordial-runtime/webview'
-        echo "built into target-distrobox/release"
-        ;;
-      toolbox)
-        # Cordial's own container, and the recommended way to build. `distrobox`
-        # below predates it and is kept working for anyone who already has one.
-        #
-        # It exists because the two things the full client needs are exactly the
-        # two an immutable host will not give you without layering a package and
-        # rebooting: `webkitgtk6.0-devel` for the in-experience web window, and
-        # `libpipewire-0.3` headers for the audio backend, which
-        # native/CMakeLists.txt otherwise omits in silence.
-        #
-        # Fedora 44 specifically. Fedora 43 carries gtk4 4.20.3 and libadwaita
-        # 1.8.3 against the 4.22 / 1.9 this workspace pins, and the failure is
-        # three *-sys build scripts dying with a pkg-config hint that reads as a
-        # missing package rather than an old one.
-        #
-        # To create it:
-        #   distrobox create --name cordial \
-        #     --image registry.fedoraproject.org/fedora-toolbox:44 --yes
-        #   distrobox enter cordial -- sudo dnf install -y \
-        #     gtk4-devel libadwaita-devel webkitgtk6.0-devel pipewire-devel \
-        #     clang cmake gcc-c++ pkgconf-pkg-config openssl-devel \
-        #     wayland-devel vulkan-loader-devel libxkbcommon-devel \
-        #     binutils llvm lld librsvg2-tools patchelf
-        #
-        # binutils is not optional and not obvious: clang arrives without `ar`,
-        # and CMake's static-library step then fails with "Error running link
-        # command: no such file or directory", which names neither the tool nor
-        # the package.
-        #
-        # The last two are for packaging/appimage/build-appimage.sh rather than
-        # for `just build`, and were added on 2026-08-27 when the first attempt
-        # to run that script in this container stopped at `rsvg-convert is not
-        # installed`. patchelf matters more than it looks: linuxdeploy carries
-        # its own copy from 2022, which relocates .init without updating
-        # DT_INIT on any library with a .relr.dyn section -- every Fedora 44
-        # one -- and the AppImage then dies in the dynamic loader before main
-        # with nothing printed.
-        box="${CORDIAL_TOOLBOX:-cordial}"
-        if ! distrobox list 2>/dev/null | grep "| $box " >/dev/null; then
-            echo "no container called '$box' (set CORDIAL_TOOLBOX to pick another)" >&2
-            echo "create it with the commands in this recipe's comment" >&2
-            exit 1
-        fi
-        # Both crates' `webview` features, not only the shell's. The shell holds
-        # the WebKit window and `cordial-runtime` holds the presenter that calls
-        # it, so enabling one leaves the caller cfg'd out, nothing references
-        # `webview::open`, the linker collects it, and the binary carries no
-        # libwebkitgtk at all. That is the same dead-code shape that made web
-        # views silently do nothing for months, reappearing one layer up.
-        # `readelf -d target-toolbox/release/cordial-run | grep -i webkit` is the
-        # check that it actually linked.
-        distrobox enter "$box" -- bash -lc \
-          'CARGO_TARGET_DIR=target-toolbox cargo build --release --features cordial-shell/webview,cordial-runtime/webview'
-        echo "built into target-toolbox/release"
-        ;;
-      nix)
-        # Unverified on an ostree host, where /nix is part of the read-only image
-        # and nix-daemon is disabled. See CONTRIBUTING.md.
-        nix develop --command bash -c \
-          'CARGO_TARGET_DIR=target-nix cargo build --release'
-        echo "built into target-nix/release"
-        ;;
-      *)
-        echo "usage: just build [host|distrobox|nix]" >&2
-        exit 1
-        ;;
-    esac
+# Build: just build  (Clang required; bionic will not build with GCC)
+build:
+    cargo build --release
 
 # Run the workspace tests
 test:
@@ -166,7 +53,7 @@ test:
 # Build and test, the pre-pull-request gate
 check: build test
 
-# Start Cordial: just dev [--in host|toolbox|distrobox|nix] [--apk PATH] [--play]
+# Start Cordial: just dev [--apk PATH] [--play]
 dev *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -176,15 +63,11 @@ dev *args:
     # no arguments, which looks like a broken recipe rather than a missing
     # `set --`.
     set -- {{ args }}
-    apk="" env=host extra=()
+    apk="" extra=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --apk)   apk="${2:-}"; shift 2 ;;
             --apk=*) apk="${1#*=}"; shift ;;
-            # `--in` rather than a positional, because a positional would swallow
-            # `--apk` as its value — which it did, the first time this was written.
-            --in)    env="${2:-}"; shift 2 ;;
-            --in=*)  env="${1#*=}"; shift ;;
             # Start playing straight away, so a harness or an agent gets a
             # running client without a human pressing Roblox. Goes through the
             # window's own `win.launch` action, which is the same thing the
@@ -193,22 +76,10 @@ dev *args:
             *)       extra+=("$1"); shift ;;
         esac
     done
-    just build "$env"
-    # Each build environment has its own target directory, so the runner has to
-    # be told which one it is looking at. Assuming ./target meant `just build
-    # distrobox` followed by `just dev` silently ran the older HOST binary — a
-    # stale build that still executes is this project's most expensive kind of
-    # mistake, and it has already cost two measurements of code that was never
-    # under test.
-    case "$env" in
-      host)      bindir=target/release ;;
-      toolbox)   bindir=target-toolbox/release ;;
-      distrobox) bindir=target-distrobox/release ;;
-      nix)       bindir=target-nix/release ;;
-      *)         echo "usage: just dev [--in host|toolbox|distrobox|nix] [--apk PATH]" >&2; exit 1 ;;
-    esac
+    just build
+    bindir=target/release
     if [ ! -x "$bindir/cordial-shell" ]; then
-        echo "no cordial-shell in $bindir — did 'just build $env' succeed?" >&2
+        echo "no cordial-shell in $bindir; did 'just build' succeed?" >&2
         exit 1
     fi
     # Deliberately no check that the APK exists and no advice about how to get
@@ -249,12 +120,12 @@ dev *args:
     echo "built-in plugins from $CORDIAL_SYSTEM_PLUGIN_DIR" >&2
     exec "./$bindir/cordial-shell" ${extra+"${extra[@]}"}
 
-# Run the engine directly: just client [--in host|distrobox|nix] [--apk PATH] [--run SECS]
+# Run the engine directly: just client [--apk PATH] [--run SECS]
 client *args:
     #!/usr/bin/env bash
     set -euo pipefail
     set -- {{ args }}
-    apk="" lib="" run="600" env=host x11=0 extra=()
+    apk="" lib="" run="600" x11=0 extra=()
     # `--apk` and `--lib-dir` are spelled the way cordial-run spells them: this
     # recipe exists to stop people assembling that command by hand, not to teach
     # a second vocabulary for it. Anything unrecognised passes straight through,
@@ -267,8 +138,6 @@ client *args:
             --lib-dir=*) lib="${1#*=}"; shift ;;
             --run)       run="${2:-}"; shift 2 ;;
             --run=*)     run="${1#*=}"; shift ;;
-            --in)        env="${2:-}"; shift 2 ;;
-            --in=*)      env="${1#*=}"; shift ;;
             --x11)       x11=1; shift ;;
             *)           extra+=("$1"); shift ;;
         esac
@@ -336,18 +205,10 @@ client *args:
         echo "pass --lib-dir if the engine lives somewhere else" >&2
         exit 1
     fi
-    just build "$env"
-    # Whichever environment built it, run that one. Defaulting to ./target here
-    # would silently run a stale host binary after a container build.
-    case "$env" in
-      host)      bindir=target/release ;;
-      toolbox)   bindir=target-toolbox/release ;;
-      distrobox) bindir=target-distrobox/release ;;
-      nix)       bindir=target-nix/release ;;
-      *)         echo "usage: just client [--in host|distrobox|nix] ..." >&2; exit 1 ;;
-    esac
+    just build
+    bindir=target/release
     if [ ! -x "$bindir/cordial-run" ]; then
-        echo "no cordial-run in $bindir — did 'just build $env' succeed?" >&2
+        echo "no cordial-run in $bindir; did 'just build' succeed?" >&2
         exit 1
     fi
     # On for the same reason as in `just dev`: this recipe exists to be poked at.

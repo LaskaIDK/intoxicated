@@ -768,8 +768,37 @@ fn pump_main_msgs() -> bool {
     *ON.get_or_init(|| std::env::var_os("INTOXICATED_PUMP_MAIN_MSGS").is_some())
 }
 
+/// The looper of the thread running [`pump`], so another thread can wake it.
+static PUMP_LOOPER: std::sync::atomic::AtomicPtr<c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Wake the pump from another thread, the way `ALooper_wake` would. devctl
+/// calls this when it queues a command, so the command is applied now rather
+/// than after the pump's next wait.
+pub fn wake_pump() {
+    let p = PUMP_LOOPER.load(Ordering::Acquire);
+    if !p.is_null() {
+        looper_wake(p);
+    }
+}
+
+/// How long the pump waits for its descriptors: not at all while input is
+/// already queued in this process (where the wait cannot see it), else 50 ms
+/// with the display connection watched and 8 without.
+fn pump_wait_ms(input_backlog: bool, watching: bool) -> c_int {
+    if input_backlog {
+        0
+    } else if watching {
+        50
+    } else {
+        8
+    }
+}
+
 pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
     install_signal_handlers();
+    if let Some(l) = Looper::for_thread() {
+        PUMP_LOOPER.store(l as *const Looper as *mut c_void, Ordering::Release);
+    }
     // `--run 0` means no deadline at all: run until the window is closed or a
     // signal arrives. That is what a person playing a game wants — a session
     // should end when they end it, not when a number somebody picked runs out
@@ -827,7 +856,6 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
     let join_watch = JOIN_REQUESTED.load(Ordering::Relaxed);
     let join_started = std::time::Instant::now();
     let mut join_reported = false;
-    let mut focus_reported: Option<bool> = Some(true);
     // `focus-off`/`focus-on` -- see the override's own comment at the call site.
     // Latched by the `redraw` script action and consumed in the pump below,
     // where the AGDK handle is in scope. The action cannot call through
@@ -837,7 +865,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
     // `visible-off`/`visible-on` -- the same override as `focus_override`, for
     // the other half of the policy. See the call site.
     let mut visible_override: Option<bool> = None;
-    // Read once here rather than per tick. `CORDIAL_THROTTLE=off` is also the
+    // Read once here rather than per tick. `INTOXICATED_THROTTLE=off` is also the
     // control for every measurement of what this gate saves: it restores the
     // unconditional keepalive in the same binary and the same session.
     let policy = super::input::throttle_policy();
@@ -1323,16 +1351,13 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             // never seen at that rate, which is the shape of change this
             // codebase's history says to avoid making casually.
             //
-            // The X11 window tracks neither focus nor visibility, so `None`
-            // ("not known") is all there is unless a script says otherwise,
-            // and it leaves the last reported state alone.
-            // `CORDIAL_SCRIPT=...,60:focus-off,120:focus-on` sets the report,
-            // so the two states can be measured against
-            // each other inside one run without going near the compositor --
-            // AGENTS.md forbids synthesising input at one, and alt-tabbing by
-            // hand mid-measurement is not a control. It overrides the *report*
-            // and nothing else, so what the engine is told is the same call it
-            // would get from a real switch away.
+            // The X11 window reports its real focus changes itself, through
+            // `input::report_window_focus` (which sends only transitions).
+            // `CORDIAL_SCRIPT=...,60:focus-off,120:focus-on` overrides the
+            // report through the same call, so the two states can be measured
+            // against each other inside one run without going near the
+            // compositor -- AGENTS.md forbids synthesising input at one. It
+            // overrides the *report* and nothing else.
             if redraw_requested {
                 redraw_requested = false;
                 super::input::deliver_surface_redraw(handle);
@@ -1344,21 +1369,18 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                 }
             }
 
-            let observed = focus_override;
-            if let Some(now) = observed {
-                if focus_reported != Some(now) {
-                    if let Err(e) = intoxicated_linker_sys::game_activity::window_focus(handle, now) {
-                        eprintln!("[android] onWindowFocusChangedNative({now}) failed: {e}");
-                    }
+            if let Some(now) = focus_override {
+                if super::input::observed_window_focus() != Some(now) {
+                    super::input::report_window_focus(handle, now);
                     if instr {
                         eprintln!(
                             "[instr] t={:5.1}s focus -> {now}",
                             start.elapsed().as_secs_f64()
                         );
                     }
-                    focus_reported = Some(now);
                 }
             }
+            let observed = focus_override.or_else(super::input::observed_window_focus);
             // See `input::idle_keepalive`'s own comment: the engine's idle
             // throttle answers to `nativePassMouseMove` landing, not to a key
             // being held, so a player walking without touching the mouse gets
@@ -1380,8 +1402,11 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                 super::input::idle_keepalive();
             }
         }
+        // Events Xlib already read off the socket (a drain that hit its
+        // bound, or a round trip such as the lock's `XSync` pulling more in)
+        // are invisible to the wait, so with any queued it does not wait.
         looper_poll_once(
-            if watching { 50 } else { 8 },
+            pump_wait_ms(game_activity_handle.is_some() && super::input_backlog(), watching),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -2299,5 +2324,15 @@ mod tests {
         assert_eq!(looper_remove_fd(looper, fd), 1);
         // SAFETY: closing the descriptor this test opened.
         unsafe { close(fd) };
+    }
+
+    /// Defect 9.4: events Xlib had already read sat behind the 50 ms wait.
+    /// With any queued in-process, the pump does not wait at all.
+    #[test]
+    fn a_backlog_of_x_events_means_the_pump_does_not_wait() {
+        assert_eq!(pump_wait_ms(true, true), 0);
+        assert_eq!(pump_wait_ms(true, false), 0);
+        assert_eq!(pump_wait_ms(false, true), 50);
+        assert_eq!(pump_wait_ms(false, false), 8);
     }
 }

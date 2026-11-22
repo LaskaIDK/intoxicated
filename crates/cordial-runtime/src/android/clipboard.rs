@@ -274,6 +274,8 @@ extern "C" fn on_payload(json: *const c_char) {
 /// **Must be called on the thread that drains the X connection.** [`super::looper::pump`] is that thread; nothing
 /// else in this process may call it.
 pub fn pump_pending() {
+    // A Ctrl+V whose clipboard owner has not answered in time.
+    super::x11_clipboard::expire_read();
     let Some(extracted) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return;
     };
@@ -320,9 +322,11 @@ fn host_text(timeout: std::time::Duration) -> Result<String, String> {
 ///
 /// Returns how many characters went in. `Ok(0)` means no box had focus, which
 /// is a result and not a failure: text sent with nothing focused goes to handle
-/// 0 and the engine drops it in silence (see [`super::input::pass_text`]).
+/// 0 and the engine drops it in silence.
 ///
-/// **Must be called on the thread that drains the X connection.**
+/// **Must be called on the thread that drains the X connection**, and it
+/// blocks that thread for up to 400 ms; only the instrumentation script's
+/// `paste` uses it. Ctrl+V goes through `request_paste`, which does not wait.
 pub fn paste_into_engine(handle: i64) -> Result<usize, String> {
     if !enabled() {
         return Err("the clipboard bridge is off (CORDIAL_SKIP_CLIPBOARD)".into());
@@ -330,6 +334,64 @@ pub fn paste_into_engine(handle: i64) -> Result<usize, String> {
     let text = host_text(std::time::Duration::from_millis(400))?;
     insert_into_focused(handle, &text)
 }
+
+/// How long a Ctrl+V waits for the clipboard owner. Nothing blocks for it; the
+/// paste is only abandoned after it.
+const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Ctrl+V or Shift+Insert: ask for the host clipboard and return at once. The
+/// text goes in when the owner answers ([`paste_arrived`]), or straight away
+/// when Intoxicated owns the clipboard itself.
+fn request_paste(handle: i64, which: i64) {
+    if !enabled() {
+        println!("[clipboard] paste not done: the clipboard bridge is off (CORDIAL_SKIP_CLIPBOARD)");
+        return;
+    }
+    let paste = super::x11_clipboard::PasteFor {
+        handle,
+        which,
+        generation: linker::game_activity::textbox_generation(),
+    };
+    let started = host_clipboard().and_then(|cb| cb.begin_read(MAX_BYTES, PASTE_TIMEOUT, paste));
+    match started {
+        Ok(super::x11_clipboard::ReadStart::Now(text)) => paste_arrived(paste, Ok(text)),
+        Ok(super::x11_clipboard::ReadStart::Pending) => {
+            if trace() {
+                eprintln!("[clipboard] paste requested; waiting for the owner without blocking");
+            }
+        }
+        Err(e) => println!("[clipboard] paste failed: {e}"),
+    }
+}
+
+/// The answer to a [`request_paste`]: into the box it was for, if that box
+/// still has focus. Every failure is printed.
+pub(crate) fn paste_arrived(paste: super::x11_clipboard::PasteFor, text: Result<String, String>) {
+    #[cfg(test)]
+    TEST_PASTES.lock().unwrap_or_else(|e| e.into_inner()).push(text.clone());
+    let text = match text {
+        Ok(t) => t,
+        Err(e) => {
+            println!("[clipboard] paste failed: {e}");
+            return;
+        }
+    };
+    if linker::game_activity::focused_textbox() != Some(paste.which)
+        || linker::game_activity::textbox_generation() != paste.generation
+    {
+        println!("[clipboard] paste dropped: the box it was for no longer has focus");
+        return;
+    }
+    match insert_into_focused(paste.handle, &text) {
+        Ok(n) if trace() => eprintln!("[clipboard] pasted {n} characters"),
+        Ok(_) => {}
+        Err(e) => println!("[clipboard] paste failed: {e}"),
+    }
+}
+
+/// Every paste result, for the live test in `x11_clipboard`, which has no box.
+#[cfg(test)]
+pub(crate) static TEST_PASTES: Mutex<Vec<Result<String, String>>> = Mutex::new(Vec::new());
 
 /// The second half of [`paste_into_engine`]: put `text` into the focused box at
 /// the caret, replacing the selection if one is held.
@@ -391,11 +453,7 @@ pub fn run_text_shortcut(handle: i64, which: i64, shortcut: super::input::TextSh
                 super::input::deliver_field_state(handle, which, &state);
             }
         }
-        TextShortcut::Paste => match paste_into_engine(handle) {
-            Ok(n) if trace() => eprintln!("[clipboard] pasted {n} characters"),
-            Ok(_) => {}
-            Err(e) => println!("[clipboard] paste failed: {e}"),
-        },
+        TextShortcut::Paste => request_paste(handle, which),
         TextShortcut::Copy | TextShortcut::Cut => {
             let verb = if shortcut == TextShortcut::Copy { "copy" } else { "cut" };
             if !enabled() {

@@ -103,10 +103,14 @@ env:
                                      one of the engine's own Enum.Platform
                                      names; =Android is the control run. See
                                      docs/analysis/platform-identity.md
-  CORDIAL_WHEEL_SCALE=<f>            scroll wheel detents per notch (default 1);
+  INTOXICATED_WHEEL_SCALE=<f>        scroll wheel detents per notch (default 1);
                                      negative inverts the direction
-  CORDIAL_TRACE_WHEEL=1              log every wheel event and the arguments
+  INTOXICATED_TRACE_WHEEL=1          log every wheel event and the arguments
                                      nativePassMouseWheel received
+  INTOXICATED_TRACE_INPUT_LATENCY=1  time from each input entering the process
+                                     (X event read, devctl line) to its engine
+                                     call; summarised on stderr every 10 s and
+                                     by devctl's `latency` verb
   CORDIAL_NO_POINTER_LOCK=1          never capture the pointer, whatever the
                                      engine or the mouse asks for. The control
                                      for the capture path; it still polls and
@@ -2873,100 +2877,23 @@ fn main() -> ExitCode {
                                                 if wh.is_null() { "NOT exported; the scroll wheel will do nothing" } else { "resolved" }
                                             );
 
-                                            // The six gamepad natives, resolved
-                                            // together and stored together.
-                                            //
-                                            // Reported once here rather than at
-                                            // first use, and named individually
-                                            // when any is missing, because the
-                                            // failure this guards against is
-                                            // silent by construction: a build
-                                            // exporting the event natives but
-                                            // not the registration ones would
-                                            // take every button event and have
-                                            // been told nothing about the
-                                            // device they belong to.
-                                            // `set_gamepad_natives` stores none
-                                            // of them in that case, so the
-                                            // gap is here in the log rather
-                                            // than in a player's hands.
-                                            {
-                                                let sym = |n: &str| lib.symbol(n).unwrap_or(std::ptr::null_mut());
-                                                let missing = cordial_runtime::android::input::set_gamepad_natives(
-                                                    sym("Java_com_roblox_engine_jni_NativeInputInterface_nativeGamepadConnectEventWithGamepadType"),
-                                                    sym("Java_com_roblox_engine_jni_NativeInputInterface_nativeGamepadDisconnectEvent"),
-                                                    sym("Java_com_roblox_engine_jni_NativeInputInterface_nativeGamepadButtonEvent"),
-                                                    sym("Java_com_roblox_engine_jni_NativeInputInterface_nativeGamepadAxisEvent"),
-                                                    sym("Java_com_roblox_engine_jni_NativeInputInterface_nativeSetGamepadSupportedKeyWithGamepadType"),
-                                                    sym("Java_com_roblox_engine_jni_NativeInputInterface_nativeSetGamepadSupportedMotionWithGamepadType"),
-                                                );
-                                                if missing.is_empty() {
-                                                    println!("  input: gamepad natives resolved (all six)");
-                                                } else {
-                                                    println!(
-                                                        "  input: gamepad disabled; not exported: {}",
-                                                        missing.join(", ")
-                                                    );
-                                                }
-                                            }
+                                            // No gamepad natives, no touch
+                                            // native and no text-box geometry
+                                            // getter: nothing on X11 produces
+                                            // gamepad or touch input, and the
+                                            // field comes from `showKeyboard`.
 
                                             // The one native on this interface
-                                            // Cordial reads rather than writes:
-                                            // whether the engine wants the
-                                            // pointer locked to the window
-                                            // centre. Nothing had ever called
-                                            // it, so a first-person camera had
-                                            // no way to ask for the cursor.
-                                            // See `input::engine_wants_pointer_lock`
-                                            // for what is still INFERRED about
-                                            // which direction it is meant to be
-                                            // read in.
+                                            // the client reads rather than
+                                            // writes: whether the engine wants
+                                            // the pointer locked to the window
+                                            // centre (first person, shift
+                                            // lock). See
+                                            // `input::engine_wants_pointer_lock`.
                                             let ml = lib.symbol(
                                                 "Java_com_roblox_engine_jni_NativeInputInterface_nativeGetMainWindowIsMouseLockedCenter",
                                             ).unwrap_or(std::ptr::null_mut());
                                             cordial_runtime::android::input::set_mouse_lock_native(ml);
-                                            // The finger counterpart to
-                                            // nativePassMouseButton, and a
-                                            // native Cordial had never called
-                                            // because it had never had a
-                                            // `wl_touch` to call it from. Its
-                                            // descriptor `(IFFIII)V` is read
-                                            // out of this build's dex; what
-                                            // its three action values mean is
-                                            // still INFERRED -- see
-                                            // `input::TOUCH_DOWN`.
-                                            let pi = lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeInputInterface_nativePassInput",
-                                            ).unwrap_or(std::ptr::null_mut());
-                                            cordial_runtime::android::input::set_pass_input_native(pi);
-                                            println!(
-                                                "  input: nativePassInput {}",
-                                                if pi.is_null() {
-                                                    "NOT exported; touch reaches AGDK only"
-                                                } else {
-                                                    "resolved"
-                                                }
-                                            );
-                                            // The other native on this
-                                            // interface Cordial reads rather
-                                            // than writes: where the focused
-                                            // text box is. `showKeyboard`
-                                            // volunteers the same thing and is
-                                            // preferred, but it volunteers it
-                                            // before a modal has laid out --
-                                            // see `sync_text_overlay`.
-                                            let gt = lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeGLInterface_nativeGetTextBoxInfo",
-                                            ).unwrap_or(std::ptr::null_mut());
-                                            cordial_runtime::android::input::set_textbox_info_native(gt);
-                                            println!(
-                                                "  input: nativeGetTextBoxInfo {}",
-                                                if gt.is_null() {
-                                                    "NOT exported; a box focused with no geometry falls back to a placed bar"
-                                                } else {
-                                                    "resolved"
-                                                }
-                                            );
                                             println!(
                                                 "  input: nativeGetMainWindowIsMouseLockedCenter {}",
                                                 if ml.is_null() {

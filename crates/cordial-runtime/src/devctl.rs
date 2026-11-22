@@ -62,9 +62,18 @@ pub enum Cmd {
     /// so provoking it meant restarting the client, which loses the state you
     /// were trying to provoke it in.
     Fullscreen(bool),
+    /// A real focus change, handled exactly as a `FocusIn`/`FocusOut` from
+    /// the X server would be (keys and buttons released on a loss, the
+    /// engine told). Nothing is sent to the X server.
+    Focus(bool),
+    /// An X key event built in this process and run through the window's own
+    /// key dispatch: X keycode (evdev + 8) and X modifier state. Nothing is
+    /// sent to the X server; see `window::HostWindow::devctl_xkey`.
+    XKey { down: bool, keycode: u32, state: u32 },
 }
 
-static QUEUE: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
+/// Queued commands, each with when its line was read, for the latency trace.
+static QUEUE: Mutex<Vec<(std::time::Instant, Cmd)>> = Mutex::new(Vec::new());
 
 /// Commands accepted since start, so `info` can show the surface is live even
 /// when the thing being driven is not.
@@ -72,13 +81,16 @@ static ACCEPTED: AtomicU64 = AtomicU64::new(0);
 
 fn push(c: Cmd) {
     if let Ok(mut q) = QUEUE.lock() {
-        q.push(c);
+        q.push((std::time::Instant::now(), c));
     }
     ACCEPTED.fetch_add(1, Ordering::Relaxed);
+    // Applied on the pump's next iteration; without the wake that is after
+    // its wait, up to 50 ms on an idle client.
+    crate::android::looper::wake_pump();
 }
 
 /// Take everything queued. Called once per pump tick.
-pub fn drain() -> Vec<Cmd> {
+pub fn drain() -> Vec<(std::time::Instant, Cmd)> {
     match QUEUE.lock() {
         Ok(mut q) if !q.is_empty() => std::mem::take(&mut *q),
         _ => Vec::new(),
@@ -281,6 +293,39 @@ fn handle(line: &str) -> String {
             push(Cmd::Fullscreen(verb == "fullscreen"));
             "ok".into()
         }
+        "focus" => match it.next() {
+            Some(v @ ("in" | "out")) => {
+                push(Cmd::Focus(v == "in"));
+                "ok".into()
+            }
+            _ => "err focus <in|out>".into(),
+        },
+        // `xkey down|up <x-keycode> [x-state]`: the X key path, driven from
+        // inside the process. X keycodes are evdev + 8 (W is 25, Shift_L 50);
+        // the state is X's modifier mask (1 Shift, 4 Control, 8 Alt).
+        "xkey" => {
+            let down = match it.next() {
+                Some("down") => true,
+                Some("up") => false,
+                _ => return "err xkey <down|up> <x-keycode> [x-state]".into(),
+            };
+            match it.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(keycode) if (8..=255).contains(&keycode) => {
+                    let state = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                    push(Cmd::XKey { down, keycode, state });
+                    "ok".into()
+                }
+                _ => "err xkey <down|up> <x-keycode 8..255> [x-state]".into(),
+            }
+        }
+        // The input latency trace (`INTOXICATED_TRACE_INPUT_LATENCY=1`).
+        "latency" => match it.next() {
+            Some("reset") => {
+                crate::android::input::latency_reset();
+                "ok".into()
+            }
+            _ => format!("ok {}", crate::android::input::latency_summary()),
+        },
         "scroll" => match (num(it.next()), num(it.next()), num(it.next())) {
             (Some(x), Some(y), Some(d)) => {
                 push(Cmd::Scroll { x, y, detents: d });
@@ -336,11 +381,8 @@ fn info_line() -> String {
 /// failure that switch exists to make visible: doubled characters change
 /// `chars`, and the harness can assert on that without ever seeing a field.
 ///
-/// The value is the mirror `adopt_editor_text` keeps of the widget, not the
-/// widget itself -- the widget lives on GTK's thread and this runs on the
-/// socket's. That mirror is one signal-hop behind, and it is also precisely
-/// what `send_current_text` hands the engine, so it is the more useful of the
-/// two to assert on: it is what Roblox will be told.
+/// The value is the field `input` keeps for the focused box, read without
+/// refilling it: exactly the text and caret the engine was last told.
 fn textbox_line() -> String {
     let focus = intoxicated_linker_sys::game_activity::focused_textbox();
     let (text, caret) = crate::android::input::text_buffer_peek();
@@ -417,8 +459,8 @@ fn loopers_line() -> String {
     out
 }
 
-/// Monotonic milliseconds since the surface first ran, for the one input path
-/// that wants an event time. Started lazily rather than at load so that a run
+/// Monotonic milliseconds since the surface first ran, for the input paths
+/// that want an event time. Started lazily rather than at load so that a run
 /// which never enables this pays nothing for it.
 fn now_ms() -> i64 {
     static CLOCK: OnceLock<std::time::Instant> = OnceLock::new();
@@ -431,13 +473,9 @@ fn now_ms() -> i64 {
 /// only one that needs it, because it goes through AGDK's motion queue rather
 /// than through a bare native the way the others do.
 pub fn apply_queued(handle: i64) {
-    for cmd in drain() {
+    for (queued_at, cmd) in drain() {
+        crate::android::input::note_devctl_command(queued_at);
         match cmd {
-            // Routed by device rather than straight to the mouse natives. On
-            // a host with no touchscreen this is the only way the finger path
-            // gets exercised at all -- `CORDIAL_INPUT_TOUCH=1` and then
-            // `cordial_click` -- and it costs the mouse arm nothing, which
-            // still sends exactly what it always sent.
             Cmd::Move { x, y } => crate::android::input::script_move(handle, x, y, now_ms()),
             Cmd::Button { x, y, down, button } => {
                 crate::android::input::script_button(handle, x, y, down, button, now_ms())
@@ -470,6 +508,17 @@ pub fn apply_queued(handle: i64) {
                 crate::android::input::wheel(handle, x, y, 0.0, detents, now_ms())
             }
             Cmd::Fullscreen(on) => crate::android::backend_set_fullscreen(on),
+            Cmd::Focus(focus_in) => {
+                if let Some(w) = crate::android::window::current() {
+                    w.devctl_focus(handle, focus_in);
+                }
+            }
+            Cmd::XKey { down, keycode, state } => {
+                if let Some(w) = crate::android::window::current() {
+                    w.devctl_xkey(handle, down, keycode, state);
+                }
+            }
         }
     }
+    crate::android::input::clear_input_origin();
 }

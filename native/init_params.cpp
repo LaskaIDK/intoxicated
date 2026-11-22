@@ -590,7 +590,8 @@ public:
 /// The desktop's dark/light preference as `Configuration.uiMode` night bits.
 jint ui_mode_night_bits();
 /// Whether the display backend found a touchscreen on the seat, resolved
-/// against `CORDIAL_INPUT_TOUCH` before it gets here.
+/// against `INTOXICATED_INPUT_TOUCH` and `INTOXICATED_NO_TOUCH` before it
+/// gets here.
 bool host_has_touchscreen();
 
 class Configuration : public Object {
@@ -1723,7 +1724,7 @@ public:
         // Was a hardcoded `false`, which was true of every machine this has
         // been developed on and false of the ones the client is for. It now
         // reports what the display backend found on the seat, with
-        // `CORDIAL_INPUT_TOUCH` overriding it either way — see
+        // `INTOXICATED_INPUT_TOUCH` overriding it either way; see
         // `android::input::report_touchscreen`, which resolves both into the
         // single answer stored here.
         p->isTouchDevice = cordial::host_has_touchscreen() ? JNI_TRUE : JNI_FALSE;

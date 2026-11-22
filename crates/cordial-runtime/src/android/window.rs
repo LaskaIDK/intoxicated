@@ -92,6 +92,12 @@ struct Xlib {
     /// reimplemented by hand.
     lookup_string:
         unsafe extern "C" fn(*mut c_void, *mut c_char, c_int, *mut c_ulong, *mut c_void) -> c_int,
+    /// `XLookupKeysym(event, 0)`: the key's first keysym (group 1, level 1),
+    /// whatever the modifiers. What the layout prints on the unshifted key,
+    /// which is what the AGDK keycode and a modifier's self-bit are read from;
+    /// `XLookupString`'s keysym already has Shift applied (`exclam` for the 1
+    /// key), which is what made shifted keys vanish before.
+    lookup_keysym: unsafe extern "C" fn(*mut c_void, c_int) -> c_ulong,
     // ---- cursor, so the host pointer does not double the engine's own ----
     create_bitmap_from_data:
         unsafe extern "C" fn(Display, Window, *const c_char, c_uint, c_uint) -> c_ulong,
@@ -199,6 +205,7 @@ impl Xlib {
             warp_pointer: sym!("XWarpPointer"),
             query_pointer: sym!("XQueryPointer"),
             lookup_string: sym!("XLookupString"),
+            lookup_keysym: sym!("XLookupKeysym"),
             create_bitmap_from_data: sym!("XCreateBitmapFromData"),
             create_pixmap_cursor: sym!("XCreatePixmapCursor"),
             define_cursor: sym!("XDefineCursor"),
@@ -452,6 +459,132 @@ impl Xi {
     }
 }
 
+/// libX11's own input method, for the text a key commits to a focused box:
+/// dead keys and Compose sequences, and UTF-8 out of `Xutf8LookupString`
+/// whatever the process locale.
+///
+/// **The local method only (`@im=none`), never an IM server.** A server
+/// (fcitx, ibus over XIM) receives the keys it filters and hands them back
+/// later, which is latency on the game's input; the local method composes in
+/// this process, synchronously, from the locale's Compose table. Only key
+/// presses for a focused text box are filtered at all, so game keys never go
+/// near it. CJK input through an IM server is therefore not available.
+///
+/// The process locale is left alone (the engine shares it), so the Compose
+/// table is the one for the locale the process already has; under the C
+/// locale that is libX11's Latin-1 table, which composes every dead key on a
+/// German, French or Spanish layout (measured on this machine with locally
+/// built events: dead_acute + e gives "é", dead_circumflex twice gives "^").
+///
+/// A composed result comes back as a `KeyPress` with keycode 0 that
+/// `XFilterEvent` puts at the head of the queue; `dispatch_key` treats keycode
+/// 0 as text only, never as a key.
+struct Xim {
+    filter_event: unsafe extern "C" fn(*mut c_void, Window) -> c_int,
+    utf8_lookup_string:
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_char, c_int, *mut c_ulong, *mut c_int) -> c_int,
+    ic: *mut c_void,
+}
+
+// `XIMPreeditNothing | XIMStatusNothing`, and the lookup statuses, from Xlib.h.
+const XIM_PREEDIT_NOTHING: c_long = 0x0008;
+const XIM_STATUS_NOTHING: c_long = 0x0400;
+const X_BUFFER_OVERFLOW: c_int = -1;
+const X_LOOKUP_CHARS: c_int = 2;
+const X_LOOKUP_BOTH: c_int = 4;
+
+impl Xim {
+    /// Open the local input method and one input context on `window`.
+    fn open(display: Display, window: Window) -> Result<Self, String> {
+        // SAFETY: an already-loaded soname; the handle is never closed.
+        let lib = unsafe { dlopen(c"libX11.so.6".as_ptr(), RTLD_NOW) };
+        if lib.is_null() {
+            return Err("libX11.so.6 could not be reopened".into());
+        }
+        macro_rules! sym {
+            ($name:literal) => {{
+                // SAFETY: the handle is open; the names are Xlib's documented
+                // exports with the signatures they are given here.
+                let p = unsafe { dlsym(lib, $name.as_ptr()) };
+                if p.is_null() {
+                    return Err(format!("libX11 has no {}", $name.to_string_lossy()));
+                }
+                unsafe { std::mem::transmute(p) }
+            }};
+        }
+        let set_locale_modifiers: unsafe extern "C" fn(*const c_char) -> *mut c_char = sym!(c"XSetLocaleModifiers");
+        let open_im: unsafe extern "C" fn(Display, *mut c_void, *mut c_char, *mut c_char) -> *mut c_void =
+            sym!(c"XOpenIM");
+        // Variadic: name/value pairs ending in NULL.
+        let create_ic: unsafe extern "C" fn(*mut c_void, ...) -> *mut c_void = sym!(c"XCreateIC");
+        let set_ic_focus: unsafe extern "C" fn(*mut c_void) = sym!(c"XSetICFocus");
+        let filter_event = sym!(c"XFilterEvent");
+        let utf8_lookup_string = sym!(c"Xutf8LookupString");
+        // SAFETY: `display` and `window` are live; the strings are literals and
+        // the variadic list is the documented name/value form, NULL-terminated.
+        unsafe {
+            set_locale_modifiers(c"@im=none".as_ptr());
+            let im = open_im(display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            if im.is_null() {
+                return Err("XOpenIM refused the local input method".into());
+            }
+            let ic = create_ic(
+                im,
+                c"inputStyle".as_ptr(),
+                XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                c"clientWindow".as_ptr(),
+                window,
+                c"focusWindow".as_ptr(),
+                window,
+                std::ptr::null_mut::<c_void>(),
+            );
+            if ic.is_null() {
+                return Err("XCreateIC refused an input context".into());
+            }
+            set_ic_focus(ic);
+            Ok(Xim { filter_event, utf8_lookup_string, ic })
+        }
+    }
+
+    /// Whether the input method took this key event (a dead key, the middle of
+    /// a Compose sequence, or its end, whose result comes back as a keycode-0
+    /// press). `event` is a whole `XEvent`.
+    fn filter(&self, event: *mut c_void) -> bool {
+        // SAFETY: `event` is a live XEvent; window 0 means "the event's own".
+        unsafe { (self.filter_event)(event, 0) != 0 }
+    }
+
+    /// The UTF-8 text a key press commits, or empty.
+    fn committed_text(&self, event: *mut c_void) -> String {
+        let mut buf = vec![0u8; 64];
+        let (mut keysym, mut status): (c_ulong, c_int) = (0, 0);
+        for _ in 0..2 {
+            // SAFETY: `event` is a live XKeyPressedEvent, `buf` is as long as
+            // passed, and the out-pointers are live locals.
+            let n = unsafe {
+                (self.utf8_lookup_string)(
+                    self.ic,
+                    event,
+                    buf.as_mut_ptr() as *mut c_char,
+                    buf.len() as c_int,
+                    &mut keysym,
+                    &mut status,
+                )
+            };
+            if status == X_BUFFER_OVERFLOW {
+                buf = vec![0u8; n.max(0) as usize + 1];
+                continue;
+            }
+            if status == X_LOOKUP_CHARS || status == X_LOOKUP_BOTH {
+                let n = (n.max(0) as usize).min(buf.len());
+                return String::from_utf8_lossy(&buf[..n]).into_owned();
+            }
+            break;
+        }
+        String::new()
+    }
+}
+
 /// The X and Y movement in one `XI_RawMotion`, as `(accelerated, raw)`.
 ///
 /// Both arrays are packed: there is one value per bit set in `mask`, in bit
@@ -533,37 +666,8 @@ fn is_duplicate_raw(prev: Option<RawSampleKey>, cur: RawSampleKey) -> bool {
     prev == Some(cur)
 }
 
-/// Raw movement summed across one drain of the event queue, delivered to the
-/// engine once at the end of it rather than per event.
-///
-/// One call per drain rather than per event because a 1000 Hz mouse produces
-/// a thousand `XI_RawMotion` a second, each a JNI round trip into the engine,
-/// while the engine samples the delta once a frame anyway. Summing is
-/// lossless for a camera -- rotation is linear in the delta -- and the
-/// fractional parts of high-resolution devices are kept rather than rounded
-/// away per event, which is what an integer warp delta could not do.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct RawMotionAccumulator {
-    dx: f64,
-    dy: f64,
-    events: u32,
-}
-
-impl RawMotionAccumulator {
-    fn add(&mut self, d: (f64, f64)) {
-        self.dx += d.0;
-        self.dy += d.1;
-        self.events += 1;
-    }
-
-    /// The total so far, leaving the accumulator empty. `None` when nothing
-    /// moved, so a drain of zero-length samples does not wake the engine.
-    fn take(&mut self) -> Option<(f64, f64)> {
-        let out = (self.dx, self.dy);
-        *self = Self::default();
-        (out != (0.0, 0.0)).then_some(out)
-    }
-}
+// Raw movement is summed per drain in `input::PendingMotion`, which also owns
+// the rule that it is delivered before any button or key read after it.
 
 /// A mapped host window and the Android-side state the engine queries about it.
 pub struct HostWindow {
@@ -590,6 +694,9 @@ pub struct HostWindow {
     /// XInput2 when the server negotiated it, `None` for the warp fallback.
     /// See [`Xi`].
     xi: Option<Xi>,
+    /// The local input method for text-box text, `None` when libX11 would
+    /// not open one (text then comes from keysyms, without dead keys).
+    xim: Option<Xim>,
     /// Keyboard focus as the last *real* `FocusIn`/`FocusOut` left it: 0 not
     /// yet known, 1 focused, 2 not. See [`focus_change_is_real`] for which
     /// focus events count, and `sync_pointer_lock` for what reads it.
@@ -607,9 +714,6 @@ struct InputState {
     /// exact meaning: constant across a MOVE/UP sequence, not per-event.
     down_time_ms: i64,
     clock: std::time::Instant,
-    /// Keys the engine has been told are down and not yet told are up, as
-    /// (Android keycode, X keycode). See the `FOCUS_OUT` arm.
-    held_keys: Vec<(i32, i32)>,
     /// Where the pointer last was in window coordinates, from the last core
     /// button or motion event. A button release Cordial has to synthesise --
     /// on a real focus loss, or after another client's grab swallowed the
@@ -617,19 +721,8 @@ struct InputState {
     last_pos: (f32, f32),
 }
 
-/// Record that `key` went down or up, so a focus loss can release whatever is
-/// still down. A repeat of a key already held is not held twice: auto-repeat
-/// sends KeyPress over and over, and one release per press would send the
-/// engine releases for a key it was only ever pressed once.
-fn track_held_key(held: &mut Vec<(i32, i32)>, down: bool, key: (i32, i32)) {
-    if down {
-        if !held.contains(&key) {
-            held.push(key);
-        }
-    } else {
-        held.retain(|k| *k != key);
-    }
-}
+// Held keys are tracked in `input::Core`, by physical key, so a key released
+// after a modifier changed releases exactly what was pressed.
 
 /// X11 pointer capture state.
 ///
@@ -650,9 +743,6 @@ struct PointerLockState {
     /// went down instead -- see `lock_pointer`.
     centre: (i32, i32),
     saved_root: Option<(i32, i32)>,
-    /// Raw movement not yet handed to the engine. See
-    /// [`RawMotionAccumulator`].
-    raw: RawMotionAccumulator,
     /// Whether this lock has seen `XI_RawMotion` from a relative device. Until
     /// it has, core motion is still read the warp way, which is what keeps an
     /// absolute-only pointer (a tablet, most VM pointers) working under XI2:
@@ -665,10 +755,10 @@ struct PointerLockState {
     /// nothing.
     absolute_devices: Vec<(c_int, bool)>,
     /// Totals since the window opened, for the `pointerlock` report: raw
-    /// events taken, raw events refused as absolute, and drains delivered.
+    /// events taken and raw events refused as absolute. Deliveries are
+    /// counted where they happen, in `input`.
     raw_events: u64,
     raw_refused: u64,
-    raw_deliveries: u64,
     /// The last raw sample taken, and how many second deliveries of one were
     /// dropped. See [`is_duplicate_raw`].
     last_raw: Option<RawSampleKey>,
@@ -682,12 +772,10 @@ impl PointerLockState {
             warp: WarpPathMotion::engaged((0, 0)),
             centre: (0, 0),
             saved_root: None,
-            raw: RawMotionAccumulator::default(),
             raw_relative_seen: false,
             absolute_devices: Vec::new(),
             raw_events: 0,
             raw_refused: 0,
-            raw_deliveries: 0,
             last_raw: None,
             raw_duplicates: 0,
         }
@@ -1167,6 +1255,19 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
         }
     };
 
+    // Once, on stdout, like the lock mechanism above: whether typed text has
+    // dead keys and composition is a property of the session.
+    let xim = match Xim::open(display, window) {
+        Ok(xim) => {
+            println!("[android] X11 text input: libX11's local input method (dead keys and Compose)");
+            Some(xim)
+        }
+        Err(why) => {
+            println!("[android] X11 text input: no input method ({why}); text comes from keysyms, without dead keys");
+            None
+        }
+    };
+
     let host = HostWindow {
         xlib,
         display,
@@ -1183,12 +1284,12 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
             buttons: 0,
             down_time_ms: 0,
             clock: std::time::Instant::now(),
-            held_keys: Vec::new(),
             last_pos: (0.0, 0.0),
         }),
         pointer_lock: Mutex::new(PointerLockState::new()),
         fullscreen: AtomicBool::new(place.fullscreen),
         xi,
+        xim,
         focused: std::sync::atomic::AtomicU8::new(0),
     };
     // No touchscreen, and that is a statement about this backend rather than
@@ -1199,7 +1300,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
     // could not reach Cordial through this path however present it is. Saying
     // false is therefore true of what the client can actually receive, which is
     // what `isTouchDevice` is for. A user on a touchscreen who wants the mobile
-    // interface on X11 has `CORDIAL_INPUT_TOUCH=1`, which overrides this.
+    // interface on X11 has `INTOXICATED_INPUT_TOUCH=1`, which overrides this.
     super::input::report_touchscreen(false);
     Ok(WINDOW.get_or_init(|| host))
 }
@@ -1329,27 +1430,9 @@ fn keys_released_elsewhere(held: &[(i32, i32)], keymap: &[u8; 32]) -> Vec<(i32, 
         .collect()
 }
 
-/// The Android meta bit a modifier key's own event has to have corrected.
-///
-/// **An X key event's `state` is the modifier mask from before the event.** So
-/// Shift's own press arrives with Shift *not* in `state`, and its release with
-/// Shift still set -- every modifier's own event one step behind, in both
-/// directions. Wayland measured exactly this shape on its backend (see the
-/// `self_bit` comment in `wayland.rs`'s key handler: "down SHIFT -> 0x1002
-/// shift missing / up SHIFT -> 0x1003 shift still set") and corrects the one bit
-/// belonging to the key in hand; this is the same correction for X11, where
-/// the cause is the protocol's definition of `state` rather than event order.
-/// It matters for shift lock in particular, which is the engine reading a Shift
-/// key event: Android's own `KeyEvent` for a Shift press carries
-/// `META_SHIFT_ON`, and the release does not.
-fn modifier_self_meta(keysym: c_ulong) -> i32 {
-    match keysym {
-        0xffe1 | 0xffe2 => META_SHIFT_ON, // Shift_L, Shift_R
-        0xffe3 | 0xffe4 => META_CTRL_ON,  // Control_L, Control_R
-        0xffe9 | 0xffea => META_ALT_ON,   // Alt_L, Alt_R
-        _ => 0,
-    }
-}
+// A modifier key's own event carries the X state from before it, so Shift's
+// press lacks Shift and its release still has it; `input::meta_for_key`
+// corrects the key's own bit. Shift lock is the engine reading exactly that.
 
 /// Where a lock holds the pointer, in window coordinates.
 ///
@@ -1483,6 +1566,10 @@ impl WarpPathMotion {
 
     /// The end of one drain. Returns what the camera is owed, if anything, and
     /// whether the pointer should now be warped back to `anchor`.
+    ///
+    /// The live path hands each event's movement to `input` as it is read
+    /// (so a click later in the drain is delivered after it), and uses this
+    /// only for the warp-back; the owed total is what the tests below check.
     ///
     /// One warp per drain rather than one per event. Warping after every event
     /// of a backlog issued a warp for each, and every one of them was another
@@ -1737,7 +1824,6 @@ impl HostWindow {
             state.warp = WarpPathMotion::engaged(centre);
             state.centre = centre;
             state.saved_root = saved_root;
-            state.raw = RawMotionAccumulator::default();
             state.raw_relative_seen = false;
             state.absolute_devices.clear();
             state.last_raw = None;
@@ -1802,14 +1888,11 @@ impl HostWindow {
             eprintln!("[intoxicated] X11 pointer lock: dropped {purged} motion event(s) queued before the grab");
         }
 
+        // Anything read before the lock was unlocked motion and has been
+        // delivered; the unlocked delta starts again after the release.
+        super::input::discard_locked_motion();
         super::input::reset_mouse_delta();
-        // `forget_pending_unlocked_delta`'s own doc says it is called "at
-        // every site that also calls `reset_mouse_delta`" -- nothing on the
-        // X11 path currently writes `PENDING_UNLOCKED_DELTA` (only
-        // `wayland.rs`'s `relative_pointer_motion` does), so there is never
-        // anything here to forget. Called anyway so the doc's claim stays
-        // true rather than true of Wayland only.
-        super::input::forget_pending_unlocked_delta();
+        super::input::set_lock_anchor(Some(centre));
 
         if super::input::trace_mouse() {
             eprintln!(
@@ -1834,6 +1917,7 @@ impl HostWindow {
             state.centre = centre;
             state.warp.warped_to(centre);
         }
+        super::input::set_lock_anchor(Some(centre));
         // SAFETY: this struct's own live handles.
         unsafe {
             (self.xlib.warp_pointer)(self.display, 0, self.window, 0, 0, 0, 0, centre.0, centre.1);
@@ -1853,10 +1937,6 @@ impl HostWindow {
 
             state.locked = false;
             state.centre = (0, 0);
-            // Movement summed this drain and not yet delivered belongs to a
-            // lock that no longer exists; delivering it after the release
-            // would turn the camera with the cursor already free.
-            state.raw = RawMotionAccumulator::default();
             state.warp = WarpPathMotion::engaged((0, 0));
 
             (was_locked, saved_root)
@@ -1865,6 +1945,13 @@ impl HostWindow {
         if !was_locked {
             return;
         }
+        // Movement summed and not yet delivered belongs to a lock that no
+        // longer exists; delivering it after the release would turn the
+        // camera with the cursor already free. Every path that releases on
+        // purpose (a camera button let go, a focus loss) has delivered it
+        // already, because what reaches the engine next flushes it first.
+        super::input::discard_locked_motion();
+        super::input::set_lock_anchor(None);
 
         unsafe {
             if let Some(xi) = &self.xi {
@@ -1896,8 +1983,6 @@ impl HostWindow {
         }
 
         super::input::reset_mouse_delta();
-        // See the matching call in `lock_pointer` for why this is here too.
-        super::input::forget_pending_unlocked_delta();
 
         if super::input::trace_mouse() {
             eprintln!("[intoxicated] X11 pointer lock released");
@@ -1937,6 +2022,7 @@ pub(crate) fn pointer_lock_report() -> String {
         return "err no X11 window".into();
     };
     let buttons = w.input.lock().unwrap_or_else(|e| e.into_inner()).buttons;
+    let (_, raw_deliveries) = super::input::locked_deliveries();
     let state = w.pointer_lock.lock().unwrap_or_else(|e| e.into_inner());
     let motion = match &w.xi {
         Some(xi) => format!("xi{}.{}", xi.version.0, xi.version.1),
@@ -1957,7 +2043,7 @@ pub(crate) fn pointer_lock_report() -> String {
         state.raw_events,
         state.raw_duplicates,
         state.raw_refused,
-        state.raw_deliveries,
+        raw_deliveries,
         if current_pointer_acceleration() { "accelerated" } else { "raw" },
         locked = state.locked,
     )
@@ -2055,7 +2141,7 @@ const BUTTON_RELEASE: c_int = 5;
 const EXPOSE: c_int = 12;
 const CONFIGURE_NOTIFY: c_int = 22;
 const CLIENT_MESSAGE: c_int = 33;
-use super::x11_clipboard::{SELECTION_CLEAR, SELECTION_REQUEST};
+use super::x11_clipboard::{SELECTION_CLEAR, SELECTION_NOTIFY, SELECTION_REQUEST};
 
 /// `XConfigureEvent`. Another distinct layout: it carries the window's new
 /// geometry rather than a damaged rectangle.
@@ -2101,41 +2187,20 @@ struct XExposeEvent {
     count: c_int,
 }
 
-// X11 modifier bits (X.h) actually consulted below.
-const SHIFT_MASK: c_uint = 1 << 0;
-const LOCK_MASK: c_uint = 1 << 1; // Caps Lock
+// X11 modifier bits (X.h) consulted here; the META mapping is
+// `input::android_meta_state`.
 const CONTROL_MASK: c_uint = 1 << 2;
 const MOD1_MASK: c_uint = 1 << 3; // Alt, on essentially every layout in practice
 
-use super::input::{META_ALT_ON, META_CAPS_LOCK_ON, META_CTRL_ON, META_SHIFT_ON};
-
-fn android_meta_state(x11_state: c_uint) -> i32 {
-    let mut m = 0;
-    if x11_state & SHIFT_MASK != 0 {
-        m |= META_SHIFT_ON;
-    }
-    if x11_state & CONTROL_MASK != 0 {
-        m |= META_CTRL_ON;
-    }
-    if x11_state & MOD1_MASK != 0 {
-        m |= META_ALT_ON;
-    }
-    if x11_state & LOCK_MASK != 0 {
-        m |= META_CAPS_LOCK_ON;
-    }
-    m
-}
-
-// `android.view.MotionEvent.BUTTON_*` / `ACTION_*`, and the keysym table, now
-// live in `input.rs` — shared with the Wayland backend. See its module doc for
-// why the keysym table in particular carries over unchanged: X11 keysyms and
-// XKB keysyms are the same numbering.
+// `android.view.MotionEvent.BUTTON_*` / `ACTION_*` live in `input.rs`.
 use super::input::{
-    deliver_field_state, deliver_key, deliver_surface_redraw, deliver_mouse, edit_text_field,
-    keysym_to_android, pass_key_event, pass_mouse_button, pass_mouse_move, report_keyboard_state,
-    Caret, Edit, ACTION_BUTTON_PRESS, ACTION_BUTTON_RELEASE, ACTION_DOWN, ACTION_HOVER_MOVE, ACTION_MOVE,
-    ACTION_UP, BUTTON_BACK, BUTTON_FORWARD, BUTTON_PRIMARY, BUTTON_SECONDARY, BUTTON_TERTIARY,
+    deliver_surface_redraw, report_keyboard_state, ACTION_BUTTON_PRESS, ACTION_BUTTON_RELEASE,
+    ACTION_DOWN, ACTION_UP, BUTTON_BACK, BUTTON_FORWARD, BUTTON_PRIMARY, BUTTON_SECONDARY,
+    BUTTON_TERTIARY,
 };
+
+/// `XK_F11`, the client's own fullscreen toggle.
+const XK_F11: c_ulong = 0xffc8;
 
 /// X11 numbers buttons 1/2/3 as left/middle/right; Android's bit assignment
 /// puts secondary (right) before tertiary (middle). X11's conventional 8/9
@@ -2324,18 +2389,21 @@ impl HostWindow {
         state.buttons = step.buttons;
         let down_time = state.down_time_ms;
         drop(state);
-        for (action, buttons, action_button) in step.agdk_actions() {
-            deliver_mouse(handle, action, x, y, buttons, action_button, now, down_time);
-        }
+        // AGDK's events for the step, then the interface's own
+        // `nativePassMouseButton` -- every button, not only the primary one,
+        // since a right-button drag is how a mouse turns the camera. Any
+        // locked motion read before this edge goes to the engine first.
+        super::input::mouse_button(handle, &step.agdk_actions(), x, y, press, android_button, now, down_time);
+    }
 
-        // The interface's own input path, alongside AGDK's — and every button,
-        // not only the primary one. The gate that used to stand here dropped
-        // right and middle before they reached Roblox at all, and a
-        // right-button drag is how a mouse turns the camera.
-        pass_mouse_button(x, y, press, android_button);
+    /// The gesture state the AGDK half of a motion event is sent with.
+    fn gesture(&self) -> (i32, i64, i64) {
+        let state = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        (state.buttons, state.down_time_ms, state.clock.elapsed().as_millis() as i64)
     }
 
     fn dispatch_motion(&self, handle: i64, ev: &XInputEvent) {
+        let (buttons, down_time, now) = self.gesture();
         {
             let mut state = self
                 .pointer_lock
@@ -2368,10 +2436,17 @@ impl HostWindow {
                     return;
                 }
 
-                // Read now, delivered and warped back once at the end of the
-                // drain: see `WarpPathMotion` for why each event is measured
-                // from the last rather than from the anchor.
+                // Read now and handed to `input`, which delivers the drain's
+                // sum at its end or before the next button or key, whichever
+                // comes first. The warp back is once per drain. See
+                // `WarpPathMotion` for why each event is measured from the last
+                // rather than from the anchor.
                 let (dx, dy) = state.warp.motion((ev.x, ev.y));
+                let anchor = state.centre;
+                drop(state);
+                if (dx, dy) != (0, 0) {
+                    super::input::add_locked_motion(anchor, dx as f64, dy as f64, false, buttons, down_time, now);
+                }
                 if super::input::trace_mouse() {
                     eprintln!(
                         "[intoxicated] X11 pointer lock: motion at ({}, {}) -> delta ({dx}, {dy})",
@@ -2383,43 +2458,12 @@ impl HostWindow {
         }
 
         let (x, y) = (ev.x as f32, ev.y as f32);
-        let mut state = self
-            .input
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        state.last_pos = (x, y);
-        let now = state.clock.elapsed().as_millis() as i64;
-        let (buttons, down_time) = (state.buttons, state.down_time_ms);
-        drop(state);
-        // A held button makes this a drag — part of the gesture the DOWN
-        // started, hence ACTION_MOVE with the same down_time. No button held
-        // makes it a hover, which is what a mouse (as opposed to touch) sends
-        // when it moves without a button down.
-        let action = if buttons != 0 { ACTION_MOVE } else { ACTION_HOVER_MOVE };
-        deliver_mouse(handle, action, x, y, buttons, 0, now, down_time);
-        // And the path the interface reads. Both are driven: AGDK's contract is
-        // real and the engine consumes it, it is simply not what hit-tests the
-        // Lua UI.
-        pass_mouse_move(x, y);
-    }
-
-    /// One locked movement, to both input paths: AGDK sees a move at the
-    /// anchor (the absolute position does not change while locked) and
-    /// `nativePassMouseMove` carries the delta the camera turns by. Called
-    /// once per drain by both the raw path and the warp fallback; see
-    /// `flush_locked_motion`.
-    fn deliver_locked_delta(&self, handle: i64, anchor: (i32, i32), dx: f32, dy: f32) {
-        let input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        let buttons = input.buttons;
-        let down_time = input.down_time_ms;
-        let now = input.clock.elapsed().as_millis() as i64;
-        drop(input);
-        let action = if buttons != 0 { ACTION_MOVE } else { ACTION_HOVER_MOVE };
-        let (cx, cy) = (anchor.0 as f32, anchor.1 as f32);
-        deliver_mouse(handle, action, cx, cy, buttons, 0, now, down_time);
-        if dx != 0.0 || dy != 0.0 {
-            super::input::pass_mouse_move_delta(cx, cy, dx, dy);
-        }
+        self.input.lock().unwrap_or_else(|e| e.into_inner()).last_pos = (x, y);
+        // AGDK first (ACTION_MOVE with a button held, as part of the gesture
+        // its DOWN started, else ACTION_HOVER_MOVE), then the path the
+        // interface hit-tests, `nativePassMouseMove`, with the delta from the
+        // last reported position.
+        super::input::unlocked_motion(handle, x, y, buttons, down_time, now);
     }
 
     /// An XInput2 `GenericEvent`. Only `XI_RawMotion` is selected, and only
@@ -2467,6 +2511,7 @@ impl HostWindow {
     /// the device is relative.
     fn take_raw_motion(&self, xi: &Xi, key: RawSampleKey, acc: (f64, f64), unacc: (f64, f64)) {
         let source = key.2;
+        let (buttons, down_time, now) = self.gesture();
         let mut state = self.pointer_lock.lock().unwrap_or_else(|e| e.into_inner());
         if !state.locked {
             // In flight when the lock was released and the subscription
@@ -2497,10 +2542,18 @@ impl HostWindow {
             state.raw_refused += 1;
             return;
         }
-        state.raw_relative_seen = true;
+        if !state.raw_relative_seen {
+            // From here on core motion is not a measurement. Whatever the
+            // warp path read before this first raw sample and has not yet
+            // delivered is this same movement seen a second way.
+            state.raw_relative_seen = true;
+            super::input::drop_pending_warp();
+        }
         state.raw_events += 1;
+        let anchor = state.centre;
+        drop(state);
         let d = choose_camera_delta(current_pointer_acceleration(), acc, unacc);
-        state.raw.add(d);
+        super::input::add_locked_motion(anchor, d.0, d.1, true, buttons, down_time, now);
         if super::input::trace_mouse() {
             eprintln!(
                 "[intoxicated] X11 raw motion: time={} device={source} accelerated=({:.3}, {:.3}) raw=({:.3}, {:.3}) -> ({:.3}, {:.3})",
@@ -2509,33 +2562,25 @@ impl HostWindow {
         }
     }
 
-    /// Hand the drain's locked movement to the engine: the summed raw motion,
-    /// or what the warp path read, and then put the warp path's pointer back
-    /// on its anchor.
+    /// The end of a drain: hand the engine whatever locked movement is still
+    /// waiting (raw and warp-path, as one sum), then put the warp path's
+    /// pointer back on its anchor.
     fn flush_locked_motion(&self, handle: i64) {
-        let (anchor, raw, warp_owed, warp_back) = {
+        super::input::flush_locked_motion(handle);
+        let (anchor, warp_back) = {
             let mut state = self.pointer_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let raw = state.raw.take();
             if !state.locked {
                 return;
-            }
-            if raw.is_some() {
-                state.raw_deliveries += 1;
             }
             let anchor = state.centre;
             // Only the warp path warps back per drain. Once raw motion is in
             // charge the hidden pointer is moved only at the edge band, and
             // would otherwise be warped on every drain it drifted.
             let warp_path = !(self.xi.is_some() && state.raw_relative_seen);
-            let (owed, back) = state.warp.end_of_drain(anchor, warp_path);
-            (anchor, raw, owed, back)
+            // The owed total was already handed over event by event.
+            let (_owed, back) = state.warp.end_of_drain(anchor, warp_path);
+            (anchor, back)
         };
-        if let Some(total) = raw {
-            self.deliver_locked_delta(handle, anchor, total.0 as f32, total.1 as f32);
-        }
-        if let Some((dx, dy)) = warp_owed {
-            self.deliver_locked_delta(handle, anchor, dx as f32, dy as f32);
-        }
         if warp_back {
             // SAFETY: this struct's own live handles.
             unsafe {
@@ -2571,12 +2616,7 @@ impl HostWindow {
             );
         }
         if focus_change_is_real(mode, detail) {
-            if focus_in {
-                self.focused.store(1, Ordering::Release);
-            } else {
-                self.focused.store(2, Ordering::Release);
-                self.lose_focus(handle);
-            }
+            self.real_focus_change(handle, focus_in);
         } else if focus_in && mode == NOTIFY_UNGRAB {
             // Another client's keyboard grab has ended and the keyboard is
             // back. Nothing about the lock changes -- it was never released --
@@ -2589,14 +2629,31 @@ impl HostWindow {
         // warped the pointer twice per media key.
     }
 
+    /// A real focus change (see [`focus_change_is_real`]), from the X server or
+    /// from devctl's `focus` verb: record it, act on a loss, and tell the
+    /// engine (`onWindowFocusChangedNative`, which it never heard on X11
+    /// before).
+    fn real_focus_change(&self, handle: i64, focus_in: bool) {
+        if focus_in {
+            self.focused.store(1, Ordering::Release);
+        } else {
+            self.focused.store(2, Ordering::Release);
+            self.lose_focus(handle);
+        }
+        super::input::report_window_focus(handle, focus_in);
+    }
+
     /// The window really lost the keyboard: give the pointer back, and tell
     /// the engine every button and key it still believes is down is up.
     fn lose_focus(&self, handle: i64) {
+        // Movement read before the focus went is real movement: delivered,
+        // then the lock released.
+        super::input::flush_locked_motion(handle);
         self.release_pointer_lock();
 
-        let (buttons, (x, y), stranded) = {
-            let mut state = self.input.lock().unwrap_or_else(|e| e.into_inner());
-            (state.buttons, state.last_pos, std::mem::take(&mut state.held_keys))
+        let (buttons, (x, y)) = {
+            let state = self.input.lock().unwrap_or_else(|e| e.into_inner());
+            (state.buttons, state.last_pos)
         };
 
         // **Releases, not a cleared bitmask.** This used to set `buttons = 0`,
@@ -2621,17 +2678,11 @@ impl HostWindow {
         // direction for about five seconds after the camera's
         // warp/grab cycle, which releases the grab through this
         // arm. The Wayland backend has done this on
-        // `wl_keyboard.leave` for some time; this backend kept no
-        // held-key set to do it with. `INFERRED` that this is the
-        // whole of #41's second symptom -- no X11 session was run
-        // here -- but a release for a key that is up is harmless,
-        // and a missing one is the reported bug's shape.
-        if !stranded.is_empty() {
-            let now = self.now_ms();
-            for (keycode, x_keycode) in stranded {
-                deliver_key(handle, false, keycode, x_keycode, 0, 0, 0, now, now);
-                pass_key_event(false, x_keycode - 8, 0);
-            }
+        // `wl_keyboard.leave` for some time. A release for a key that is
+        // up is harmless, and a missing one is the reported bug's shape.
+        // Released with META 0, by the physical code the press went with.
+        if !super::input::held_keys().is_empty() {
+            super::input::release_all_keys(handle, self.now_ms());
             if super::input::trace_mouse() || super::input::trace_text() {
                 eprintln!("[intoxicated] X11 focus out: released keys still held");
             }
@@ -2665,11 +2716,10 @@ impl HostWindow {
                 &mut wy, &mut mask,
             ) != 0
         };
-        let (buttons, (x, y), keys_up) = {
-            let mut state = self.input.lock().unwrap_or_else(|e| e.into_inner());
-            let up = keys_released_elsewhere(&state.held_keys, &keymap);
-            state.held_keys.retain(|k| !up.contains(k));
-            (state.buttons, state.last_pos, up)
+        let keys_up = keys_released_elsewhere(&super::input::held_keys(), &keymap);
+        let (buttons, (x, y)) = {
+            let state = self.input.lock().unwrap_or_else(|e| e.into_inner());
+            (state.buttons, state.last_pos)
         };
         if pointer_known {
             for b in buttons_released_elsewhere(buttons, mask) {
@@ -2677,187 +2727,121 @@ impl HostWindow {
             }
         }
         if !keys_up.is_empty() {
-            let now = self.now_ms();
-            for (keycode, x_keycode) in keys_up {
-                deliver_key(handle, false, keycode, x_keycode, 0, 0, 0, now, now);
-                pass_key_event(false, x_keycode - 8, 0);
-            }
+            let x_keycodes: Vec<i32> = keys_up.iter().map(|&(_, x_keycode)| x_keycode).collect();
+            super::input::release_keys(handle, &x_keycodes, self.now_ms());
             if super::input::trace_mouse() || super::input::trace_text() {
                 eprintln!("[intoxicated] X11 keyboard grab ended: released keys let go during it");
             }
         }
     }
 
+    /// One `KeyPress` or `KeyRelease`, from `XNextEvent` or built locally by
+    /// devctl's `xkey`. `buf` is the whole `XEvent`.
+    ///
+    /// Two separate things happen, in this order:
+    ///
+    /// 1. **The key, to the game**, by physical X keycode. Every keycode from
+    ///    8 to 255 is a key (`input::host_key`), whatever the modifiers and
+    ///    the layout make of it; auto-repeat presses are dropped there, and a
+    ///    release goes out with whatever code its press went out with.
+    /// 2. **The text, to a focused text box**, on presses only (repeats
+    ///    included): a shortcut, a caret move, an erase or the text the input
+    ///    method committed (`input::host_text`).
+    ///
+    /// Escape is an ordinary key: Roblox opens its menu and drops its own
+    /// lock request, and the lock follows on the next pump. F11 is the one
+    /// key the client keeps, for fullscreen.
     fn dispatch_key(&self, handle: i64, buf: &mut [u8; 256], down: bool) {
         let mut keysym: c_ulong = 0;
-        let mut text = [0u8; 8];
-        // SAFETY: `buf` holds the XKeyEvent `XNextEvent` just filled, laid out
-        // identically to `XInputEvent` above (that layout compatibility is
-        // documented Xlib behaviour). A null compose-status argument is
-        // documented to mean "skip compose-key processing", not "pass a valid
-        // pointer" — Xlib treats it as optional.
+        let mut bytes = [0u8; 16];
+        // SAFETY: `buf` holds an XKeyEvent, laid out as `XInputEvent` (Xlib
+        // documents the shared prefix). A null compose status skips Xlib's
+        // own compose handling, which the input method does instead.
         let n = unsafe {
             (self.xlib.lookup_string)(
                 buf.as_mut_ptr() as *mut c_void,
-                text.as_mut_ptr() as *mut c_char,
-                text.len() as c_int,
+                bytes.as_mut_ptr() as *mut c_char,
+                bytes.len() as c_int,
                 &mut keysym,
                 std::ptr::null_mut(),
             )
         };
-        let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
-        let fallback = keysym_text_fallback(n, ev.state, keysym);
-        let mut fallback_buf = [0u8; 4];
-        let typed_text: &str = match fallback {
-            Some(ch) => ch.encode_utf8(&mut fallback_buf),
-            None => std::str::from_utf8(&text[..n.max(0) as usize]).unwrap_or(""),
+        let bytes = &bytes[..(n.max(0) as usize).min(bytes.len())];
+        let (keycode, state, time) = {
+            // SAFETY: as above.
+            let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
+            (ev.detail, ev.state, ev.time)
         };
-        let unicode = match fallback {
-            Some(ch) => ch as i32,
-            None if n > 0 => text[0] as i32,
-            None => 0,
+        // Keycode 0 is the input method handing back a composed result: text,
+        // and never a key.
+        let physical = (8..=255).contains(&keycode);
+        let keysym0 = if physical {
+            // SAFETY: as above; index 0 is always valid.
+            unsafe { (self.xlib.lookup_keysym)(buf.as_mut_ptr() as *mut c_void, 0) }
+        } else {
+            0
         };
-        // See `modifier_self_meta`: a modifier key's own event carries the
-        // mask from before it, so Shift's press would otherwise reach the
-        // engine without `META_SHIFT_ON` and its release with it.
-        let meta = {
-            let m = android_meta_state(ev.state);
-            let own = modifier_self_meta(keysym);
-            if down { m | own } else { m & !own }
-        };
-        let now = self.now_ms();
 
-        // **Escape is not special here any more.** It used to release the
-        // lock and set a latch that kept it released while the engine went on
-        // asking, and swallow the key so Roblox never saw it -- so in shift
-        // lock one Escape disabled the camera until shift lock was toggled,
-        // and the menu Escape is meant to open never opened. It now reaches
-        // the engine like any other key; Roblox opens its menu and drops its
-        // own lock request, and the lock follows on the next pump. See
-        // `pointer_lock_decision` for the measurement, and Wayland's `d440c4f`
-        // for the same change there.
-
-        // XK_F11. Like the Wayland game window, this backend is not the GTK
-        // launcher and therefore cannot inherit its `win.fullscreen` action.
-        if keysym == 0xffc8 {
+        if physical && (keysym == XK_F11 || keysym0 == XK_F11) {
             if down {
                 self.set_fullscreen(!self.fullscreen.load(Ordering::Relaxed));
             }
             return;
         }
 
+        let meta = super::input::meta_for_key(state, keysym0 as u64, down);
+        let focus = intoxicated_linker_sys::game_activity::focused_textbox();
         if super::input::trace_text() {
-            // `text=` is a length unless `CORDIAL_TRACE_TEXT_SHOW_PASSWORDS=1`:
-            // one character at a time is still a password, printed slowly.
             eprintln!(
-                "[intoxicated] key {} keysym={keysym:#x} text={} keycode={:?} focus={:?}",
+                "[intoxicated] key {} keycode={keycode} keysym={keysym:#x} base={keysym0:#x} meta={meta:#x} focus={focus:?}",
                 if down { "down" } else { "up" },
-                super::input::redacted(typed_text),
-                keysym_to_android(keysym),
-                intoxicated_linker_sys::game_activity::focused_textbox(),
             );
         }
 
-        // Real per-key downTime tracking (one slot per held key) is not
-        // implemented; both fields use the current time on every call. That
-        // is a simplification, not a faithful `downTime`, and is called out in
-        // the report — it does not block a key reaching the engine, only the
-        // precision of one timing field most UI code does not consult.
-        // Keys the Android keycode table covers. A keysym with no mapping — the
-        // shifted symbols, `@` among them — used to `return` here, which also
-        // skipped the text path below and silently dropped the character. Text
-        // does not need an Android keycode: `@` is a character whether or not
-        // AKEYCODE has a name for it, and an email address is unusable without
-        // it. So this is now a branch rather than an exit.
-        if let Some(keycode) = keysym_to_android(keysym) {
-            // A key already held that comes "down" again is an auto-repeat
-            // tick. `XkbSetDetectableAutoRepeat` (set in `open`) means those now
-            // arrive as bare `KeyPress` with no synthetic release between them,
-            // so the repeat is visible here as a down for a key still in
-            // `held_keys`. Drop it for the engine's key path: holding a key for
-            // a game action (walking, holding E to interact) is one press held,
-            // not a burst of presses -- forwarding each tick is what made a held
-            // key "spam" once the repeat delay elapsed. The text path below
-            // still runs on every tick, so holding a key inside a textbox
-            // repeats the character the way Android's own auto-repeat does.
-            let is_repeat = {
-                let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-                let already = down && input.held_keys.contains(&(keycode, ev.detail as i32));
-                track_held_key(&mut input.held_keys, down, (keycode, ev.detail as i32));
-                already
-            };
-            if !is_repeat {
-                deliver_key(handle, down, keycode, ev.detail as i32, meta, 0, unicode, now, now);
-                // The evdev code, not the Android keycode. X11 keycodes are evdev
-                // offset by 8 -- XKB reserves the low 8 for historical reasons every
-                // consumer has to undo. See `pass_key_event`.
-                pass_key_event(down, ev.detail as i32 - 8, meta);
-            }
-        } else {
-            super::trace(format_args!("unmapped X11 keysym {keysym:#x}"));
+        if physical {
+            let unicode = keysym_text_fallback(bytes, state, keysym).map_or(0, |c| c as i32);
+            super::input::host_key(
+                handle,
+                &super::input::HostKey {
+                    down,
+                    x_keycode: keycode,
+                    state,
+                    keysym0: keysym0 as u64,
+                    unicode,
+                    time: self.now_ms(),
+                },
+            );
         }
 
-        // And the text path. Android text fields are edited by state, not by
-        // keystrokes — delivering the key alone leaves the box empty, which is
-        // exactly what the login form did before this. Only on key-down: a
-        // release would deliver the same state twice.
-        if down {
+        if !down {
+            return;
+        }
+        if physical {
             // The timestamp ICCCM wants on a selection claim or conversion;
             // see `x11_clipboard::USER_TIME`.
-            super::x11_clipboard::note_user_time(ev.time);
-            // Only when the engine has told us a box is focused, via
-            // `showKeyboard`. Sending text with no focused box means sending it
-            // to handle 0, which is not a box — the engine drops it, silently,
-            // which is exactly how this failed before.
-            let Some(which) = intoxicated_linker_sys::game_activity::focused_textbox() else {
-                return;
-            };
-            // Ctrl+A/C/X/V, before anything reads the character.
-            //
-            // There is no engine call to look for here and that is correct
-            // rather than missing: on Android the `EditText` over the GL
-            // surface handles these itself and the engine only ever sees text
-            // arrive through `gametextinput`. On Wayland a `gtk::Text` is that
-            // editor; on X11 there is none, so this is. Before it was
-            // here, `XLookupString`'s control characters for Ctrl+A and Ctrl+C
-            // reached `Edit::Insert`, which drops control characters, and the
-            // shortcuts did nothing at all.
-            //
-            // The key itself has already gone to the engine above, exactly as
-            // on Wayland: `pass_key_event` withholds the letter while a box is
-            // focused and forwards Ctrl as a modifier, and AGDK's
-            // `onKeyDownNative` hears both, on both backends.
-            if let Some(shortcut) = super::input::text_shortcut(keysym, meta) {
-                super::clipboard::run_text_shortcut(handle, which, shortcut);
-                return;
-            }
-            let typed = typed_text;
-            // Editing keys, before text: an IME consumes these itself rather
-            // than committing them, and `XLookupString` reports nothing for
-            // them anyway. Keysyms from keysymdef.h. Shift turns a caret move
-            // into a selection, as in any desktop field.
-            let caret_key = match keysym {
-                0xff51 => Some(Caret::Left),  // XK_Left
-                0xff53 => Some(Caret::Right), // XK_Right
-                0xff50 => Some(Caret::Home),  // XK_Home
-                0xff57 => Some(Caret::End),   // XK_End
-                _ => None,
-            };
-            let extend = meta & META_SHIFT_ON != 0;
-            let edit = match (keysym, caret_key) {
-                (_, Some(to)) if extend => Edit::Extend(to),
-                (_, Some(to)) => Edit::Move(to),
-                (0xff08, _) => Edit::Backspace, // XK_BackSpace
-                (0xffff, _) => Edit::Delete,    // XK_Delete
-                _ => Edit::Insert(typed),
-            };
-            if let Some(state) = edit_text_field(edit) {
-                // AGDK's GameTextInput path, and Roblox's own. Both are driven
-                // for the same reason as the mouse: the first is the documented
-                // contract, the second is what the interface reads.
-                deliver_field_state(handle, which, &state);
-            }
+            super::x11_clipboard::note_user_time(time);
         }
+        // Text only for a box the engine focused through `showKeyboard`;
+        // handle 0 is not a box and the engine drops text sent to it.
+        let Some(which) = focus else {
+            return;
+        };
+        let typed = match &self.xim {
+            Some(xim) => {
+                if xim.filter(buf.as_mut_ptr() as *mut c_void) {
+                    // A dead key, or a Compose sequence in progress or just
+                    // finished; a finished one comes back as a keycode-0
+                    // press, next in the queue.
+                    return;
+                }
+                xim.committed_text(buf.as_mut_ptr() as *mut c_void)
+            }
+            None => keysym_text_fallback(bytes, state, keysym).map(String::from).unwrap_or_default(),
+        };
+        if super::input::trace_text() {
+            eprintln!("[intoxicated] key committed {}", super::input::redacted(&typed));
+        }
+        super::input::host_text(handle, which, keysym as u64, meta, &typed);
     }
 
     /// Drain and deliver whatever X11 input is already queued, then return.
@@ -2891,14 +2875,18 @@ impl HostWindow {
             return;
         }
 
-        // Bounded so a burst of queued motion events cannot turn one drain
-        // call into unbounded work inside the render loop's own timing
-        // budget.
-        const MAX_EVENTS_PER_DRAIN: usize = 64;
+        // **Everything queued, every wake.** This used to stop at 64 events,
+        // and whatever Xlib had already read past that waited for the next
+        // unrelated byte on the wire or the pump's 50 ms timeout: the tail of
+        // a fast mouse's burst (two raw copies and a core event per sample
+        // under the grab) arrived up to 50 ms late. The bound below exists
+        // only so a flood cannot hold the thread forever; when it is hit, the
+        // rest is still in Xlib's queue and `input_backlog` makes the pump's
+        // next wait zero.
+        const MAX_EVENTS_PER_DRAIN: usize = 4096;
         for _ in 0..MAX_EVENTS_PER_DRAIN {
-            // SAFETY: `self.display` is open; reached only after `poll` above
-            // found the connection readable (or a previous iteration left
-            // events already queued client-side).
+            // SAFETY: `self.display` is open. `XPending` flushes and reads
+            // what the socket has without blocking.
             if unsafe { (self.xlib.pending)(self.display) } <= 0 {
                 break;
             }
@@ -2907,18 +2895,77 @@ impl HostWindow {
             // `XEvent` union on every platform Xlib ships for; `buf` is live
             // for the call.
             unsafe { (self.xlib.next_event)(self.display, buf.as_mut_ptr() as *mut c_void) };
-            let event_type = unsafe { *(buf.as_ptr() as *const c_int) };
+            super::input::note_x_event_read();
+            self.dispatch_event(handle, &mut buf);
+        }
+        super::input::clear_input_origin();
 
+        self.flush_locked_motion(handle);
+        self.sync_pointer_lock();
+    }
+
+    /// Whether Xlib holds events already read off the socket, which `poll`
+    /// on the socket cannot see: the pump must not sleep on them.
+    pub fn input_backlog(&self) -> bool {
+        // SAFETY: `self.display` is open; `QueuedAlready` (0) reads nothing.
+        unsafe { (self.xlib.events_queued)(self.display, 0) > 0 }
+    }
+
+    /// devctl's `focus in|out`: the same handling a real `FocusIn` or
+    /// `FocusOut` (mode NotifyNormal) gets. Nothing is sent to the X server.
+    pub fn devctl_focus(&self, handle: i64, focus_in: bool) {
+        self.real_focus_change(handle, focus_in);
+    }
+
+    /// devctl's `xkey`: a `KeyPress` or `KeyRelease` built in this process and
+    /// run through the same dispatch as one read off the connection, so the
+    /// X11 key path (keysyms, the input method, the held table) can be driven
+    /// in game. **Nothing is sent to the X server**: the event exists only in
+    /// this process, and `XFilterEvent`'s put-back of a composed result goes
+    /// to this client's own queue.
+    pub fn devctl_xkey(&self, handle: i64, down: bool, keycode: u32, state: u32) {
+        let mut buf = [0u8; 256];
+        // SAFETY: the default root of this struct's own open display.
+        let root = unsafe { (self.xlib.default_root_window)(self.display) };
+        let ev = XInputEvent {
+            type_: if down { KEY_PRESS } else { KEY_RELEASE },
+            serial: 0,
+            send_event: 1,
+            display: self.display,
+            window: self.window,
+            root,
+            subwindow: 0,
+            time: 0,
+            x: 0,
+            y: 0,
+            x_root: 0,
+            y_root: 0,
+            state,
+            detail: keycode,
+            same_screen: 1,
+        };
+        // SAFETY: `buf` is larger than `XInputEvent`; an unaligned write.
+        unsafe { std::ptr::write_unaligned(buf.as_mut_ptr() as *mut XInputEvent, ev) };
+        // For the latency trace this is an X event in hand, as if
+        // `XNextEvent` had just returned it.
+        super::input::note_x_event_read();
+        self.dispatch_key(handle, &mut buf, down);
+    }
+
+    /// One event, by type.
+    fn dispatch_event(&self, handle: i64, buf: &mut [u8; 256]) {
+        // SAFETY: every XEvent starts with its `int type`.
+        let event_type = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const c_int) };
+        {
             match event_type {
                 BUTTON_PRESS | BUTTON_RELEASE => {
                     let ev = unsafe { &*(buf.as_ptr() as *const XInputEvent) };
                     self.dispatch_button(handle, ev, event_type == BUTTON_PRESS);
-                    // A camera button is captured now rather than at the end
-                    // of the drain, the same reasoning as Wayland's
-                    // `dispatch_pointer_button`: a drain can hold sixty-odd
-                    // events, and the drag anchor is meant to be where the
-                    // button went down, not wherever the pointer had got to.
-                    if event_type == BUTTON_PRESS && matches!(ev.detail, 2 | 3) {
+                    // A camera button is taken or let go now rather than at
+                    // the end of the drain: the drag anchor is meant to be
+                    // where the button went down, and motion read after the
+                    // release must not turn the camera (it is read unlocked).
+                    if matches!(ev.detail, 2 | 3) {
                         self.sync_pointer_lock();
                     }
                 }
@@ -2927,13 +2974,13 @@ impl HostWindow {
                     self.dispatch_motion(handle, ev);
                 }
                 KEY_PRESS | KEY_RELEASE => {
-                    self.dispatch_key(handle, &mut buf, event_type == KEY_PRESS);
+                    self.dispatch_key(handle, buf, event_type == KEY_PRESS);
                 }
                 FOCUS_IN | FOCUS_OUT => {
-                    self.dispatch_focus(handle, &buf, event_type == FOCUS_IN);
+                    self.dispatch_focus(handle, buf, event_type == FOCUS_IN);
                 }
                 GENERIC_EVENT => {
-                    self.dispatch_generic(&mut buf);
+                    self.dispatch_generic(buf);
                 }
                 EXPOSE => {
                     // SAFETY: `event_type == EXPOSE` means `XNextEvent` just
@@ -2953,10 +3000,11 @@ impl HostWindow {
                     let ev = unsafe { &*(buf.as_ptr() as *const XConfigureEvent) };
                     self.dispatch_configure(handle, ev.width, ev.height);
                 }
-                SELECTION_REQUEST | SELECTION_CLEAR => {
-                    // Another client asking for what Cordial copied, or taking
-                    // the clipboard over. See `x11_clipboard`.
-                    super::x11_clipboard::handle_event(&buf);
+                SELECTION_REQUEST | SELECTION_CLEAR | SELECTION_NOTIFY => {
+                    // Another client asking for what Intoxicated copied,
+                    // taking the clipboard over, or answering a paste. See
+                    // `x11_clipboard`.
+                    super::x11_clipboard::handle_event(buf);
                 }
                 CLIENT_MESSAGE => {
                     // `WM_DELETE_WINDOW` arrives as a ClientMessage whose
@@ -2979,9 +3027,6 @@ impl HostWindow {
                 _ => {}
             }
         }
-
-        self.flush_locked_motion(handle);
-        self.sync_pointer_lock();
     }
 
     /// The window changed size. Update what the engine is told about it.
@@ -3056,6 +3101,11 @@ pub fn pump_input_events(handle: i64) {
     if let Some(w) = current() {
         w.pump_input_events(handle);
     }
+}
+
+/// Whether X events are waiting in Xlib's queue, for the pump's wait.
+pub fn input_backlog() -> bool {
+    current().is_some_and(HostWindow::input_backlog)
 }
 
 // ------------------------------------------------------- ANativeWindow_*
@@ -3249,9 +3299,8 @@ extern "C" fn egl_swap_interval(dpy: *mut c_void, _interval: c_int) -> u32 {
     f(dpy, 0)
 }
 
-// The `NativeInputInterface` natives, the text-entry state machine, and
-// `set_input_natives` itself have all moved to `input.rs` — see its module
-// doc. `dispatch_key`, above, calls back into them by name.
+// The `NativeInputInterface` natives, the text field and the key rules are in
+// `input.rs`; `dispatch_key`, above, hands it what X reported.
 
 pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     macro_rules! f {
@@ -3274,21 +3323,23 @@ pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     ]
 }
 
-/// The character a key typed when `XLookupString` could not say, or `None`.
+/// The character a key typed, from its keysym, or `None`. The text path's
+/// source when there is no input method, and AGDK's `unicodeChar` always.
 ///
-/// `XLookupString` only ever produces Latin-1, so on a Cyrillic layout it
-/// returns no bytes and the letter was lost. The keysym still names it, so it
-/// is used then -- and only then. It must not win over bytes Xlib did produce,
-/// and must not fire under Control or Alt: Ctrl+A's keysym is still `a`, and
-/// letting it through inserted the letter into a focused TextBox where Xlib had
-/// correctly reported a control character or nothing at all.
-fn keysym_text_fallback(lookup_len: c_int, x11_state: c_uint, keysym: c_ulong) -> Option<char> {
-    const CONTROL_MASK: c_uint = 1 << 2;
-    const MOD1_MASK: c_uint = 1 << 3;
-    if lookup_len > 0 || x11_state & (CONTROL_MASK | MOD1_MASK) != 0 {
+/// **The keysym, not Xlib's bytes.** `XLookupString` returns Latin-1 in the C
+/// locale, so `é` came back as the single byte 0xE9, which is not UTF-8, and
+/// the letter was lost; a Cyrillic letter came back as no bytes at all. The
+/// keysym names the character on every layout and in every locale. The bytes
+/// still tell a control character (Ctrl+A is 0x01 with keysym `a`) from a
+/// printable one, and Control or Alt held types nothing.
+fn keysym_text_fallback(bytes: &[u8], x11_state: c_uint, keysym: c_ulong) -> Option<char> {
+    if x11_state & (CONTROL_MASK | MOD1_MASK) != 0 {
         return None;
     }
-    super::input::keysym_to_char(keysym).filter(|c| !c.is_control())
+    if bytes.first().is_some_and(|&b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    super::input::keysym_to_char(keysym as u64).filter(|c| !c.is_control())
 }
 
 #[cfg(test)]
@@ -3296,33 +3347,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn held_keys_are_tracked_once_and_dropped_on_release() {
-        let mut held = Vec::new();
-        track_held_key(&mut held, true, (51, 25));
-        track_held_key(&mut held, true, (51, 25)); // auto-repeat
-        track_held_key(&mut held, true, (47, 39));
-        assert_eq!(held, vec![(51, 25), (47, 39)]);
-        track_held_key(&mut held, false, (51, 25));
-        assert_eq!(held, vec![(47, 39)], "only the key that came up is forgotten");
-        track_held_key(&mut held, false, (99, 99)); // release for a key never seen
-        assert_eq!(held, vec![(47, 39)]);
-    }
-
-    #[test]
-    fn a_keysym_only_supplies_text_that_xlib_could_not() {
+    fn the_keysym_supplies_the_text_and_xlib_bytes_only_rule_out_control_characters() {
         // Cyrillic_a on a Russian layout: no Latin-1 bytes, no modifiers.
-        assert_eq!(keysym_text_fallback(0, 0, 0x06c1), Some('а'));
+        assert_eq!(keysym_text_fallback(&[], 0, 0x06c1), Some('а'));
         // Shift is how capitals are typed and must not suppress them.
-        assert_eq!(keysym_text_fallback(0, 1, 0x06e1), Some('А'));
-        // Bytes from Xlib always win, including for a plain Latin letter.
-        assert_eq!(keysym_text_fallback(1, 0, 0x0061), None);
+        assert_eq!(keysym_text_fallback(&[], 1, 0x06e1), Some('А'));
+        // A plain letter: the same character either way.
+        assert_eq!(keysym_text_fallback(b"a", 0, 0x0061), Some('a'));
+        // The defect: in the C locale Xlib hands back Latin-1 0xE9 for
+        // eacute, which is not UTF-8. The keysym's character is used.
+        assert_eq!(keysym_text_fallback(&[0xe9], 0, 0x00e9), Some('é'));
+        assert_eq!(keysym_text_fallback(&[0xfc], 1, 0x00dc), Some('Ü'));
         // Ctrl+A / Ctrl+C and Alt+letter: the keysym is the letter, but no
         // letter was typed.
-        assert_eq!(keysym_text_fallback(0, 1 << 2, 0x0061), None);
-        assert_eq!(keysym_text_fallback(0, 1 << 2, 0x0063), None);
-        assert_eq!(keysym_text_fallback(0, 1 << 3, 0x06c1), None);
+        assert_eq!(keysym_text_fallback(&[0x01], 1 << 2, 0x0061), None);
+        assert_eq!(keysym_text_fallback(&[], 1 << 2, 0x0063), None);
+        assert_eq!(keysym_text_fallback(&[], 1 << 3, 0x06c1), None);
+        // A control byte from Xlib means no text even without the mask.
+        assert_eq!(keysym_text_fallback(&[0x1b], 0, 0xff1b), None);
         // An editing key has no character to offer.
-        assert_eq!(keysym_text_fallback(0, 0, 0xff08), None);
+        assert_eq!(keysym_text_fallback(&[0x08], 0, 0xff08), None);
+        assert_eq!(keysym_text_fallback(&[], 0, 0xff08), None);
     }
 
     #[test]
@@ -3425,21 +3470,18 @@ mod tests {
 
     #[test]
     fn a_modifier_keys_own_event_carries_its_own_bit() {
+        use super::super::input::{keysym_to_android, meta_for_key, META_CTRL_ON, META_SHIFT_ON};
+        const SHIFT_MASK: c_uint = 1;
         // X reports the state from *before* the event: Shift's press has no
         // ShiftMask, its release still has it. The correction is the bit
         // belonging to the key in hand, set on down and cleared on up.
-        let fix = |state: c_uint, keysym: c_ulong, down: bool| {
-            let m = android_meta_state(state);
-            let own = modifier_self_meta(keysym);
-            if down { m | own } else { m & !own }
-        };
-        assert_eq!(fix(0, 0xffe1, true), META_SHIFT_ON, "Shift_L down");
-        assert_eq!(fix(SHIFT_MASK, 0xffe1, false), 0, "Shift_L up");
-        assert_eq!(fix(0, 0xffe2, true), META_SHIFT_ON, "Shift_R down");
-        assert_eq!(fix(0, 0xffe3, true), META_CTRL_ON, "Control_L down");
+        assert_eq!(meta_for_key(0, 0xffe1, true), META_SHIFT_ON, "Shift_L down");
+        assert_eq!(meta_for_key(SHIFT_MASK, 0xffe1, false), 0, "Shift_L up");
+        assert_eq!(meta_for_key(0, 0xffe2, true), META_SHIFT_ON, "Shift_R down");
+        assert_eq!(meta_for_key(0, 0xffe3, true), META_CTRL_ON, "Control_L down");
         // An ordinary key is untouched: W with Shift held keeps Shift.
-        assert_eq!(fix(SHIFT_MASK, 0x77, true), META_SHIFT_ON);
-        assert_eq!(fix(0, 0x77, false), 0);
+        assert_eq!(meta_for_key(SHIFT_MASK, 0x77, true), META_SHIFT_ON);
+        assert_eq!(meta_for_key(0, 0x77, false), 0);
         // Shift_L is Android's KEYCODE_SHIFT_LEFT, which is what the engine
         // reads for shift lock.
         assert_eq!(keysym_to_android(0xffe1), Some(59));
@@ -3467,26 +3509,49 @@ mod tests {
     }
 
     #[test]
-    fn the_acceleration_setting_picks_the_pair_and_the_drain_sums_it() {
+    fn the_acceleration_setting_picks_the_pair() {
+        // The drain's sum is `input::PendingMotion`, tested there with the
+        // same vectors this test used to carry.
         let acc = (6.0, -3.0);
         let raw = (2.0, -1.0);
         assert_eq!(choose_camera_delta(true, acc, raw), acc);
         assert_eq!(choose_camera_delta(false, acc, raw), raw);
+    }
 
-        let mut sum = RawMotionAccumulator::default();
-        assert_eq!(sum.take(), None, "an empty drain wakes nobody");
-        sum.add((0.25, 1.0));
-        sum.add((0.5, -3.0));
-        sum.add((0.25, 0.0));
-        assert_eq!(sum.events, 3);
-        // Fractions survive: a high-resolution mouse's sub-pixel samples add
-        // up rather than each rounding to nothing.
-        assert_eq!(sum.take(), Some((1.0, -2.0)));
-        assert_eq!(sum.take(), None, "taking empties it");
-        // Movement that cancels out within a drain delivers nothing.
-        sum.add((1.0, 1.0));
-        sum.add((-1.0, -1.0));
-        assert_eq!(sum.take(), None);
+    #[test]
+    fn a_focus_loss_holding_w_and_the_right_button_releases_both() {
+        use super::super::input::{Call, Config, Core, HostKey};
+        // The gesture rules choose the AGDK half; the core sends it and the
+        // button index, and releases the key by its physical code.
+        let mut core = Core::new(Config {
+            agdk_mouse: true,
+            agdk_key: false,
+            pass_key: true,
+            keys_while_typing: false,
+            wheel_scale: 1.0,
+        });
+        core.host_key(&HostKey { down: true, x_keycode: 25, state: 0, keysym0: 0x77, unicode: 'w' as i32, time: 1 }, false);
+        let pressed = ButtonStep::new(0, BUTTON_SECONDARY, true).unwrap();
+        core.button(&pressed.agdk_actions(), 300.0, 200.0, true, BUTTON_SECONDARY, 2, 2);
+        core.take_calls();
+
+        // What `lose_focus` does, in its order: each held button through the
+        // gesture rules at the last position, then every key.
+        for b in held_button_bits(pressed.buttons) {
+            let step = ButtonStep::new(pressed.buttons, b, false).unwrap();
+            core.button(&step.agdk_actions(), 300.0, 200.0, false, b, 3, 2);
+        }
+        core.release_all_keys(3);
+        let calls: Vec<Call> = core.take_calls().into_iter().map(|e| e.call).collect();
+        assert_eq!(
+            calls,
+            vec![
+                Call::Motion { action: ACTION_BUTTON_RELEASE, x: 300.0, y: 200.0, buttons: 0, action_button: BUTTON_SECONDARY, time: 3, down_time: 2 },
+                Call::Motion { action: ACTION_UP, x: 300.0, y: 200.0, buttons: 0, action_button: 0, time: 3, down_time: 2 },
+                Call::MouseButton { x: 300.0, y: 200.0, down: false, index: 1 },
+                Call::Key { down: false, code: 17, meta: 0 },
+            ]
+        );
     }
 
     #[test]
@@ -3728,6 +3793,63 @@ mod tests {
         assert_eq!(x11_button_to_wheel(5), Some((0.0, -1.0)));
         assert_eq!(x11_button_to_wheel(6), Some((-1.0, 0.0)));
         assert_eq!(x11_button_to_wheel(7), Some((1.0, 0.0)));
+    }
+
+    /// Defect 9.5: accented letters and dead keys were lost. Against a real
+    /// display's keymap, with events built in this process: nothing but the
+    /// (never mapped) window is sent to the server. Run with
+    /// `DISPLAY=... cargo test --release -p cordial-runtime -- --ignored input_method`.
+    #[test]
+    #[ignore = "needs an X display"]
+    fn the_input_method_composes_dead_keys_from_locally_built_events() {
+        let xlib = Xlib::load().expect("libX11");
+        // SAFETY: plain Xlib calls on the connection opened here.
+        let display = unsafe { (xlib.open_display)(std::ptr::null()) };
+        assert!(!display.is_null(), "no X display");
+        let root = unsafe { (xlib.default_root_window)(display) };
+        let window = unsafe { (xlib.create_simple_window)(display, root, 0, 0, 8, 8, 0, 0, 0) };
+        let xim = Xim::open(display, window).expect("the local input method");
+        // SAFETY: a documented Xlib export with this signature.
+        let to_keycode: unsafe extern "C" fn(Display, c_ulong) -> u8 =
+            unsafe { std::mem::transmute(dlsym(dlopen(c"libX11.so.6".as_ptr(), RTLD_NOW), c"XKeysymToKeycode".as_ptr())) };
+        let press = |keysym: c_ulong, state: c_uint| -> Option<[u8; 256]> {
+            let keycode = unsafe { to_keycode(display, keysym) };
+            (keycode != 0).then(|| {
+                let mut buf = [0u8; 256];
+                let ev = XInputEvent {
+                    type_: KEY_PRESS, serial: 0, send_event: 1, display, window, root, subwindow: 0,
+                    time: 0, x: 0, y: 0, x_root: 0, y_root: 0, state, detail: keycode as c_uint, same_screen: 1,
+                };
+                unsafe { std::ptr::write_unaligned(buf.as_mut_ptr() as *mut XInputEvent, ev) };
+                buf
+            })
+        };
+        let mut a = press(0x61, 0).expect("an a key");
+        assert!(!xim.filter(a.as_mut_ptr().cast()));
+        assert_eq!(xim.committed_text(a.as_mut_ptr().cast()), "a");
+        let mut shifted = press(0x61, 1).unwrap();
+        assert_eq!(xim.committed_text(shifted.as_mut_ptr().cast()), "A");
+        let mut ctrl = press(0x61, 4).unwrap();
+        assert_eq!(xim.committed_text(ctrl.as_mut_ptr().cast()), "\u{1}", "a control character, which inserts nothing");
+
+        // dead_acute, then e: both taken by the method, "é" put back as a
+        // keycode-0 press at the head of this client's queue.
+        let (Some(mut dead), Some(mut e)) = (press(0xfe51, 0), press(0x65, 0)) else {
+            println!("this keymap has no dead_acute; only the plain keys were checked");
+            return;
+        };
+        assert!(xim.filter(dead.as_mut_ptr().cast()), "the dead key is held back");
+        assert!(xim.filter(e.as_mut_ptr().cast()), "and the key that completes it");
+        assert!(unsafe { (xlib.events_queued)(display, 0) } > 0, "the result is queued in-process");
+        let mut back = [0u8; 256];
+        unsafe { (xlib.next_event)(display, back.as_mut_ptr() as *mut c_void) };
+        let ev = unsafe { std::ptr::read_unaligned(back.as_ptr() as *const XInputEvent) };
+        assert_eq!((ev.type_, ev.detail), (KEY_PRESS, 0));
+        assert!(!xim.filter(back.as_mut_ptr().cast()));
+        let composed = xim.committed_text(back.as_mut_ptr().cast());
+        println!("dead_acute + e -> {composed:?}");
+        assert_eq!(composed, "é");
+        unsafe { (xlib.destroy_window)(display, window) };
     }
 
     #[test]

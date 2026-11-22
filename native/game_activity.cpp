@@ -1726,8 +1726,8 @@ int cordial_input_mouse_wheel(void* fn, float x, float y, float delta, char* err
 /// `Enum.UserInputState`'s Begin/Change/End ordering and specifically *not*
 /// `MotionEvent`'s, where UP is 1 and MOVE is 2. Nothing readable in this build
 /// settles which of the two this native wants, and one session on a machine
-/// with a touchscreen would. Until that happens the mapping is `INFERRED` and
-/// `CORDIAL_NO_TOUCH=1` is how a user turns off a wrong one.
+/// with a touchscreen would. Until that happens the mapping is `INFERRED`.
+/// The runtime does not call it: X11 produces no touch input.
 ///
 /// `width`/`height` are the surface the coordinates are in. Passed rather than
 /// assumed because the engine has been told the canvas size separately through

@@ -102,6 +102,12 @@ pub fn pump_input_events(handle: i64) {
     window::pump_input_events(handle)
 }
 
+/// Whether host input is already queued in this process, where the looper's
+/// wait on the display connection cannot see it.
+pub fn input_backlog() -> bool {
+    window::input_backlog()
+}
+
 /// Everything the Android layer implements so far.
 pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     let mut v = assets::overrides();

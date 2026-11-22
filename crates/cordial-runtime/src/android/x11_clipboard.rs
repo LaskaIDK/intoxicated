@@ -26,13 +26,18 @@
 //! how every X11 client behaves, and an i3 session usually runs no manager.
 //!
 //! **Reading.** `XConvertSelection(CLIPBOARD, UTF8_STRING)` onto a property on
-//! Intoxicated's own window, then a bounded wait for the `SelectionNotify`, falling
-//! back to `STRING` once if the owner refuses UTF-8. The wait is the same 400 ms
-//! the GDK path uses and has the same shape: non-blocking checks
-//! (`XCheckTypedWindowEvent`, which removes only the one event and leaves every
-//! key and motion event queued for the pump in order) with `poll(2)` on the
-//! connection between them. An owner that sends `INCR` is refused by size: an
-//! owner only does that for a transfer far above the 64 KiB this will accept.
+//! Intoxicated's own window, falling back to `STRING` once if the owner refuses
+//! UTF-8. An owner that sends `INCR` is refused by size: an owner only does
+//! that for a transfer far above the 64 KiB this will accept.
+//!
+//! Ctrl+V does not wait for the answer: [`X11Clipboard::begin_read`] sends the
+//! request and returns, the owner's `SelectionNotify` arrives in the pump's
+//! ordinary drain like any other event, and the text goes into the box then
+//! (`clipboard::paste_arrived`). An owner that never answers is given up on
+//! after a second ([`expire_read`], from the pump). The pump used to block for
+//! up to 400 ms here, during which no input reached the engine and nothing
+//! was drawn from new input. [`X11Clipboard::read_text`], which waits, is kept
+//! for the instrumentation script's `paste` and the live test.
 //!
 //! Portable by construction, because the user this was written for runs a
 //! native FreeBSD build: only Xlib (`libX11.so.6`, which is the soname on both
@@ -163,6 +168,62 @@ pub fn decode_property(
         Err("the clipboard owner answered with a text type this does not read".into())
     }
 }
+
+/// What one `SelectionNotify` means for the paste waiting on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyStep {
+    /// Not the answer to the waiting request (another selection, another
+    /// window, a late answer to a target already given up on).
+    Ignore,
+    /// The owner refused UTF8_STRING: ask again for STRING.
+    RetryString,
+    /// The owner refused both: the paste fails.
+    Refused,
+    /// The text is in the transfer property: read it.
+    Read,
+}
+
+/// Decide what a `SelectionNotify` does to the waiting paste.
+pub fn notify_step(for_us: bool, waiting_target: Atom, target: Atom, property: Atom, utf8: Atom) -> NotifyStep {
+    if !for_us || target != waiting_target {
+        NotifyStep::Ignore
+    } else if property != NONE {
+        NotifyStep::Read
+    } else if waiting_target == utf8 {
+        NotifyStep::RetryString
+    } else {
+        NotifyStep::Refused
+    }
+}
+
+/// Who a waiting paste is for, handed back with its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteFor {
+    pub handle: i64,
+    /// The text box focused when Ctrl+V was pressed.
+    pub which: i64,
+    /// Its focus generation then; a paste for a box since blurred is dropped.
+    pub generation: u32,
+}
+
+/// How a paste started.
+pub enum ReadStart {
+    /// Intoxicated owns the clipboard itself: the text, now.
+    Now(String),
+    /// The request is out; the answer arrives through the pump.
+    Pending,
+}
+
+/// The paste waiting for the clipboard owner.
+struct PendingRead {
+    target: Atom,
+    deadline: std::time::Instant,
+    timeout: std::time::Duration,
+    max_bytes: usize,
+    paste: PasteFor,
+}
+
+static PENDING_READ: Mutex<Option<PendingRead>> = Mutex::new(None);
 
 // --------------------------------------------------------------------- Xlib
 
@@ -386,7 +447,29 @@ pub fn handle_event(buf: &[u8; 256]) {
                 }
             }
         }
+        SELECTION_NOTIFY => {
+            let ev = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const XSelectionEvent) };
+            cb.on_notify(&ev);
+        }
         _ => {}
+    }
+}
+
+/// Give up on a paste whose owner has not answered in time. Called from the
+/// pump every iteration; one lock and a clock read when nothing is waiting.
+pub fn expire_read() {
+    let expired = {
+        let mut pending = PENDING_READ.lock().unwrap_or_else(|e| e.into_inner());
+        match pending.as_ref() {
+            Some(p) if std::time::Instant::now() >= p.deadline => pending.take(),
+            _ => None,
+        }
+    };
+    if let Some(p) = expired {
+        super::clipboard::paste_arrived(
+            p.paste,
+            Err(format!("the clipboard owner did not answer within {} ms", p.timeout.as_millis())),
+        );
     }
 }
 
@@ -446,15 +529,39 @@ impl X11Clipboard {
         Err("the clipboard owner refused both UTF8_STRING and STRING; it holds no text".into())
     }
 
-    /// One `ConvertSelection` and its answer. `Ok(None)` is a refusal of this
-    /// target, which the caller may follow with another; `Err` ends the paste.
-    fn convert(
-        &self,
-        target: Atom,
-        deadline: std::time::Instant,
-        budget: std::time::Duration,
-        max_bytes: usize,
-    ) -> Result<Option<String>, String> {
+    /// Start reading `CLIPBOARD` as text without waiting for the answer. See
+    /// the module doc. A paste already waiting is replaced: the newer Ctrl+V
+    /// is the one the user is looking at.
+    pub fn begin_read(&self, max_bytes: usize, timeout: std::time::Duration, paste: PasteFor) -> Result<ReadStart, String> {
+        // SAFETY: as in `set_text`.
+        let owner = unsafe { (self.x.get_selection_owner)(self.display, self.atoms.clipboard) };
+        if owner == NONE {
+            return Err(
+                "nothing owns the X11 CLIPBOARD: nothing was copied, or the program that \
+                 copied it has exited"
+                    .into(),
+            );
+        }
+        if owner == self.window {
+            return match &*self.owned.lock().unwrap_or_else(|e| e.into_inner()) {
+                Some(o) => Ok(ReadStart::Now(o.text.clone())),
+                None => Err("Intoxicated owns the CLIPBOARD but holds no text".into()),
+            };
+        }
+        self.request(self.atoms.utf8_string);
+        *PENDING_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(PendingRead {
+            target: self.atoms.utf8_string,
+            deadline: std::time::Instant::now() + timeout,
+            timeout,
+            max_bytes,
+            paste,
+        });
+        Ok(ReadStart::Pending)
+    }
+
+    /// Ask the owner to convert `CLIPBOARD` to `target` into the transfer
+    /// property, and send the request now.
+    fn request(&self, target: Atom) {
         // SAFETY: as in `set_text`.
         unsafe {
             (self.x.delete_property)(self.display, self.window, self.atoms.transfer);
@@ -468,6 +575,42 @@ impl X11Clipboard {
             );
             (self.x.flush)(self.display);
         }
+    }
+
+    /// A `SelectionNotify` from the pump's drain, for the waiting paste.
+    fn on_notify(&self, ev: &XSelectionEvent) {
+        let outcome = {
+            let mut pending = PENDING_READ.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(p) = pending.as_mut() else { return };
+            let for_us = ev.selection == self.atoms.clipboard && ev.requestor == self.window;
+            match notify_step(for_us, p.target, ev.target, ev.property, self.atoms.utf8_string) {
+                NotifyStep::Ignore => return,
+                NotifyStep::RetryString => {
+                    p.target = XA_STRING;
+                    self.request(XA_STRING);
+                    return;
+                }
+                NotifyStep::Refused => pending.take().map(|p| {
+                    (p.paste, Err("the clipboard owner refused both UTF8_STRING and STRING; it holds no text".into()))
+                }),
+                NotifyStep::Read => pending.take().map(|p| (p.paste, self.read_transfer(p.max_bytes))),
+            }
+        };
+        if let Some((paste, result)) = outcome {
+            super::clipboard::paste_arrived(paste, result);
+        }
+    }
+
+    /// One `ConvertSelection` and its answer. `Ok(None)` is a refusal of this
+    /// target, which the caller may follow with another; `Err` ends the paste.
+    fn convert(
+        &self,
+        target: Atom,
+        deadline: std::time::Instant,
+        budget: std::time::Duration,
+        max_bytes: usize,
+    ) -> Result<Option<String>, String> {
+        self.request(target);
         let notify = loop {
             let mut buf: EventBuf = [0; 32];
             // SAFETY: `buf` is large enough for any `XEvent`. This removes the
@@ -505,7 +648,11 @@ impl X11Clipboard {
         if notify.property == NONE {
             return Ok(None);
         }
+        self.read_transfer(max_bytes).map(Some)
+    }
 
+    /// Read (and delete) the transfer property a conversion filled.
+    fn read_transfer(&self, max_bytes: usize) -> Result<String, String> {
         let mut actual_type: Atom = 0;
         let mut format: c_int = 0;
         let mut nitems: c_ulong = 0;
@@ -544,7 +691,7 @@ impl X11Clipboard {
             // SAFETY: allocated by Xlib for this call.
             unsafe { (self.x.free)(data as *mut c_void) };
         }
-        decode_property(actual_type, format, &bytes, after, &self.atoms, max_bytes).map(Some)
+        decode_property(actual_type, format, &bytes, after, &self.atoms, max_bytes)
     }
 
     fn answer(&self, req: &XSelectionRequestEvent) {
@@ -623,7 +770,7 @@ impl X11Clipboard {
     /// Answer whatever selection events are queued, the way `window.rs`'s pump
     /// would, for the live test below, which has no engine and so no pump.
     fn serve_queued(&self) {
-        for kind in [SELECTION_REQUEST, SELECTION_CLEAR] {
+        for kind in [SELECTION_REQUEST, SELECTION_CLEAR, SELECTION_NOTIFY] {
             loop {
                 let mut buf = [0u8; 256];
                 // SAFETY: as in `convert`.
@@ -694,6 +841,22 @@ mod tests {
     fn unknown_targets_are_refused() {
         let a = atoms();
         assert!(matches!(answer_request(999, &a, "x", 0), Answer::Refuse(_)));
+    }
+
+    /// The asynchronous paste: UTF-8 first, STRING once if refused, and
+    /// nothing that is not the answer to the waiting request.
+    #[test]
+    fn a_paste_retries_string_once_then_reads_or_fails() {
+        let a = atoms();
+        let u = a.utf8_string;
+        // Another window's or another selection's notify.
+        assert_eq!(notify_step(false, u, u, a.transfer, u), NotifyStep::Ignore);
+        // A late UTF-8 answer after the STRING retry went out.
+        assert_eq!(notify_step(true, XA_STRING, u, a.transfer, u), NotifyStep::Ignore);
+        assert_eq!(notify_step(true, u, u, NONE, u), NotifyStep::RetryString);
+        assert_eq!(notify_step(true, XA_STRING, XA_STRING, NONE, u), NotifyStep::Refused);
+        assert_eq!(notify_step(true, u, u, a.transfer, u), NotifyStep::Read);
+        assert_eq!(notify_step(true, XA_STRING, XA_STRING, a.transfer, u), NotifyStep::Read);
     }
 
     #[test]
@@ -810,6 +973,27 @@ mod tests {
             .expect("a paste from xclip");
         println!("read from xclip: {} bytes in {:?}", got.len(), t0.elapsed());
         assert_eq!(got, pasted);
+
+        // The same paste the way Ctrl+V does it: the request goes out and the
+        // call returns; the answer is handled when the pump drains it.
+        let paste = PasteFor { handle: 0, which: 1, generation: 0 };
+        let t0 = std::time::Instant::now();
+        let started = cb.begin_read(64 * 1024, std::time::Duration::from_millis(1000), paste).expect("a request");
+        let returned = t0.elapsed();
+        assert!(matches!(started, ReadStart::Pending), "another client owns it, so the answer is pending");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let result = loop {
+            cb.serve_queued();
+            expire_read();
+            if let Some(r) = super::super::clipboard::TEST_PASTES.lock().unwrap().pop() {
+                break r;
+            }
+            assert!(std::time::Instant::now() < until, "no answer and no expiry");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        println!("begin_read returned in {returned:?}; the answer arrived after {:?}", t0.elapsed());
+        assert_eq!(result.as_deref(), Ok(pasted));
+        assert!(returned < std::time::Duration::from_millis(5), "begin_read waited {returned:?}");
 
         // Over the limit: refused with the limit named, never truncated.
         let mut child = Command::new("xclip")

@@ -172,7 +172,10 @@ syscall sites the anticheat fix needs are found automatically for every build.
 
 Reason-304 is solved, so the client stays in the game. Sign-in, loading a game,
 moving around, mouse and keyboard (including shift-lock, Ctrl+A/C/X/V and real
-clipboard), uncapped framerate, held-key input, and audio all work. Meshes load at
+clipboard), uncapped framerate, held-key input, and audio all work. Keys reach
+the game by their position on any keyboard layout, with any modifiers held
+(sprint plus a number key, Shift+Tab, the keypad), and chat takes accented
+letters and dead keys. Meshes load at
 full detail, and on NVIDIA, whose Vulkan driver has no ETC2 textures, Intoxicated
 decodes them itself so the textures the engine would otherwise drop are drawn.
 

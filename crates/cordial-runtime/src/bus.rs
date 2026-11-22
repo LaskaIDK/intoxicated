@@ -1,16 +1,18 @@
 //! The engine's message bus: one native subscription per message id, shared by
-//! every listener in this process.
+//! every listener in this process, and the request handlers.
 //!
-//! `native/clipboard.cpp`'s `cordial_messagebus_subscribe` keeps one callback
-//! per message id, so a second subscribe on an id replaces the first callback
-//! and the first listener goes deaf without being told. The join link's
-//! `Game.launch` subscription and devctl's `bussub Game.launch` would collide
-//! exactly that way, and so would `bussub` on the clipboard's topic.
+//! `native/message_bus.cpp`'s `intoxicated_messagebus_subscribe` keeps one
+//! callback per message id, so a second subscribe on an id replaces the first
+//! callback and the first listener goes deaf without being told. The join
+//! link's `Game.launch` subscription and devctl's `bussub Game.launch` would
+//! collide exactly that way, and so would `bussub` on the clipboard's topic.
 //!
 //! So nothing in Rust calls that native directly except [`subscribe`] here. It
 //! subscribes each message id once, with a trampoline that knows its own slot,
 //! and the trampoline hands every payload to all the sinks registered for that
 //! id. Adding a sink to an id that is already subscribed makes no engine call.
+//! Request handlers (`Linking.openURL`) are bound through
+//! [`set_request_handler`], so every bus native has its one declaration here.
 //!
 //! Delivery takes no lock. The bus calls back on whichever thread published,
 //! sometimes from inside a `publishRaw` or `doSubscribeRaw` made by the very
@@ -25,6 +27,11 @@ use std::sync::Mutex;
 /// duration of the call, or null.
 pub type Sink = extern "C" fn(*const c_char);
 
+/// Answers one request: the request (NUL-terminated, valid for the call), a
+/// zeroed buffer for the answer and its length. Returns non-zero when it wrote
+/// a NUL-terminated answer; otherwise the engine is told `{"success":false}`.
+pub type RequestSink = extern "C" fn(*const c_char, *mut c_char, usize) -> c_int;
+
 /// The JNI class every bus native is called on.
 pub const MESSAGE_BUS_CLASS: &str = "com/roblox/universalapp/messagebus/MessageBus";
 pub const PUBLISH_RAW: &str = "Java_com_roblox_universalapp_messagebus_MessageBus_publishRaw";
@@ -32,6 +39,7 @@ pub const DO_SUBSCRIBE_RAW: &str = "Java_com_roblox_universalapp_messagebus_Mess
 pub const GET_MESSAGE_ID: &str = "Java_com_roblox_universalapp_messagebus_MessageBus_getMessageId";
 pub const GET_LAST_RAW: &str = "Java_com_roblox_universalapp_messagebus_MessageBus_getLastRaw";
 pub const IS_CONNECTED: &str = "Java_com_roblox_universalapp_messagebus_Connection_isConnected";
+pub const SET_REQUEST_HANDLER_RAW: &str = "Java_com_roblox_universalapp_messagebus_MessageBus_setRequestHandlerRaw";
 
 /// Message ids this process can subscribe to. The client itself uses three
 /// (`Game.launch`, `WebView.openWindow`, the clipboard's); the rest are room
@@ -41,19 +49,28 @@ pub const TOPICS: usize = 16;
 /// Sinks one message id can have.
 pub const SINKS_PER_TOPIC: usize = 8;
 
+// `native/message_bus.cpp`.
 unsafe extern "C" {
-    fn cordial_messagebus_subscribe(
+    fn intoxicated_messagebus_subscribe(
         f: *mut c_void,
         message_id: *const c_char,
         sink: Option<Sink>,
         err: *mut c_char,
         n: usize,
     ) -> c_int;
-    fn cordial_messagebus_connection_ptr(message_id: *const c_char) -> i64;
-    fn cordial_messagebus_is_connected(
+    fn intoxicated_messagebus_connection_value(message_id: *const c_char) -> i64;
+    fn intoxicated_messagebus_is_connected(
         f: *mut c_void,
-        ptr: i64,
+        value: i64,
         out_connected: *mut c_int,
+        err: *mut c_char,
+        n: usize,
+    ) -> c_int;
+    fn intoxicated_messagebus_set_request_handler(
+        f: *mut c_void,
+        protocol: *const c_char,
+        method: *const c_char,
+        sink: RequestSink,
         err: *mut c_char,
         n: usize,
     ) -> c_int;
@@ -206,7 +223,7 @@ fn native_subscribe(do_subscribe_raw: *mut c_void, message_id: &str, trampoline:
     // SAFETY: `id` and `err` outlive the call; the C side checks `f` and keeps
     // the callback object alive for the rest of the process.
     let rc = unsafe {
-        cordial_messagebus_subscribe(do_subscribe_raw, id.as_ptr(), Some(trampoline), err.as_mut_ptr().cast(), err.len())
+        intoxicated_messagebus_subscribe(do_subscribe_raw, id.as_ptr(), Some(trampoline), err.as_mut_ptr().cast(), err.len())
     };
     if rc == 0 {
         Ok(())
@@ -220,7 +237,7 @@ fn native_subscribe(do_subscribe_raw: *mut c_void, message_id: &str, trampoline:
 pub fn connection_ptr(message_id: &str) -> i64 {
     let Ok(id) = CString::new(message_id) else { return 0 };
     // SAFETY: reads a value the C side stored under this id.
-    unsafe { cordial_messagebus_connection_ptr(id.as_ptr()) }
+    unsafe { intoxicated_messagebus_connection_value(id.as_ptr()) }
 }
 
 /// What `Connection.isConnected` says about `message_id`'s subscription:
@@ -235,8 +252,40 @@ pub fn connected(is_connected: Option<*mut c_void>, message_id: &str) -> Option<
     let mut out: c_int = -1;
     let mut err = [0u8; 256];
     // SAFETY: the native resolved under its own name; the buffers outlive the call.
-    let rc = unsafe { cordial_messagebus_is_connected(f, ptr, &mut out, err.as_mut_ptr().cast(), err.len()) };
+    let rc = unsafe { intoxicated_messagebus_is_connected(f, ptr, &mut out, err.as_mut_ptr().cast(), err.len()) };
     (rc == 0).then_some(out != 0)
+}
+
+/// `setRequestHandlerRaw(protocol, method, handler)` through the native at
+/// `set_request_handler_raw`: from then on the engine's requests for
+/// `<protocol>.<method>` are answered by `sink`, on whichever engine thread
+/// asks. Handlers are never replaced or unbound.
+pub fn set_request_handler(
+    set_request_handler_raw: *mut c_void,
+    protocol: &str,
+    method: &str,
+    sink: RequestSink,
+) -> Result<(), String> {
+    let protocol = CString::new(protocol).map_err(|_| "the protocol has a NUL in it".to_string())?;
+    let method = CString::new(method).map_err(|_| "the method has a NUL in it".to_string())?;
+    let mut err = [0u8; 512];
+    // SAFETY: the strings and `err` outlive the call; the C side checks the
+    // native and keeps the handler object alive for the rest of the process.
+    let rc = unsafe {
+        intoxicated_messagebus_set_request_handler(
+            set_request_handler_raw,
+            protocol.as_ptr(),
+            method.as_ptr(),
+            sink,
+            err.as_mut_ptr().cast(),
+            err.len(),
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(text_before_nul(&err))
+    }
 }
 
 /// `publishRaw(messageId, json)`. Success means the bus took the message,
@@ -354,5 +403,46 @@ mod tests {
     fn nothing_is_connected_that_was_never_subscribed() {
         assert_eq!(connection_ptr("test.NeverSubscribed"), 0);
         assert_eq!(connected(None, "test.NeverSubscribed"), None);
+    }
+
+    /// The natives in `native/message_bus.cpp`, with no engine and no JavaVM:
+    /// each one refuses with its own reason, and a refused subscribe leaves
+    /// the id free to subscribe later.
+    #[test]
+    fn the_bus_natives_refuse_cleanly_without_an_engine() {
+        static NEVER: AtomicU32 = AtomicU32::new(0);
+        extern "C" fn never(_: *const c_char) {
+            NEVER.fetch_add(1, Ordering::SeqCst);
+        }
+        extern "C" fn no_answer(_: *const c_char, _: *mut c_char, _: usize) -> c_int {
+            0
+        }
+        // Stand-ins with the natives' own shapes, so that even in a process
+        // that had a JavaVM the call would be well defined. Never reached
+        // here: the missing JavaVM is reported first.
+        static REACHED: AtomicU32 = AtomicU32::new(0);
+        extern "C" fn fake_subscribe(_: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: u8) -> *mut c_void {
+            REACHED.fetch_add(1, Ordering::SeqCst);
+            std::ptr::null_mut()
+        }
+        extern "C" fn fake_set_handler(_: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void) {
+            REACHED.fetch_add(1, Ordering::SeqCst);
+        }
+        let e = subscribe(std::ptr::null_mut(), "test.NoEngine", Some(never)).unwrap_err();
+        assert!(e.contains("doSubscribeRaw is not exported"), "{e}");
+        assert_eq!(connection_ptr("test.NoEngine"), 0);
+        let e = subscribe(fake_subscribe as *mut c_void, "test.NoEngine", Some(never)).unwrap_err();
+        assert!(e.contains("no JavaVM"), "{e}");
+        let e = set_request_handler(std::ptr::null_mut(), "Linking", "openURL", no_answer).unwrap_err();
+        assert!(e.contains("setRequestHandlerRaw is not exported"), "{e}");
+        let fake = fake_set_handler as *mut c_void;
+        let e = set_request_handler(fake, "Linking", "openURL", no_answer).unwrap_err();
+        assert!(e.contains("no JavaVM"), "{e}");
+        assert!(set_request_handler(fake, "Link\0ing", "openURL", no_answer).is_err());
+        assert_eq!(REACHED.load(Ordering::SeqCst), 0);
+        // isConnected with nothing stored is not a question worth asking.
+        assert_eq!(connected(Some(fake), "test.NoEngine"), None);
+        assert_eq!(NEVER.load(Ordering::SeqCst), 0);
+        assert_eq!(subscribe_with("test.NoEngine", Some(never), |_| Ok(())).unwrap(), Joined::Subscribed);
     }
 }

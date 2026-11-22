@@ -490,7 +490,7 @@ static std::string build_user_agent() {
 ///
 /// `buf`/`n` rather than returning a `std::string` across the FFI boundary,
 /// matching every other Rust-facing native in this tree (`cordial_set_display_size`'s
-/// neighbours below, `cordial_messagebus_subscribe` in clipboard.cpp) — none
+/// neighbours below, `intoxicated_messagebus_subscribe` in message_bus.cpp): none
 /// of them hand a C++ standard-library object across the boundary, all of
 /// them fill a caller-owned buffer and report how much they needed. Returns
 /// the full length of the User-Agent regardless of whether it fit, the same

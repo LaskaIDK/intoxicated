@@ -1,7 +1,7 @@
 //! The X11 CLIPBOARD selection, on the connection `window.rs` already holds.
 //!
-//! **Why this exists rather than GDK.** `clipboard.rs` reached the host
-//! clipboard through `gdk::Display::default()`, and on the X11 backend GTK is
+//! **Why this exists rather than GDK.** The inherited clipboard bridge reached
+//! the host clipboard through `gdk::Display::default()`, and on the X11 backend GTK is
 //! never initialised -- `window.rs` opens a raw Xlib toplevel and nothing
 //! else. So every paste and every copy failed with "GTK has no display
 //! open", and on X11 that error went to a trace that is off by default: Ctrl+V
@@ -473,8 +473,10 @@ pub fn expire_read() {
     }
 }
 
+/// `INTOXICATED_TRACE_CLIPBOARD`, the one switch for both halves of the
+/// bridge; see `clipboard::TRACE_VARIABLE`.
 fn trace() -> bool {
-    std::env::var_os("CORDIAL_TRACE_CLIPBOARD").is_some()
+    super::clipboard::trace()
 }
 
 impl X11Clipboard {
@@ -768,8 +770,9 @@ impl X11Clipboard {
 #[cfg(test)]
 impl X11Clipboard {
     /// Answer whatever selection events are queued, the way `window.rs`'s pump
-    /// would, for the live test below, which has no engine and so no pump.
-    fn serve_queued(&self) {
+    /// would, for the live tests here and in `clipboard`, which have no engine
+    /// and so no pump.
+    pub(crate) fn serve_queued(&self) {
         for kind in [SELECTION_REQUEST, SELECTION_CLEAR, SELECTION_NOTIFY] {
             loop {
                 let mut buf = [0u8; 256];
@@ -907,8 +910,9 @@ mod tests {
     ///   --release -- --ignored --test-threads=1 x11_clipboard_round_trips
     /// ```
     ///
-    /// Needs `xclip`. Unlike the GDK test in `clipboard.rs`, nothing here can
-    /// pass by answering itself: every read is made by another process.
+    /// Needs `xclip`. Nothing here can pass by answering itself: every read is
+    /// made by another process. `clipboard`'s live test drives the same
+    /// display through the bridge's own entry points.
     #[test]
     #[ignore = "takes an X display's clipboard"]
     fn x11_clipboard_round_trips_with_another_client() {

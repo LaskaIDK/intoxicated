@@ -184,7 +184,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libjnivm
 
 # `fmod_java.cpp` is the org.fmod Java side; it calls into oss_device.cpp in
 # cordial_liblog for the device probe and the AudioDevice fallback.
-add_library(cordial_jni_shim STATIC jni_shim.cpp android_classes.cpp game_activity.cpp init_params.cpp cookies.cpp fmod_java.cpp deeplink.cpp clipboard.cpp secure_values.cpp legacy_stdio.cpp platform_classes.cpp battery_status.cpp unanswered_classes.cpp)
+add_library(cordial_jni_shim STATIC jni_shim.cpp android_classes.cpp game_activity.cpp init_params.cpp cookies.cpp fmod_java.cpp deeplink.cpp message_bus.cpp secure_values.cpp legacy_stdio.cpp platform_classes.cpp battery_status.cpp unanswered_classes.cpp)
 target_link_libraries(cordial_jni_shim PUBLIC jnivm)
 
 install(TARGETS cordial_jni_shim jnivm logger ARCHIVE DESTINATION lib)

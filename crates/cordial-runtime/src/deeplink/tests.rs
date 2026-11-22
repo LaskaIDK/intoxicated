@@ -511,6 +511,25 @@ fn bussub_game_launch_joins_the_join_confirmation_instead_of_replacing_it() {
     assert_eq!(DEV_BUS_PAYLOADS.load(SeqCst), before + 1, "and so does devctl, once");
 }
 
+/// `bussub` on the clipboard's topic joins the clipboard bridge like any
+/// other listener, but with the listener that never prints a payload.
+#[test]
+fn bussub_on_the_clipboard_topic_listens_without_showing_the_text() {
+    let mut given = None;
+    let reply = dev_bussub(crate::android::clipboard::MESSAGE_ID, |_, sink| {
+        given = Some(sink as usize);
+        Some(Ok(bus::Joined::Added))
+    });
+    assert_eq!(reply, "ok subscribed");
+    assert_eq!(given, Some(on_dev_private_payload as bus::Sink as usize));
+    let mut given = None;
+    dev_bussub(GAME_LAUNCH, |_, sink| {
+        given = Some(sink as usize);
+        Some(Ok(bus::Joined::Added))
+    });
+    assert_eq!(given, Some(on_dev_bus_payload as bus::Sink as usize));
+}
+
 #[test]
 fn bussub_replies() {
     assert_eq!(dev_bussub("", |_, _| panic!("called")), "err bussub <message id>");

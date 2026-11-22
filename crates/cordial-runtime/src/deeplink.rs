@@ -1089,7 +1089,9 @@ fn dev_answer(lib: linker::Library, verb: &str, arg: &str) -> String {
     }
 }
 
-/// `bussub`: `subscribe` is `None` when `doSubscribeRaw` is not exported.
+/// `bussub`: `subscribe` is `None` when `doSubscribeRaw` is not exported. A
+/// topic that carries clipboard text gets a listener that never prints the
+/// payload, whatever [`PROBE_VARIABLE`] says.
 fn dev_bussub(
     id: &str,
     subscribe: impl FnOnce(&str, bus::Sink) -> Option<Result<bus::Joined, String>>,
@@ -1097,7 +1099,12 @@ fn dev_bussub(
     if id.is_empty() {
         return "err bussub <message id>".into();
     }
-    match subscribe(id, on_dev_bus_payload) {
+    let sink: bus::Sink = if crate::android::clipboard::is_private_topic(id) {
+        on_dev_private_payload
+    } else {
+        on_dev_bus_payload
+    };
+    match subscribe(id, sink) {
         None => "err doSubscribeRaw is not exported".into(),
         Some(Ok(_)) => "ok subscribed".into(),
         Some(Err(e)) => format!("err subscribe failed: {e}"),
@@ -1142,6 +1149,16 @@ extern "C" fn on_dev_bus_payload(payload: *const c_char) {
         None => println!("[devctl bus] a null payload"),
         Some(bytes) if probe() => println!("[devctl bus] payload {}", one_line(bytes)),
         Some(bytes) => println!("[devctl bus] a payload of {} bytes ({PROBE_VARIABLE} shows it)", bytes.len()),
+    }
+}
+
+/// devctl's listener on a clipboard topic: the size only, always.
+extern "C" fn on_dev_private_payload(payload: *const c_char) {
+    DEV_BUS_PAYLOADS.fetch_add(1, Ordering::AcqRel);
+    // SAFETY: as in `on_dev_bus_payload`.
+    match unsafe { bus::payload_bytes(payload) } {
+        None => println!("[devctl bus] a null payload"),
+        Some(bytes) => println!("[devctl bus] a payload of {} bytes (clipboard text is never shown)", bytes.len()),
     }
 }
 

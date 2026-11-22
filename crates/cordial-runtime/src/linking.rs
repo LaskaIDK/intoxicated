@@ -27,17 +27,6 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
-extern "C" {
-    fn cordial_messagebus_set_request_handler(
-        f: *mut c_void,
-        protocol: *const c_char,
-        method: *const c_char,
-        sink: extern "C" fn(*const c_char, *mut c_char, usize) -> c_int,
-        err: *mut c_char,
-        err_len: usize,
-    ) -> c_int;
-}
-
 /// Read out of a running engine, not inferred from the class names. See the
 /// module doc.
 const PROTOCOL: &str = "Linking";
@@ -114,30 +103,13 @@ fn open_from_request(raw: &str) -> bool {
 /// fatal: a client that cannot open links is worth having, and this is exactly
 /// the shape of thing that should not stop a launch.
 pub fn arm(symbol: impl Fn(&str) -> Option<*mut c_void>) {
-    let Some(set) = symbol("Java_com_roblox_universalapp_messagebus_MessageBus_setRequestHandlerRaw")
-    else {
+    let Some(set) = symbol(crate::bus::SET_REQUEST_HANDLER_RAW) else {
         println!("  linking: setRequestHandlerRaw is not exported; external links will not open");
         return;
     };
-    let protocol = CString::new(PROTOCOL).expect("literal");
-    let method = CString::new(METHOD).expect("literal");
-    let mut err = vec![0u8; 512];
-    // SAFETY: both strings outlive the call; `err` is only written into.
-    let rc = unsafe {
-        cordial_messagebus_set_request_handler(
-            set,
-            protocol.as_ptr(),
-            method.as_ptr(),
-            on_open_url,
-            err.as_mut_ptr() as *mut c_char,
-            err.len(),
-        )
-    };
-    if rc == 0 {
-        println!("  linking: {PROTOCOL}.{METHOD} handler bound");
-    } else {
-        let msg = String::from_utf8_lossy(&err);
-        println!("  linking: could not bind {PROTOCOL}.{METHOD}: {}", msg.trim_end_matches('\0'));
+    match crate::bus::set_request_handler(set, PROTOCOL, METHOD, on_open_url) {
+        Ok(()) => println!("  linking: {PROTOCOL}.{METHOD} handler bound"),
+        Err(e) => println!("  linking: could not bind {PROTOCOL}.{METHOD}: {e}"),
     }
 }
 

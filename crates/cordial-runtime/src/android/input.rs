@@ -1208,6 +1208,11 @@ impl Core {
         self.field.apply(edit).then(|| self.field.state())
     }
 
+    /// The selected text, if anything is selected.
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        self.field.selected_text()
+    }
+
     pub(crate) fn field_state_call(&mut self, which: i64, state: &FieldState, redraw: bool) {
         self.emit(Call::Field {
             which,
@@ -1776,7 +1781,7 @@ pub fn deliver_field_state(handle: i64, which: i64, state: &FieldState) {
 pub fn text_buffer_selected_text() -> Option<String> {
     with_core(None, |c| {
         reseeded(c);
-        c.field.selected_text()
+        c.selected_text()
     })
 }
 

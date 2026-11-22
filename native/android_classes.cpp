@@ -1449,14 +1449,14 @@ namespace intoxicated {
 void register_fmod_classes(jnivm::ENV* env);
 }
 
-// Defined in clipboard.cpp. Separate because its header comment has to carry
-// the finding that `android.content.ClipboardManager` is not a class the engine
-// ever asks for — the framework-class inventory lists it because Roblox's own
-// Java uses it — and that copying out of an experience arrives as a message-bus
-// publish instead. That is the first thing anyone who goes looking for a
-// clipboard class needs to read, and it would be buried here.
-namespace cordial {
-void register_clipboard_classes(jnivm::ENV* env);
+// Defined in message_bus.cpp: the message bus's RawCallback, Connection and
+// RequestHandlerRaw, which join links, the web view, link opening and the
+// clipboard all go through. There is no clipboard class to register: the
+// engine never asks for android.content.ClipboardManager, and a copy out of an
+// experience arrives as a bus message (crates/cordial-runtime/src/android/
+// clipboard.rs).
+namespace intoxicated {
+void register_message_bus_classes(jnivm::ENV* env);
 }
 
 // Defined in secure_values.cpp. Separate for the same reason as the three
@@ -1987,7 +1987,7 @@ extern "C" void cordial_register_android_classes(void* env_ptr) {
     cordial::Rect::Register(env);
     cordial::register_cookie_classes(env);
     intoxicated::register_fmod_classes(env);
-    cordial::register_clipboard_classes(env);
+    intoxicated::register_message_bus_classes(env);
     cordial::register_shared_preferences(env);
     cordial::register_permission_checks(env);
     cordial::register_local_storage_classes(env);

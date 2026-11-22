@@ -1051,107 +1051,13 @@ pub fn set_gamepad_natives(
 /// Whether all six gamepad natives resolved. False also means false for every
 /// one of them individually, by [`set_gamepad_natives`]'s all-or-nothing rule,
 /// so one load answers for the set.
+///
+/// Nothing delivers gamepad events today: the joydev poll this fed was Linux
+/// only and has been removed, so the engine is never told a pad connected and
+/// reports no controller. The natives are still resolved and checked so that
+/// a FreeBSD input backend has a gate to plug into.
 pub fn gamepad_natives_ready() -> bool {
     !GAMEPAD_CONNECT.load(std::sync::atomic::Ordering::Relaxed).is_null()
-}
-
-/// `nativeGamepadConnectEventWithGamepadType`. See
-/// [`super::gamepad`] for where `gamepad_type` comes from and why it is a
-/// number a human has to supply.
-pub fn deliver_gamepad_connect(id: i32, gamepad_type: i32) {
-    let f = GAMEPAD_CONNECT.load(std::sync::atomic::Ordering::Relaxed);
-    if f.is_null() {
-        report_unregistered("nativeGamepadConnectEventWithGamepadType");
-        return;
-    }
-    let r = cordial_linker_sys::game_activity::gamepad_connect(f, id, gamepad_type);
-    if trace_gamepad() {
-        eprintln!("[intoxicated] nativeGamepadConnect(id={id}, type={gamepad_type}) -> {r:?}");
-    }
-}
-
-pub fn deliver_gamepad_disconnect(id: i32) {
-    let f = GAMEPAD_DISCONNECT.load(std::sync::atomic::Ordering::Relaxed);
-    if f.is_null() {
-        report_unregistered("nativeGamepadDisconnectEvent");
-        return;
-    }
-    let r = cordial_linker_sys::game_activity::gamepad_disconnect(f, id);
-    if trace_gamepad() {
-        eprintln!("[intoxicated] nativeGamepadDisconnect(id={id}) -> {r:?}");
-    }
-}
-
-pub fn deliver_gamepad_button(id: i32, key_code: i32, action: i32) {
-    let f = GAMEPAD_BUTTON.load(std::sync::atomic::Ordering::Relaxed);
-    if f.is_null() {
-        report_unregistered("nativeGamepadButtonEvent");
-        return;
-    }
-    let r = cordial_linker_sys::game_activity::gamepad_button(f, id, key_code, action);
-    if trace_gamepad() {
-        eprintln!("[intoxicated] nativeGamepadButton(id={id}, key={key_code}, action={action}) -> {r:?}");
-    }
-}
-
-pub fn deliver_gamepad_axis(id: i32, axis: i32, x: f32, y: f32, z: f32) {
-    let f = GAMEPAD_AXIS.load(std::sync::atomic::Ordering::Relaxed);
-    if f.is_null() {
-        report_unregistered("nativeGamepadAxisEvent");
-        return;
-    }
-    let r = cordial_linker_sys::game_activity::gamepad_axis(f, id, axis, x, y, z);
-    if trace_gamepad() {
-        eprintln!("[intoxicated] nativeGamepadAxis(id={id}, axis={axis}, {x}, {y}, {z}) -> {r:?}");
-    }
-}
-
-pub fn deliver_gamepad_supported_key(id: i32, key_code: i32, supported: bool, gamepad_type: i32) {
-    let f = GAMEPAD_SUPPORTED_KEY.load(std::sync::atomic::Ordering::Relaxed);
-    if f.is_null() {
-        report_unregistered("nativeSetGamepadSupportedKeyWithGamepadType");
-        return;
-    }
-    let r = cordial_linker_sys::game_activity::gamepad_supported_key(
-        f, id, key_code, supported, gamepad_type,
-    );
-    if trace_gamepad() {
-        eprintln!(
-            "[intoxicated] nativeSetGamepadSupportedKey(id={id}, key={key_code}, \
-             supported={supported}, type={gamepad_type}) -> {r:?}"
-        );
-    }
-}
-
-pub fn deliver_gamepad_supported_motion(
-    id: i32,
-    axis: i32,
-    source: i32,
-    supported: bool,
-    gamepad_type: i32,
-) {
-    let f = GAMEPAD_SUPPORTED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
-    if f.is_null() {
-        report_unregistered("nativeSetGamepadSupportedMotionWithGamepadType");
-        return;
-    }
-    let r = cordial_linker_sys::game_activity::gamepad_supported_motion(
-        f, id, axis, source, supported, gamepad_type,
-    );
-    if trace_gamepad() {
-        eprintln!(
-            "[intoxicated] nativeSetGamepadSupportedMotion(id={id}, axis={axis}, source={source}, \
-             supported={supported}, type={gamepad_type}) -> {r:?}"
-        );
-    }
-}
-
-/// `CORDIAL_TRACE_GAMEPAD=1`. Its own switch rather than riding on
-/// `CORDIAL_TRACE_MOUSE`, because a pad at rest still emits a steady trickle of
-/// axis noise and mixing that into the mouse trace would bury it.
-pub fn trace_gamepad() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("CORDIAL_TRACE_GAMEPAD").is_some())
 }
 
 /// `NativeInputInterface.nativeGetMainWindowIsMouseLockedCenter()Z`, resolved

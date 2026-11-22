@@ -69,7 +69,6 @@ Useful switches:
 |---|---|
 | `CORDIAL_ANDROID_TRACE=1` | every Android API call Cordial serves |
 | `CORDIAL_TRACE_PATHS=1` | every path-taking libc call, with thread id |
-| `CORDIAL_COUNT_GL=1` | graphics call counts on exit |
 | `CORDIAL_MONITOR=<n>` | open the window on another monitor |
 
 `CORDIAL_TRACE=1` is **ABI-unsafe** — it wraps variadic functions with

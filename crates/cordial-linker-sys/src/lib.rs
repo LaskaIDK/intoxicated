@@ -438,19 +438,6 @@ pub mod game_activity {
             err: *mut c_char,
             n: usize,
         ) -> c_int;
-        fn cordial_init_client_settings_cached_compressed(
-            f: *mut c_void,
-            data: *const u8,
-            len: usize,
-            a: *const c_char,
-            b: *const c_char,
-            c: *const c_char,
-            when: i64,
-            flag: c_int,
-            out_result: *mut c_int,
-            err: *mut c_char,
-            n: usize,
-        ) -> c_int;
         fn cordial_set_display_size(width: c_int, height: c_int);
         fn cordial_set_display_physical_mm(width_mm: c_int, height_mm: c_int);
         fn cordial_set_ui_mode_night(night: c_int);
@@ -734,9 +721,6 @@ pub mod game_activity {
     }
 
     /// `NativeGLInterface.nativePassCurrentDisplayRefreshRate(F)V`.
-    ///
-    /// Which rate to send when a window is on two outputs at once is decided in
-    /// `cordial_runtime::refresh`, not here.
     pub fn pass_current_refresh_rate(native: *mut c_void, hz: f32) -> Result<(), String> {
         let mut err = vec![0u8; 512];
         // SAFETY: `native` is the exported JNI native; the buffer outlives the call.
@@ -1384,48 +1368,6 @@ pub mod game_activity {
         if rc == 0 { Ok(out) } else { Err(take_err(err)) }
     }
 
-    /// `NativeGLInterface.nativeInitClientSettingsCachedCompressed(...)I` —
-    /// hand the engine back the compressed flag cache it wrote itself.
-    ///
-    /// Cordial has only ever used the plain three-string form, so every launch
-    /// has looked cold to the engine even with `flag_cache.dat` on disk beside
-    /// it. Returns the engine's own `int`, on the same reasoning as
-    /// [`init_client_settings`]: the result code is a better signal than the log.
-    #[allow(clippy::too_many_arguments)]
-    pub fn init_client_settings_cached_compressed(
-        native: *mut c_void,
-        data: &[u8],
-        a: &str,
-        b: &str,
-        c: &str,
-        when: i64,
-        flag: bool,
-    ) -> Result<i32, String> {
-        let ca = CString::new(a).map_err(|e| e.to_string())?;
-        let cb = CString::new(b).map_err(|e| e.to_string())?;
-        let cc = CString::new(c).map_err(|e| e.to_string())?;
-        let mut err = vec![0u8; 512];
-        let mut out: c_int = 0;
-        // SAFETY: `native` is the exported JNI native; every buffer outlives the
-        // call, and `data` is copied into a Java array on the other side.
-        let rc = unsafe {
-            cordial_init_client_settings_cached_compressed(
-                native,
-                data.as_ptr(),
-                data.len(),
-                ca.as_ptr(),
-                cb.as_ptr(),
-                cc.as_ptr(),
-                when,
-                c_int::from(flag),
-                &mut out as *mut c_int,
-                err.as_mut_ptr() as *mut c_char,
-                err.len(),
-            )
-        };
-        if rc == 0 { Ok(out) } else { Err(take_err(err)) }
-    }
-
     /// Tell the framework layer the real window size.
     ///
     /// The C++ setter behind this had no `extern "C"` and therefore no caller,
@@ -1946,30 +1888,6 @@ pub mod game_activity {
             width: c_int, height: c_int, err: *mut c_char, n: usize,
         ) -> c_int;
         fn cordial_set_touchscreen_present(present: c_int);
-        fn cordial_input_gamepad_connect(
-            f: *mut c_void, id: c_int, gamepad_type: c_int,
-            err: *mut c_char, n: usize,
-        ) -> c_int;
-        fn cordial_input_gamepad_disconnect(
-            f: *mut c_void, id: c_int,
-            err: *mut c_char, n: usize,
-        ) -> c_int;
-        fn cordial_input_gamepad_button(
-            f: *mut c_void, id: c_int, key_code: c_int, action: c_int,
-            err: *mut c_char, n: usize,
-        ) -> c_int;
-        fn cordial_input_gamepad_axis(
-            f: *mut c_void, id: c_int, axis: c_int, x: f32, y: f32, z: f32,
-            err: *mut c_char, n: usize,
-        ) -> c_int;
-        fn cordial_input_gamepad_supported_key(
-            f: *mut c_void, id: c_int, key_code: c_int, supported: c_int, gamepad_type: c_int,
-            err: *mut c_char, n: usize,
-        ) -> c_int;
-        fn cordial_input_gamepad_supported_motion(
-            f: *mut c_void, id: c_int, axis: c_int, source: c_int, supported: c_int,
-            gamepad_type: c_int, err: *mut c_char, n: usize,
-        ) -> c_int;
         fn cordial_textbox_handle() -> i64;
         fn cordial_textbox_generation() -> c_int;
         fn cordial_textbox_text(buf: *mut c_char, n: c_int) -> c_int;
@@ -2152,8 +2070,7 @@ pub mod game_activity {
         /// Packed ARGB. Observed `0xffd5d5dd` on both login boxes, which is
         /// what identified this slot: nothing else in the class is a colour.
         pub text_color: i32,
-        /// Roblox's font id for this box. Slot 9, which is what
-        /// `editor_font::font_slot` already defaulted to.
+        /// Roblox's font id for this box. Slot 9.
         pub font: i32,
         /// Roblox's own input-type enum, not Android's `InputType`: the two
         /// login boxes reported 5 and 7, which are far too small for Android's
@@ -2418,110 +2335,6 @@ pub mod game_activity {
         if rc == 0 { Ok(()) } else { Err(take_err(err)) }
     }
 
-    // `NativeInputInterface`'s six gamepad natives. Descriptors read from the
-    // shipping APK's dex, not guessed; what the integer arguments *mean* is
-    // INFERRED and is argued out in `native/game_activity.cpp` beside each
-    // trampoline, and in `cordial_runtime::android::gamepad`. Callers should go
-    // through that module rather than these directly -- it is what holds the
-    // all-or-nothing resolution gate and the off switch.
-
-    /// `nativeGamepadConnectEventWithGamepadType(I id, I gamepadType)`.
-    ///
-    /// **This build ships no type-less connect**, so there is no way to announce
-    /// a pad without naming a type, and no evidence available here says what the
-    /// ordinals are. See `android::gamepad::gamepad_type`.
-    pub fn gamepad_connect(native: *mut c_void, id: i32, gamepad_type: i32) -> Result<(), String> {
-        let mut err = vec![0u8; 512];
-        // SAFETY: `native` is the exported JNI native; `err` outlives the call.
-        let rc = unsafe {
-            cordial_input_gamepad_connect(
-                native, id, gamepad_type,
-                err.as_mut_ptr() as *mut c_char, err.len(),
-            )
-        };
-        if rc == 0 { Ok(()) } else { Err(take_err(err)) }
-    }
-
-    /// `nativeGamepadDisconnectEvent(I id)` — no type, because the engine kept
-    /// the one it was given at connect.
-    pub fn gamepad_disconnect(native: *mut c_void, id: i32) -> Result<(), String> {
-        let mut err = vec![0u8; 512];
-        // SAFETY: as above.
-        let rc = unsafe {
-            cordial_input_gamepad_disconnect(native, id, err.as_mut_ptr() as *mut c_char, err.len())
-        };
-        if rc == 0 { Ok(()) } else { Err(take_err(err)) }
-    }
-
-    /// `nativeGamepadButtonEvent(I id, I keyCode, I action)`.
-    ///
-    /// `key_code` is read as an Android `KeyEvent.KEYCODE_BUTTON_*` and `action`
-    /// as `ACTION_DOWN`/`ACTION_UP`. INFERRED from the Android platform contract
-    /// the Java caller would have been working to; nothing observed it.
-    pub fn gamepad_button(native: *mut c_void, id: i32, key_code: i32, action: i32) -> Result<(), String> {
-        let mut err = vec![0u8; 512];
-        // SAFETY: as above.
-        let rc = unsafe {
-            cordial_input_gamepad_button(
-                native, id, key_code, action,
-                err.as_mut_ptr() as *mut c_char, err.len(),
-            )
-        };
-        if rc == 0 { Ok(()) } else { Err(take_err(err)) }
-    }
-
-    /// `nativeGamepadAxisEvent(I id, I axis, F x, F y, F z)`.
-    ///
-    /// Three floats read as a `Vector3`, which is what Roblox's Lua
-    /// `InputObject.Position` is for a thumbstick. INFERRED with no control
-    /// behind it — the TV-remote family has no axis method to difference against.
-    pub fn gamepad_axis(native: *mut c_void, id: i32, axis: i32, x: f32, y: f32, z: f32) -> Result<(), String> {
-        let mut err = vec![0u8; 512];
-        // SAFETY: as above.
-        let rc = unsafe {
-            cordial_input_gamepad_axis(
-                native, id, axis, x, y, z,
-                err.as_mut_ptr() as *mut c_char, err.len(),
-            )
-        };
-        if rc == 0 { Ok(()) } else { Err(take_err(err)) }
-    }
-
-    /// `nativeSetGamepadSupportedKeyWithGamepadType(I id, I keyCode, Z supported, I gamepadType)`
-    /// — one call per button, before any button event.
-    pub fn gamepad_supported_key(
-        native: *mut c_void, id: i32, key_code: i32, supported: bool, gamepad_type: i32,
-    ) -> Result<(), String> {
-        let mut err = vec![0u8; 512];
-        // SAFETY: as above.
-        let rc = unsafe {
-            cordial_input_gamepad_supported_key(
-                native, id, key_code, if supported { 1 } else { 0 }, gamepad_type,
-                err.as_mut_ptr() as *mut c_char, err.len(),
-            )
-        };
-        if rc == 0 { Ok(()) } else { Err(take_err(err)) }
-    }
-
-    /// `nativeSetGamepadSupportedMotionWithGamepadType(I id, I axis, I source, Z supported, I gamepadType)`.
-    ///
-    /// The middle pair is read as Android's `(axis, source)` motion-range key.
-    /// The least established of the six: `(IIIZI)` has one more `int` than the
-    /// key variant and nothing to difference it against.
-    pub fn gamepad_supported_motion(
-        native: *mut c_void, id: i32, axis: i32, source: i32, supported: bool, gamepad_type: i32,
-    ) -> Result<(), String> {
-        let mut err = vec![0u8; 512];
-        // SAFETY: as above.
-        let rc = unsafe {
-            cordial_input_gamepad_supported_motion(
-                native, id, axis, source, if supported { 1 } else { 0 }, gamepad_type,
-                err.as_mut_ptr() as *mut c_char, err.len(),
-            )
-        };
-        if rc == 0 { Ok(()) } else { Err(take_err(err)) }
-    }
-
     pub fn window_focus(handle: i64, focused: bool) -> Result<Option<()>, String> {
         let mut err = vec![0u8; 512];
         // SAFETY: `handle` came from `initialize`; `err` is a live buffer.
@@ -2713,236 +2526,5 @@ pub mod game_activity {
             // SAFETY: no arguments.
             unsafe { cordial_textbox_blurred() };
         }
-    }
-}
-
-/// The accessibility mirror `native/accessibility.cpp` builds from whatever
-/// `AccessibilityNodeInfo`/`AccessibilityManager`/`AccessibilityEvent` calls
-/// Roblox's engine makes over JNI. Kept as its own top-level module rather
-/// than folded into [`game_activity`]: unlike everything else there, nothing
-/// here is on the render/input critical path. Its one caller, the AT-SPI
-/// bridge in `cordial-runtime`, has been removed (Roblox builds no
-/// accessibility tree to expose), so nothing calls this now and the engine's
-/// `AccessibilityManager.isEnabled()` answers false.
-pub mod accessibility {
-    use std::ffi::{c_char, c_int, CString};
-
-    /// Layout must match `CordialA11yNode` in `native/accessibility.cpp`
-    /// field-for-field — this is a `#[repr(C)]` mirror, not a coincidence.
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct RawNode {
-        pub id: u32,
-        pub class_name: [c_char; 128],
-        pub text: [c_char; 256],
-        pub content_description: [c_char; 256],
-        pub left: i32,
-        pub top: i32,
-        pub right: i32,
-        pub bottom: i32,
-        pub state: u32,
-        pub actions: [i32; 16],
-        pub action_count: u32,
-    }
-
-    impl Default for RawNode {
-        fn default() -> Self {
-            // SAFETY: an all-zero `RawNode` is a valid value for every field
-            // — the char arrays are NUL already, every integer's zero is a
-            // legitimate zero, not an uninitialised trap representation.
-            unsafe { std::mem::zeroed() }
-        }
-    }
-
-    fn cstr_field(buf: &[c_char]) -> String {
-        // SAFETY: `buf` is a NUL-terminated `snprintf` target on the C++
-        // side, always at least one byte, so a NUL is guaranteed to exist
-        // within `buf`'s own length.
-        let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len()) };
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[..end]).into_owned()
-    }
-
-    /// A [`RawNode`], decoded into owned Rust types. What
-    /// `crates/cordial-runtime/src/android/accessibility.rs` actually works
-    /// with — the raw struct exists only to cross the FFI boundary cheaply.
-    #[derive(Clone, Debug, Default)]
-    pub struct Node {
-        pub id: u32,
-        pub class_name: String,
-        pub text: String,
-        pub content_description: String,
-        pub left: i32,
-        pub top: i32,
-        pub right: i32,
-        pub bottom: i32,
-        pub state: u32,
-        pub actions: Vec<i32>,
-    }
-
-    impl From<RawNode> for Node {
-        fn from(r: RawNode) -> Self {
-            let n = r.action_count as usize;
-            let n = n.min(r.actions.len());
-            Node {
-                id: r.id,
-                class_name: cstr_field(&r.class_name),
-                text: cstr_field(&r.text),
-                content_description: cstr_field(&r.content_description),
-                left: r.left,
-                top: r.top,
-                right: r.right,
-                bottom: r.bottom,
-                state: r.state,
-                actions: r.actions[..n].to_vec(),
-            }
-        }
-    }
-
-    /// State bits, mirrored from the `NodeStateBit` enum in
-    /// `native/accessibility.cpp` — this file's own bit layout, translated
-    /// into real AT-SPI `StateType` ordinals on the `accessibility.rs` side.
-    pub mod state_bit {
-        pub const CHECKABLE: u32 = 1 << 0;
-        pub const CHECKED: u32 = 1 << 1;
-        pub const CLICKABLE: u32 = 1 << 2;
-        pub const ENABLED: u32 = 1 << 3;
-        pub const FOCUSABLE: u32 = 1 << 4;
-        pub const FOCUSED: u32 = 1 << 5;
-        pub const LONG_CLICKABLE: u32 = 1 << 6;
-        pub const PASSWORD: u32 = 1 << 7;
-        pub const SCROLLABLE: u32 = 1 << 8;
-        pub const SELECTED: u32 = 1 << 9;
-        pub const VISIBLE_TO_USER: u32 = 1 << 10;
-    }
-
-    extern "C" {
-        fn cordial_accessibility_set_bridge_connected(connected: c_int);
-        fn cordial_accessibility_snapshot(out: *mut RawNode, max: usize) -> usize;
-        fn cordial_accessibility_node_count() -> usize;
-        fn cordial_accessibility_generation() -> u32;
-        fn cordial_accessibility_next_event(
-            event_type: *mut c_int,
-            class_name_buf: *mut c_char,
-            cn_len: c_int,
-            text_buf: *mut c_char,
-            text_len: c_int,
-        ) -> c_int;
-        fn cordial_accessibility_test_seed_node(
-            class_name: *const c_char,
-            text: *const c_char,
-            content_description: *const c_char,
-            left: c_int,
-            top: c_int,
-            right: c_int,
-            bottom: c_int,
-            state: u32,
-        ) -> u32;
-        fn cordial_accessibility_test_clear();
-    }
-
-    /// Tell `AccessibilityManager.isEnabled()` whether to answer true.
-    /// `accessibility.rs` calls this once, after it knows whether it managed
-    /// to attach to the AT-SPI bus — see that file for why the gate lives on
-    /// this side of the boundary rather than the engine blocking a JNI call
-    /// on a D-Bus round-trip.
-    pub fn set_bridge_connected(connected: bool) {
-        // SAFETY: a plain atomic store on the C++ side, no aliasing concerns.
-        unsafe { cordial_accessibility_set_bridge_connected(connected as c_int) };
-    }
-
-    /// Every node currently in the mirror. Not cheap — copies the whole
-    /// registry — so callers should gate this on [`generation`] having
-    /// changed rather than call it on a tight poll loop.
-    pub fn snapshot() -> Vec<Node> {
-        // SAFETY: a first call establishes how many nodes exist; a second,
-        // sized to match, copies them. A node added between the two calls is
-        // simply missed until the next poll, which is fine for a bridge whose
-        // whole design is "poll and diff", not "exactly once".
-        let count = unsafe { cordial_accessibility_node_count() };
-        if count == 0 {
-            return Vec::new();
-        }
-        let mut buf = vec![RawNode::default(); count];
-        let written = unsafe { cordial_accessibility_snapshot(buf.as_mut_ptr(), buf.len()) };
-        buf.truncate(written);
-        buf.into_iter().map(Node::from).collect()
-    }
-
-    /// Bumped on every node add/change/recycle. Cheap to poll — a plain
-    /// atomic load on the C++ side — which is the point: a caller can spin a
-    /// loop on this without the cost `snapshot()` would carry.
-    pub fn generation() -> u32 {
-        // SAFETY: a plain atomic load on the C++ side.
-        unsafe { cordial_accessibility_generation() }
-    }
-
-    /// One pending `AccessibilityManager.sendAccessibilityEvent` call, if any
-    /// is queued. `(event_type, class_name, text)`. Callers should drain in a
-    /// loop until this returns `None` — the engine can queue events faster
-    /// than a poll loop drains them.
-    pub fn next_event() -> Option<(i32, String, String)> {
-        let mut event_type: c_int = 0;
-        let mut cn = vec![0u8; 256];
-        let mut text = vec![0u8; 512];
-        // SAFETY: `cn`/`text` are writable for their full length and outlive
-        // the call; `event_type` is a live out-parameter.
-        let got = unsafe {
-            cordial_accessibility_next_event(
-                &mut event_type,
-                cn.as_mut_ptr() as *mut c_char,
-                cn.len() as c_int,
-                text.as_mut_ptr() as *mut c_char,
-                text.len() as c_int,
-            )
-        };
-        if got == 0 {
-            return None;
-        }
-        let cn_end = cn.iter().position(|&b| b == 0).unwrap_or(cn.len());
-        let text_end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
-        Some((
-            event_type as i32,
-            String::from_utf8_lossy(&cn[..cn_end]).into_owned(),
-            String::from_utf8_lossy(&text[..text_end]).into_owned(),
-        ))
-    }
-
-    /// Inject one synthetic node, bypassing JNI entirely. Test-only — see
-    /// `cordial_accessibility_test_seed_node`'s own doc comment in
-    /// `native/accessibility.cpp` for why this exists and why it is not a
-    /// second way for Roblox to reach the registry. Returns the assigned id.
-    pub fn test_seed_node(
-        class_name: &str,
-        text: &str,
-        content_description: &str,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        state: u32,
-    ) -> u32 {
-        let class_name = CString::new(class_name).unwrap_or_default();
-        let text = CString::new(text).unwrap_or_default();
-        let content_description = CString::new(content_description).unwrap_or_default();
-        // SAFETY: all three `CString`s outlive the call.
-        unsafe {
-            cordial_accessibility_test_seed_node(
-                class_name.as_ptr(),
-                text.as_ptr(),
-                content_description.as_ptr(),
-                left,
-                top,
-                right,
-                bottom,
-                state,
-            )
-        }
-    }
-
-    /// Drop every node, seeded or (in principle) real. Test-only.
-    pub fn test_clear() {
-        // SAFETY: no arguments, no aliasing concerns.
-        unsafe { cordial_accessibility_test_clear() };
     }
 }

@@ -113,7 +113,6 @@ env:
                                      process — the old behaviour, kept as the
                                      control for the close path. SIGTERM and
                                      --run are unaffected
-  CORDIAL_SIGNIN_PROBE=1             ask the engine whether login is Lua-rendered
   CORDIAL_DEEPLINK_PROBE=1           with --join-url, print the linking
                                      protocol's own message and field names,
                                      read out of the running engine
@@ -159,11 +158,6 @@ env:
                                      fail the first n present-mode queries with
                                      VK_ERROR_UNKNOWN and retry them on any GPU,
                                      to watch the NVIDIA retry work. Test only
-  CORDIAL_COUNT_GL=1                 count eglCreateWindowSurface/MakeCurrent/
-                                     SwapBuffers/glClear/Draw*/CompileShader
-                                     calls and report them after --run
-  CORDIAL_SWAP_TIMES=1               with CORDIAL_COUNT_GL=1, also print how
-                                     long each real eglSwapBuffers call blocked
 ";
 
 fn parse() -> Result<Options, String> {
@@ -448,23 +442,6 @@ struct BootstrapPlan {
     settings_native: usize,
     post_native: usize,
     flags_native: usize,
-    /// `MainGameActivity.nativePreloadFlagOverrides(String)V`.
-    ///
-    /// Here rather than only at the diagnostic call site because the engine has
-    /// a `getFlags: ParseFailure on preloaded overrides` error path, which means
-    /// `getFlags` *consumes* preloaded overrides -- and Cordial has never
-    /// supplied any on the bootstrap path. `docs/analysis/unresolved-java.md`
-    /// reads the real Java bootstrap as calling this native on a successful
-    /// fetch. Whether it moves the verdict is what `CORDIAL_PRELOAD` is for.
-    preload_native: usize,
-    /// `nativeInitClientSettingsCachedCompressed`, and the file it is fed.
-    ///
-    /// The engine writes `flag_cache.dat` itself and Cordial has never handed
-    /// one back, so every launch has looked cold to it. Empty path means no
-    /// cache was on disk when the plan was built, which is the ordinary first
-    /// run.
-    cached_native: usize,
-    cache_file: String,
     settings: String,
     /// Where `settings` came from, or why it is empty. Printed by
     /// `run_bootstrap`, because the explicit fallback call site already prints
@@ -496,42 +473,6 @@ static BOOTSTRAP_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// this pair sits on the path that announces the verdict rather than merely
 /// before it. `when` is printed so a log makes it obvious which position a run
 /// used, which two earlier orderings did not.
-/// Run `call` with the engine's FunctionMarshaller handle (qword_7081868)
-/// temporarily pointed at THIS thread, so a DataModel dispatch the call makes
-/// runs inline (pthread_self()==FM) instead of deadlocking — on this port the
-/// FM thread never services the marshalled work, so any main-thread bootstrap
-/// call that marshals-and-waits (GameGlobalInit, StartApp, UpdateSurface, the
-/// surface hand-off, resume) hangs. Scoped: the handle is restored immediately
-/// after, so the real FM stays in place for the engine's own later marshals (a
-/// persistent overwrite breaks the state-advance, ADR-001). base = JNI_OnLoad -
-/// 0x22addd7. Enabled by CORDIAL_MARSHAL_HIJACK; a plain `call()` otherwise or
-/// off FreeBSD. Writes engine memory, so the write path is unsafe-experiments only.
-fn with_fm_hijack<T>(lib: &linker::Library, call: impl FnOnce() -> T) -> T {
-    #[cfg(all(target_os = "freebsd", feature = "unsafe-experiments"))]
-    {
-        if std::env::var_os("CORDIAL_MARSHAL_HIJACK").is_some() {
-            if let Some(jni) = lib.symbol("JNI_OnLoad") {
-                let slot =
-                    ((jni as usize).wrapping_sub(0x22addd7) + 0x7081868) as *mut usize;
-                extern "C" {
-                    fn pthread_self() -> usize;
-                }
-                // SAFETY: single pointer-sized read/write of a known engine global
-                // compared only by value; restored immediately after `call`.
-                unsafe {
-                    let old = *slot;
-                    *slot = pthread_self();
-                    let r = call();
-                    *slot = old;
-                    return r;
-                }
-            }
-        }
-    }
-    let _ = lib;
-    call()
-}
-
 fn call_globals(lib: &linker::Library, when: &str) {
     // `CORDIAL_NO_GLOBAL_INIT=1` is the control for the pair, not a setting.
     //
@@ -554,9 +495,7 @@ fn call_globals(lib: &linker::Library, when: &str) {
         let short = name.rsplit('_').next().unwrap_or(name);
         match lib.symbol(name) {
             None => println!("  {name} not exported"),
-            // GameGlobalInit marshals DataModel work to the FM thread and waits;
-            // on this port that self-deadlocks, so run it through with_fm_hijack.
-            Some(f) => match with_fm_hijack(lib, || linker::game_activity::appbridge_call_bare(f)) {
+            Some(f) => match linker::game_activity::appbridge_call_bare(f) {
                 Ok(()) => println!("  {short} ok ({when})"),
                 Err(e) => println!("  {short} failed ({when}): {e}"),
             },
@@ -577,107 +516,6 @@ extern "C" fn run_bootstrap() {
         return;
     }
     println!("  bootstrapTheApp: delivering settings and flags");
-
-    // Preloaded overrides first, because "preloaded" is a claim about ordering:
-    // the engine reads them inside `getFlags`, which is upstream of the verdict.
-    //
-    // `CORDIAL_PRELOAD=doc` hands over the same `{"applicationSettings":{...}}`
-    // document the settings call gets; `=flat` unwraps it to the bare map, which
-    // is the other shape the endpoint's output can be read as; `=empty` sends
-    // `{}` to separate "the engine wanted a well-formed document" from "the
-    // engine wanted this particular content". Off unless asked for: this is an
-    // experiment and shipping an inference as a default is a mistake this file
-    // has made once already.
-    if plan.preload_native != 0 {
-        if let Ok(shape) = std::env::var("CORDIAL_PRELOAD") {
-            let body = match shape.as_str() {
-                "empty" => "{}".to_string(),
-                "flat" => plan
-                    .settings
-                    .find("\"applicationSettings\"")
-                    .and_then(|_| plan.settings.find('{').map(|_| ()))
-                    .map(|()| {
-                        // Strip the one wrapper key, leaving the bare map. Done
-                        // textually rather than with a JSON parse because the
-                        // document is 1.2 MB and this is a diagnostic.
-                        let open = plan.settings.find(':').map(|i| i + 1).unwrap_or(0);
-                        let inner = plan.settings[open..].trim();
-                        inner.trim_end_matches('}').trim_end().to_string()
-                    })
-                    .unwrap_or_else(|| plan.settings.clone()),
-                _ => plan.settings.clone(),
-            };
-            match linker::game_activity::preload_flag_overrides(
-                plan.preload_native as *mut std::ffi::c_void,
-                &body,
-            ) {
-                Ok(()) => println!(
-                    "    nativePreloadFlagOverrides ok ({shape}, {} bytes)",
-                    body.len()
-                ),
-                Err(e) => println!("    nativePreloadFlagOverrides failed: {e}"),
-            }
-        }
-    }
-    // `CORDIAL_CACHED_SETTINGS=1` hands the engine back its own compressed flag
-    // cache before the plain document, when one exists.
-    //
-    // Thirteen candidates have varied the plain three-string path and left the
-    // verdict exactly where it was. This is a different path rather than a
-    // fourteenth variation of the same one: the engine wrote this file, exports
-    // a native that takes it, and has never been given it. Off by default until
-    // it is shown to do something.
-    if plan.cached_native != 0 && std::env::var_os("CORDIAL_CACHED_SETTINGS").is_some() {
-        match std::fs::read(&plan.cache_file) {
-            Err(e) => println!("    cached settings: no {} ({e})", plan.cache_file),
-            Ok(bytes) => {
-                let when = std::fs::metadata(&plan.cache_file)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_millis() as i64);
-                // The three strings and the boolean are swept rather than
-                // guessed. The first attempt -- all empty, flag true, mtime as
-                // the long -- returned 3, which is neither the 0 nor the 1 the
-                // plain three-string form produces, so the engine is reading
-                // these and rejecting them for a reason worth finding. The
-                // result code is the signal; the log says nothing about this
-                // call at all.
-                //
-                //   CORDIAL_CACHED_ARGS=AndroidApp,production,
-                //   CORDIAL_CACHED_FLAG=0
-                //   CORDIAL_CACHED_WHEN=0
-                let args = std::env::var("CORDIAL_CACHED_ARGS").unwrap_or_default();
-                let mut it = args.split(',');
-                let (a1, a2, a3) = (
-                    it.next().unwrap_or(""),
-                    it.next().unwrap_or(""),
-                    it.next().unwrap_or(""),
-                );
-                let flag = std::env::var("CORDIAL_CACHED_FLAG")
-                    .map_or(true, |v| v != "0");
-                let when = std::env::var("CORDIAL_CACHED_WHEN")
-                    .ok()
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(when);
-                match linker::game_activity::init_client_settings_cached_compressed(
-                    plan.cached_native as *mut std::ffi::c_void,
-                    &bytes,
-                    a1,
-                    a2,
-                    a3,
-                    when,
-                    flag,
-                ) {
-                    Ok(code) => println!(
-                        "    nativeInitClientSettingsCachedCompressed ({} bytes, [{a1}|{a2}|{a3}], when {when}, flag {flag}) -> {code}",
-                        bytes.len()
-                    ),
-                    Err(e) => println!("    cached settings failed: {e}"),
-                }
-            }
-        }
-    }
 
     // The explicit fallback call site (used when `bootstrapTheApp` is not
     // installed) has always printed "client settings: N bytes" here; this path
@@ -1804,47 +1642,6 @@ fn main() -> ExitCode {
             }
         }
 
-        // EXPERIMENTAL, cordial-agent-defer, second step: `CORDIAL_DEFER_PAST_SETTINGS=1`
-        // additionally delivers client settings and flags before running the
-        // deferred constructors, bypassing `bootstrapTheApp`'s normal
-        // callback route entirely (that route needs `initializeNativeCode`,
-        // which needs constructors already run — so it cannot be reached
-        // this early). Tests the actual ordering hypothesis directly: on
-        // Android, `flagLoaded` succeeds at 0.4158s, strictly after
-        // `nativeInitClientSettings` at 0.3752s (docs/analysis/flag-init.md
-        // §26.1) — this asks whether matching that order, rather than
-        // merely setting directories, is what storage needs.
-        if std::env::var_os("CORDIAL_DEFER_PAST_SETTINGS").is_some() {
-            const FLAG_NAMES: &str = include_str!("../native-flag-names.txt");
-            let settings_json =
-                cordial_runtime::client_settings::load(opt.client_settings.as_deref())
-                    .unwrap_or_default();
-            println!(
-                "cordial-agent-defer: fetched {} bytes of client settings (pre-ctors)",
-                settings_json.len()
-            );
-            if let Some(f) = lib.symbol(
-                "Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings",
-            ) {
-                match linker::game_activity::init_client_settings(f, &settings_json, "", "") {
-                    Ok(code) => println!("  nativeInitClientSettings -> {code} (pre-ctors)"),
-                    Err(e) => println!("  nativeInitClientSettings failed (pre-ctors): {e}"),
-                }
-            } else {
-                println!("  nativeInitClientSettings not exported (pre-ctors)");
-            }
-            if let Some(f) = lib.symbol(
-                "Java_com_roblox_client_flags_FlagJniInterface_nativeInitializeNativeFlags",
-            ) {
-                match linker::game_activity::init_flags(f, FLAG_NAMES) {
-                    Ok(()) => println!("  flags initialised (pre-ctors)"),
-                    Err(e) => println!("  flag init failed (pre-ctors): {e}"),
-                }
-            } else {
-                println!("  nativeInitializeNativeFlags not exported (pre-ctors)");
-            }
-        }
-
         println!("cordial-agent-defer: running the deferred constructors now");
         linker::run_deferred_ctors(lib);
         println!("cordial-agent-defer: constructors returned without crashing");
@@ -1886,92 +1683,6 @@ fn main() -> ExitCode {
                          GameActivity.initializeNativeCode called from Java with a real \
                          Activity. See docs/framework-api-inventory.md §3.3."
                     );
-                }
-            }
-
-            // EXPERIMENT (CORDIAL_SET_FLAGS_LOADED=1): the engine gates
-            // TaskScheduler creation on a single "flags loaded" global byte
-            // (VA 0x75a8250 on 2.721): `cmpb $0,0x75a8250; jne ok; <throw
-            // "Can't initialize the TaskScheduler before flags have been
-            // loaded">`. That byte is set to 1 legitimately by the FFlag parse
-            // routine (log markers `parse_flag_begin`/`set_flag_filters_end`,
-            // writer at 0x2c2bfb6). On this bring-up the engine's app thread
-            // reaches TaskScheduler init before that parse has set the byte, so
-            // the engine aborts (RBXCRASH FatalRuntimeError). Nothing ever
-            // clears the byte, so setting it to 1 up front — before
-            // initializeNativeCode spawns the app thread — satisfies the gate
-            // without racing. base = JNI_OnLoad - 0x22addd7 (2.721 offsets).
-            // ADR-001: writes engine memory, so compiled in ONLY under
-            // `unsafe-experiments`; the shipped binary has no such write path.
-            #[cfg(feature = "unsafe-experiments")]
-            if std::env::var_os("CORDIAL_SET_FLAGS_LOADED").is_some() {
-                if let Some(jni) = lib.symbol("JNI_OnLoad") {
-                    // 2.738.1397 offsets: JNI_OnLoad is at 0x222f92a (not the
-                    // 2.721 0x22addd7), and the TaskScheduler "flags loaded"
-                    // gate byte the engine compares with zero at 0x233f67c
-                    // (`cmpb $0,0x7b8b9c9(%rip); je <throw>`) lives at VA
-                    // 0x7b8b9c9. The flag-parse path sets it to 1 legitimately;
-                    // pre-setting it before initializeNativeCode spawns the app
-                    // thread satisfies the gate without racing.
-                    let base = (jni as usize).wrapping_sub(0x222f92a);
-                    // SAFETY: single byte write to a known engine global the
-                    // engine only ever compares against zero.
-                    unsafe {
-                        let slot = (base + 0x7b8b9c9) as *mut u8;
-                        let old = *slot;
-                        *slot = 1;
-                        println!("  [flags-loaded] byte@0x7b8b9c9: {old} -> 1 (TaskScheduler gate pre-satisfied)");
-                    }
-                }
-            }
-
-            // EXPERIMENT (CORDIAL_IGNORE_KICK=1): make the client ignore the
-            // RakNet ID_DISCONNECTION_NOTIFICATION (packet type 0x15) so a
-            // server-sent disconnect — including reason 304
-            // DisconnectAndroidAnticheatKick, which arrives ~60s after join —
-            // never reaches the teardown handler. This is the decisive test of
-            // whether the anticheat kick can be survived client-side: if the
-            // session keeps replicating past 60s the in-memory route is viable;
-            // if the world freezes, the server has already dropped the peer and
-            // ignoring the notification buys nothing. 2.738 dispatch at RVA
-            // 0x57255f4 is `cmpl $0x15,%eax; jne 0x5725911` (0f 85 17 03 00 00);
-            // rewriting the jne to an unconditional `jmp 0x5725911` (e9 18 03 00
-            // 00 90) skips the `call 0x57228d6` disconnect handler. base =
-            // JNI_OnLoad - 0x222f92a. Writes engine code, so `unsafe-experiments`
-            // only.
-            #[cfg(feature = "unsafe-experiments")]
-            if std::env::var_os("CORDIAL_IGNORE_KICK").is_some() {
-                if let Some(jni) = lib.symbol("JNI_OnLoad") {
-                    let base = (jni as usize).wrapping_sub(0x222f92a);
-                    let site = base + 0x57255f4;
-                    let patch: [u8; 6] = [0xe9, 0x18, 0x03, 0x00, 0x00, 0x90];
-                    extern "C" {
-                        fn mprotect(addr: *mut core::ffi::c_void, len: usize, prot: i32) -> i32;
-                    }
-                    const PROT_READ: i32 = 1;
-                    const PROT_WRITE: i32 = 2;
-                    const PROT_EXEC: i32 = 4;
-                    // SAFETY: single-threaded bring-up here; the game threads that
-                    // execute this dispatch have not started, so the page is not
-                    // being run while it is briefly writable. W^X-safe: never
-                    // W and X at once.
-                    unsafe {
-                        let page = 0x1000usize;
-                        let start = site & !(page - 1);
-                        let len = ((site + patch.len() + page - 1) & !(page - 1)) - start;
-                        let old = std::slice::from_raw_parts(site as *const u8, patch.len()).to_vec();
-                        if old[0] == 0x0f && old[1] == 0x85 {
-                            if mprotect(start as *mut _, len, PROT_READ | PROT_WRITE) == 0 {
-                                std::ptr::copy_nonoverlapping(patch.as_ptr(), site as *mut u8, patch.len());
-                                mprotect(start as *mut _, len, PROT_READ | PROT_EXEC);
-                                println!("  [ignore-kick] disconnect dispatch @ {site:#x}: {old:02x?} -> {patch:02x?}");
-                            } else {
-                                println!("  [ignore-kick] mprotect failed at {start:#x}");
-                            }
-                        } else {
-                            println!("  [ignore-kick] unexpected bytes {old:02x?} at {site:#x}; not patching");
-                        }
-                    }
                 }
             }
 
@@ -2378,18 +2089,11 @@ fn main() -> ExitCode {
                                 flags_native: lib
                                     .symbol("Java_com_roblox_client_flags_FlagJniInterface_nativeInitializeNativeFlags")
                                     .map_or(0, |p| p as usize),
-                                preload_native: lib
-                                    .symbol("Java_com_roblox_client_startup_MainGameActivity_nativePreloadFlagOverrides")
-                                    .map_or(0, |p| p as usize),
-                                cached_native: lib
-                                    .symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettingsCachedCompressed")
-                                    .map_or(0, |p| p as usize),
                                 library: cordial_runtime::engine::library_in(
                                     std::path::Path::new(&opt.lib_dir),
                                 )
                                 .display()
                                 .to_string(),
-                                cache_file: format!("{cache}/cache/flag_cache.dat"),
                                 settings: settings_body.unwrap_or_default(),
                                 settings_source: settings_source.to_string(),
                                 flag_names: FLAG_NAMES.to_string(),
@@ -3470,76 +3174,6 @@ fn main() -> ExitCode {
                                             cordial_runtime::webview::report_bus_natives(&n);
                                         }
 
-
-                                        // Diagnostic: read the engine's own
-                                        // nativeEngineState_ before retryInit
-                                        // asserts on it. retryInit wants it at
-                                        // ReadyToBootstrap(1) or FailedApp
-                                        // Settings(0xb); a segfaulting assert
-                                        // otherwise. State lives at
-                                        // *(base+0x70811c8)->[0x38]->[0x10] on
-                                        // 2.721. `CORDIAL_PROBE_STATE=1`, and it
-                                        // optionally polls for up to N ms
-                                        // (`CORDIAL_STATE_POLL_MS`) waiting for
-                                        // the async settings handshake to land.
-                                        if std::env::var_os("CORDIAL_PROBE_STATE").is_some() {
-                                            let read_state = || -> Option<i32> {
-                                                let jni = lib.symbol("JNI_OnLoad")? as usize;
-                                                let base = jni.wrapping_sub(0x22addd7);
-                                                unsafe {
-                                                    let singleton = *((base + 0x70811c8) as *const usize);
-                                                    if singleton == 0 { return None; }
-                                                    let stateobj = *((singleton + 0x38) as *const usize);
-                                                    if stateobj == 0 { return None; }
-                                                    Some(*((stateobj + 0x10) as *const i32))
-                                                }
-                                            };
-                                            println!("  [state] before retryInit: {:?}", read_state());
-                                            if let Some(ms) = std::env::var("CORDIAL_STATE_POLL_MS")
-                                                .ok().and_then(|v| v.parse::<u64>().ok())
-                                            {
-                                                let start = std::time::Instant::now();
-                                                while start.elapsed().as_millis() < ms as u128 {
-                                                    match read_state() {
-                                                        Some(1) | Some(0xb) => break,
-                                                        _ => {}
-                                                    }
-                                                    std::thread::sleep(std::time::Duration::from_millis(25));
-                                                }
-                                                println!(
-                                                    "  [state] after polling {}ms: {:?}",
-                                                    start.elapsed().as_millis(),
-                                                    read_state()
-                                                );
-                                            }
-                                            // EXPERIMENT (CORDIAL_FORCE_STATE=<n>): overwrite
-                                            // nativeEngineState_ with <n> (1=ReadyToBootstrap). Decides
-                                            // whether the downstream GameGlobalInit block is a cascade
-                                            // from the FailedAppSettings(0xb) verdict: if forcing 1
-                                            // unblocks the chain, the verdict is the lever.
-                                            // ADR-001: this writes engine memory, so it is compiled in
-                                            // ONLY under the `unsafe-experiments` feature — the shipped
-                                            // binary contains no such write path.
-                                            #[cfg(feature = "unsafe-experiments")]
-                                            if let Some(n) = std::env::var("CORDIAL_FORCE_STATE")
-                                                .ok().and_then(|v| v.parse::<i32>().ok())
-                                            {
-                                                if let Some(jni) = lib.symbol("JNI_OnLoad") {
-                                                    let base = (jni as usize).wrapping_sub(0x22addd7);
-                                                    unsafe {
-                                                        let singleton = *((base + 0x70811c8) as *const usize);
-                                                        if singleton != 0 {
-                                                            let stateobj = *((singleton + 0x38) as *const usize);
-                                                            if stateobj != 0 {
-                                                                *((stateobj + 0x10) as *mut i32) = n;
-                                                                println!("  [state] FORCED to {n}");
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
                                         // Kicks the engine's initialisation once
                                         // everything it depends on is in place.
                                         if let Some(f) = lib.symbol(
@@ -3714,39 +3348,6 @@ fn main() -> ExitCode {
                                             );
                                         }
 
-                                        // A read-only probe of the engine's own
-                                        // verdict on whether login is rendered
-                                        // by the Lua app shell rather than a
-                                        // WebView — the question that decides
-                                        // whether an embedded browser is needed
-                                        // at all. See docs/design/sign-in.md.
-                                        //
-                                        // Behind a switch because it is a tool
-                                        // for whoever is working on sign-in, not
-                                        // something every launch should print.
-                                        // It calls an exported boolean native
-                                        // and prints the answer; it drives no UI
-                                        // and enters no credentials.
-                                        if std::env::var_os("CORDIAL_SIGNIN_PROBE").is_some() {
-                                            match lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeSettingsInterface_nativeIsLuaLoginEnabled",
-                                            ) {
-                                                None => println!(
-                                                    "  [sign-in] nativeIsLuaLoginEnabled not exported"
-                                                ),
-                                                Some(f) => match linker::game_activity::call_static_bare_bool(
-                                                    f, SETTINGS,
-                                                ) {
-                                                    Ok(v) => println!(
-                                                        "  [sign-in] nativeIsLuaLoginEnabled() -> {v}"
-                                                    ),
-                                                    Err(e) => println!(
-                                                        "  [sign-in] nativeIsLuaLoginEnabled() failed: {e}"
-                                                    ),
-                                                },
-                                            }
-                                        }
-
                                         // Android's Application.ActivityLifecycleCallbacks
                                         // order. The engine stores per-Activity
                                         // context as these fire, and nothing was
@@ -3809,62 +3410,6 @@ fn main() -> ExitCode {
                                             println!("  [prepump] done");
                                         }
 
-                                        // EXPERIMENT (CORDIAL_REDELIVER=1): re-deliver client settings
-                                        // immediately before GameGlobalInit, to test whether getFlags's sync
-                                        // store lookup was racing settings-storage visibility.
-                                        // RESULT: negative (0/4). Re-delivering (return 0) does NOT let
-                                        // GameGlobalInit complete, so the deadlock is NOT store-visibility —
-                                        // it is the FunctionMarshaller-thread self-post-and-wait, full stop.
-                                        // Kept env-gated for the record.
-                                        if std::env::var_os("CORDIAL_REDELIVER").is_some() {
-                                            if let Some(f) = lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings",
-                                            ) {
-                                                let s = cordial_runtime::client_settings::load(
-                                                    opt.client_settings.as_deref(),
-                                                ).unwrap_or_default();
-                                                match linker::game_activity::init_client_settings(f, &s, "", "") {
-                                                    Ok(code) => println!("  [redeliver] nativeInitClientSettings -> {code}"),
-                                                    Err(e) => println!("  [redeliver] failed: {e}"),
-                                                }
-                                            }
-                                        }
-
-                                        // EXPERIMENT (CORDIAL_HIJACK_MARSHALLER=1): the engine records a
-                                        // dedicated "FunctionMarshaller" thread in a global (qword_7081868
-                                        // on 2.721) and, inside nativeGameGlobalInit, runs work INLINE when
-                                        // pthread_self()==that handle, else marshals+waits. Because cordial
-                                        // drives GameGlobalInit off that thread, it marshals getFlags onto
-                                        // the FM and waits — a self-marshalling deadlock (getFlags then
-                                        // dispatches a fetch nothing services). Overwriting the handle with
-                                        // cordial's own thread makes GameGlobalInit run inline here, freeing
-                                        // the real FM to service the fetch. Hacky test of that hypothesis.
-                                        // Base = symbol("JNI_OnLoad") - 0x22addd7 (2.721-specific offsets).
-                                        // ADR-001: the hijack writes engine memory, so it is compiled in
-                                        // ONLY under `unsafe-experiments`; the shipped binary has no such
-                                        // path. This is validated proof of fix direction #1 (run
-                                        // GameGlobalInit on the engine's own marshaller thread), not the
-                                        // ship fix.
-                                        #[cfg(all(target_os = "freebsd", feature = "unsafe-experiments"))]
-                                        let mut hijack_restore: Option<(usize, usize)> = None;
-                                        #[cfg(all(target_os = "freebsd", feature = "unsafe-experiments"))]
-                                        if std::env::var_os("CORDIAL_HIJACK_MARSHALLER").is_some() {
-                                            if let Some(jni) = lib.symbol("JNI_OnLoad") {
-                                                let base = (jni as usize).wrapping_sub(0x22addd7);
-                                                // SAFETY: single aligned pointer-sized write to a known engine
-                                                // global; the engine only compares it by value.
-                                                unsafe {
-                                                    extern "C" { fn pthread_self() -> usize; }
-                                                    let slot = base + 0x7081868;
-                                                    let old = *(slot as *const usize);
-                                                    let me = pthread_self();
-                                                    *(slot as *mut usize) = me;
-                                                    hijack_restore = Some((slot, old));
-                                                    println!("  [hijack] qword_7081868: {old:#x} -> {me:#x} (self)");
-                                                }
-                                            }
-                                        }
-
                                         if !globals_early {
                                             // EXPERIMENT (CORDIAL_ASYNC_GLOBALS=1): the GameGlobalInit
                                             // deadlock is a MUTUAL one — the main thread blocks
@@ -3905,24 +3450,6 @@ fn main() -> ExitCode {
                                             } else {
                                                 call_globals(&lib, "late");
                                             }
-                                        }
-
-                                        // Restore the real FunctionMarshaller handle immediately, so ONLY
-                                        // GameGlobalInit ran inline and every later marshalled call routes to
-                                        // the real FM thread. A left-overwritten handle misroutes subsystem
-                                        // inits — e.g. the AppBridge singleton at 0x70b3c20, whose absence
-                                        // null-derefs nativeAppBridgeV2StartAppWithParams.
-                                        // Restore is opt-in: with it, later calls marshal to the real FM
-                                        // thread (which can hang); without it, everything runs inline on
-                                        // cordial's thread. Testing which reaches further.
-                                        #[cfg(all(target_os = "freebsd", feature = "unsafe-experiments"))]
-                                        if std::env::var_os("CORDIAL_HIJACK_RESTORE").is_some() {
-                                            if let Some((slot, old)) = hijack_restore {
-                                                unsafe { *(slot as *mut usize) = old; }
-                                                println!("  [hijack] restored qword_7081868 -> {old:#x}");
-                                            }
-                                        } else {
-                                            let _ = hijack_restore;
                                         }
 
                                         // EXPERIMENTAL, `CORDIAL_POST_BEFORE_BRIDGE=<ms>`:
@@ -4301,90 +3828,12 @@ fn main() -> ExitCode {
                                             }
                                         }
 
-                                        // EXPERIMENT (CORDIAL_AGDK_EARLY=1): fire the AGDK lifecycle+surface
-                                        // sequence (game_activity::start -> onStart/onResume/onSurfaceCreated/
-                                        // onSurfaceChanged) BEFORE StartApp. That sequence advances the
-                                        // GameActivity app-thread state machine to create the StartupController
-                                        // (global 0x70b3c20). cordial currently runs it AFTER StartApp (line
-                                        // ~4375), so StartApp null-derefs the not-yet-created singleton. On
-                                        // real Android lifecycle+surface precede app start, so early is correct.
-                                        if std::env::var_os("CORDIAL_AGDK_EARLY").is_some() {
-                                            // The GameActivity handle IS the app_state (android_app) pointer.
-                                            // Read the state-machine fields the app-thread loop gates on:
-                                            // app_state[0]/[1] (bytes), [2], and [16] (the state; case 3 ->
-                                            // StartupController). This shows where the state is stuck.
-                                            // The app-loop (sub_2C54790) runs on the NativeEngine object at
-                                            // *(base+0x70811c8), and sub_2C5894E reads its state at engine+16.
-                                            let read_state = || {
-                                                let Some(jni) = lib.symbol("JNI_OnLoad") else { return "(no base)".to_string(); };
-                                                let base = (jni as usize).wrapping_sub(0x22addd7);
-                                                unsafe {
-                                                    let sing = *((base + 0x70811c8) as *const usize);
-                                                    if sing == 0 { return "singleton=null".to_string(); }
-                                                    let b = sing as *const u8;
-                                                    let f0 = *b; let f1 = *b.add(1); let f2 = *b.add(2);
-                                                    // nativeEngineState_ = *(*(singleton+0x38))+0x10  (verified;
-                                                    // 1=ReadyToBootstrap, 0xb=FailedAppSettings). The direct
-                                                    // singleton+0x10 read earlier was junk (skipped the +0x38 hop).
-                                                    let stateobj = *((sing + 0x38) as *const usize);
-                                                    let est = if stateobj == 0 { None } else { Some(*((stateobj + 0x10) as *const i32)) };
-                                                    format!("singleton={sing:#x} bytes[0..3]={f0},{f1},{f2} stateobj={stateobj:#x} nativeEngineState_={est:?}")
-                                                }
-                                            };
-                                            println!("  [agdk-early] before: {}", read_state());
-                                            match linker::game_activity::start(handle, width, height, format) {
-                                                Ok(()) => println!("  [agdk-early] lifecycle+surface fired before StartApp"),
-                                                Err(e) => println!("  [agdk-early] failed: {e}"),
-                                            }
-                                            std::thread::sleep(std::time::Duration::from_millis(1500));
-                                            println!("  [agdk-early] after 1.5s: {}", read_state());
-                                        }
-
                                         // nativeAppBridgeV2StartAppWithParams derefs the StartupController
                                         // singleton (global 0x70b3c20 on 2.721; strings "initProtocols",
                                         // "PlatformNativeAdsProtocol", "OpenTelemetry") which is created
                                         // lazily by an async bootstrap task. If StartApp runs first it
                                         // null-derefs it. Read-only poll (no memory write) until it exists,
                                         // like the pre-retryInit state poll. CORDIAL_STARTUP_POLL_MS.
-                                        // EXPERIMENT (CORDIAL_CMD3=1): the engine's app thread (android_main)
-                                        // sits in an ALooper loop polling its command pipe; NativeActivity
-                                        // command 3 -> sub_2C5894E -> creates the StartupController. cordial
-                                        // never feeds that pipe. The read-end is the ALooper_addFd(callback=yes)
-                                        // fd (14 observed); the write-end is its pipe partner (15). Write the
-                                        // command byte to the candidate write-ends and let the poll below show
-                                        // whether the singleton then appears. Validates the "feed the command
-                                        // pipe" fix before making it robust.
-                                        // CORDIAL_CMD3=<seq> writes a comma-separated command sequence to the
-                                        // command pipe's write end (found via the tracked pipe pairs — the
-                                        // read-end is the ALooper_addFd(callback=yes) fd, observed 14).
-                                        // Default "3". Only the command pipe is touched (never the input pipe).
-                                        #[cfg(all(target_os = "freebsd", feature = "unsafe-experiments"))]
-                                        if let Ok(seq) = std::env::var("CORDIAL_CMD3") {
-                                            extern "C" {
-                                                fn write(fd: i32, buf: *const u8, n: usize) -> isize;
-                                                fn cordial_pipe_write_end(read_fd: i32) -> i32;
-                                            }
-                                            // The command pipe read-end: ALooper_addFd(callback=yes) fd. Try the
-                                            // observed 14 and a small range, but only ones that map to a tracked
-                                            // pipe write-end (so we never hit an unrelated fd).
-                                            let wr = (10..20).find_map(|rd| {
-                                                let w = unsafe { cordial_pipe_write_end(rd) };
-                                                if w >= 0 && rd == 14 { Some(w) } else { None }
-                                            });
-                                            match wr {
-                                                Some(w) => {
-                                                    for tok in seq.split(',').filter(|s| !s.is_empty()) {
-                                                        if let Ok(cmd) = tok.trim().parse::<u8>() {
-                                                            let r = unsafe { write(w, &cmd, 1) };
-                                                            println!("  [cmd3] write(cmdpipe fd={w}, cmd={cmd}) -> {r}");
-                                                            std::thread::sleep(std::time::Duration::from_millis(80));
-                                                        }
-                                                    }
-                                                }
-                                                None => println!("  [cmd3] command pipe write-end not found (read-end 14 not a tracked pipe)"),
-                                            }
-                                            std::thread::sleep(std::time::Duration::from_millis(200));
-                                        }
 
                                         // The client's FIRST bridge call, and the one nothing here
                                         // was making: nativeAppBridgeAppStart on
@@ -4422,29 +3871,6 @@ fn main() -> ExitCode {
                                                     "  [startup] StartupController singleton after {}ms: {val:#x}",
                                                     start.elapsed().as_millis()
                                                 );
-                                            }
-                                        }
-
-                                        // Start the Lua app's DataModel RUNNING. Per the Waydroid
-                                        // capture the real client calls nativeAppBridgeStartLuaAppDM
-                                        // here (after AppStart/Init, before StartApp). This is what
-                                        // actually kicks the TaskScheduler heartbeat (TS::Step) into
-                                        // running; without it the scheduler is built but never driven,
-                                        // so 37 workers idle on empty deques and only one frame ever
-                                        // presents. It was skipped before because it deadlocked/crashed
-                                        // on the engine's own 'Main' thread — the same self-marshalling
-                                        // deadlock the FM-hijack now resolves. Marshal-hijacked + gated
-                                        // (CORDIAL_START_LUA_DM=1) so it can be A/B'd.
-                                        if std::env::var_os("CORDIAL_START_LUA_DM").is_some() {
-                                            if let Some(f) = lib.symbol(
-                                                "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeStartLuaAppDM",
-                                            ) {
-                                                match with_fm_hijack(&lib, || linker::game_activity::appbridge_call_bare(f)) {
-                                                    Ok(()) => println!("  nativeAppBridgeStartLuaAppDM ok (DataModel run started)"),
-                                                    Err(e) => println!("  StartLuaAppDM failed: {e}"),
-                                                }
-                                            } else {
-                                                println!("  nativeAppBridgeStartLuaAppDM not exported");
                                             }
                                         }
 
@@ -4755,247 +4181,16 @@ fn main() -> ExitCode {
                                                     cordial_runtime::webview::dev_trigger_open_window(url);
                                                 }
 
-                                                // EXPERIMENT (CORDIAL_RESUME=1 / CORDIAL_FOREGROUND=1):
-                                                // the engine presents 0 frames because its render job is
-                                                // never scheduled — the app was never flipped to
-                                                // active/foregrounded. The real client makes an App-Bridge
-                                                // resume and reporting-foreground calls that cordial never
-                                                // did. Resume takes (Surface, PlatformParams, Activity) —
-                                                // the same shape as UpdateSurfaceGame, so it reuses that
-                                                // wrapper. Foreground calls are no-arg statics.
-                                                if std::env::var_os("CORDIAL_RESUME").is_some() {
-                                                    if let Some(f) = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2ResumeGameWithPlatformParams") {
-                                                        // Resume unlocks rendering but intermittently hangs
-                                                        // (it dispatches async engine work that sometimes
-                                                        // never completes on this port). Run it on a detached
-                                                        // thread so a hang cannot wedge the main looper pump —
-                                                        // its render-unlock side effect still lands, and the
-                                                        // pump keeps servicing frames. CORDIAL_RESUME_SYNC
-                                                        // restores the old blocking call.
-                                                        let fp = f as usize; let apk = apk_path.clone(); let (w, h) = (width, height);
-                                                        // TARGETED HIJACK (CORDIAL_RESUME_HIJACK, feature-gated):
-                                                        // resume dispatches its DataModel-resume to the engine's
-                                                        // FunctionMarshaller thread (handle at qword_7081868) and
-                                                        // waits; driven from a thread != FM it self-deadlocks (the
-                                                        // FM never runs it). Overwriting the FM handle with THIS
-                                                        // thread only for the resume call makes resume run inline
-                                                        // (pthread_self()==FM), then we restore it so the state-
-                                                        // advance and later marshals keep the real FM (the global
-                                                        // hijack broke those). base = JNI_OnLoad - 0x22addd7.
-                                                        // ADR-001: writes engine memory, unsafe-experiments only.
-                                                        let mut handled = false;
-                                                        #[cfg(all(target_os = "freebsd", feature = "unsafe-experiments"))]
-                                                        {
-                                                            if std::env::var_os("CORDIAL_RESUME_HIJACK").is_some() {
-                                                                handled = true;
-                                                                if let Some(jni) = lib.symbol("JNI_OnLoad") {
-                                                                    let slot = ((jni as usize).wrapping_sub(0x22addd7) + 0x7081868) as *mut usize;
-                                                                    extern "C" { fn pthread_self() -> usize; }
-                                                                    // SAFETY: single pointer-sized read/write of a known
-                                                                    // engine global compared only by value; restored below.
-                                                                    unsafe {
-                                                                        let old = *slot;
-                                                                        let me = pthread_self();
-                                                                        *slot = me;
-                                                                        println!("  [resume-hijack] FM {old:#x} -> {me:#x} (self), calling resume inline");
-                                                                        let r = linker::game_activity::appbridge_update_surface(f, &apk_path, width, height, true);
-                                                                        *slot = old;
-                                                                        match r {
-                                                                            Ok(()) => println!("  nativeAppBridgeV2ResumeGameWithPlatformParams ok (inline); FM restored"),
-                                                                            Err(e) => println!("  Resume(inline) failed: {e}; FM restored"),
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        if handled {
-                                                            // resume already done via the targeted hijack above
-                                                        } else if std::env::var_os("CORDIAL_RESUME_SYNC").is_some() {
-                                                            match linker::game_activity::appbridge_update_surface(f, &apk_path, width, height, true) {
-                                                                Ok(()) => println!("  nativeAppBridgeV2ResumeGameWithPlatformParams ok"),
-                                                                Err(e) => println!("  Resume failed: {e}"),
-                                                            }
-                                                        } else {
-                                                            println!("  firing resume on a detached thread (non-blocking)");
-                                                            std::thread::spawn(move || {
-                                                                match linker::game_activity::appbridge_update_surface(
-                                                                    fp as *mut std::os::raw::c_void, &apk, w, h, true) {
-                                                                    Ok(()) => println!("  nativeAppBridgeV2ResumeGameWithPlatformParams ok (async)"),
-                                                                    Err(e) => println!("  Resume(async) failed: {e}"),
-                                                                }
-                                                            });
-                                                            std::thread::sleep(std::time::Duration::from_millis(500));
-                                                        }
-                                                    } else { println!("  Resume native not exported"); }
-                                                }
-                                                if std::env::var_os("CORDIAL_FOREGROUND").is_some() {
-                                                    for name in ["applicationForegrounded", "gameForegrounded"] {
-                                                        let sym = format!("Java_com_roblox_engine_jni_NativeReportingInterface_{name}");
-                                                        if let Some(f) = lib.symbol(&sym) {
-                                                            match linker::game_activity::call_bare_on(f, "com/roblox/engine/jni/NativeReportingInterface") {
-                                                                Ok(()) => println!("  {name} ok"),
-                                                                Err(e) => println!("  {name} failed: {e}"),
-                                                            }
-                                                        } else { println!("  {name} not exported"); }
-                                                    }
-                                                }
-
-                                                // EXPERIMENT (CORDIAL_DRIVE_RESUME=1): resume kicks a few
-                                                // frames then the renderer idles. If the render task is not
-                                                // being rescheduled, re-firing resume periodically should
-                                                // keep frames flowing — a test of whether the GUI (which is
-                                                // still building as assets load) renders once frames are
-                                                // sustained.
-                                                if std::env::var_os("CORDIAL_DRIVE_RESUME").is_some() {
-                                                    if let Some(f) = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2ResumeGameWithPlatformParams") {
-                                                        let fp = f as usize;
-                                                        let apk = apk_path.clone();
-                                                        let (w, h) = (width, height);
-                                                        let dur = if secs == 0 { 3600 } else { secs };
-                                                        println!("  [drive-resume] re-firing resume every 100ms for {dur}s");
-                                                        std::thread::spawn(move || {
-                                                            let start = std::time::Instant::now();
-                                                            let mut n = 0u64;
-                                                            while start.elapsed().as_secs() < dur {
-                                                                let _ = linker::game_activity::appbridge_update_surface(
-                                                                    fp as *mut std::os::raw::c_void, &apk, w, h, true);
-                                                                n += 1;
-                                                                std::thread::sleep(std::time::Duration::from_millis(100));
-                                                            }
-                                                            println!("  [drive-resume] fired resume {n} times");
-                                                        });
-                                                    } else { println!("  [drive-resume] resume native not exported"); }
-                                                }
-
-                                                // EXPERIMENT (CORDIAL_DRIVE_REDRAW=1): the engine's
-                                                // android_main renders one frame per redraw command on
-                                                // its ALooper command pipe. cordial only sends
-                                                // onSurfaceRedrawNeededNative on X11 Expose events, which
-                                                // are sparse, so the engine drew 0 frames (health monitor:
-                                                // "0 presents"). This drives onSurfaceRedrawNeededNative at
-                                                // ~60Hz for the pump duration, on a side thread, to test
-                                                // whether a continuous redraw drive makes the engine
-                                                // present. A self-bounded loop so no join is needed.
-                                                if std::env::var_os("CORDIAL_DRIVE_REDRAW").is_some() {
-                                                    let h = handle;
-                                                    let dur = if secs == 0 {
-                                                        std::time::Duration::from_secs(3600)
-                                                    } else {
-                                                        std::time::Duration::from_secs(secs)
-                                                    };
-                                                    println!("  [drive-redraw] driving onSurfaceRedrawNeededNative at ~60Hz for {}s", dur.as_secs());
-                                                    std::thread::spawn(move || {
-                                                        let start = std::time::Instant::now();
-                                                        let mut n = 0u64;
-                                                        while start.elapsed() < dur {
-                                                            cordial_runtime::android::input::deliver_surface_redraw(h);
-                                                            n += 1;
-                                                            std::thread::sleep(std::time::Duration::from_millis(16));
-                                                        }
-                                                        println!("  [drive-redraw] sent {n} redraw requests");
-                                                    });
-                                                }
-
-                                                // Unbuffered present heartbeat: prints the real
-                                                // vkQueuePresentKHR count to stderr every second so the
-                                                // render trajectory is visible without the dev socket
-                                                // (which suppressed presents in testing) or a clean exit
-                                                // (which the run timeout kept cutting off).
-                                                if std::env::var_os("CORDIAL_HEARTBEAT").is_some() {
-                                                    let dur = if secs == 0 { 3600 } else { secs };
-                                                    std::thread::spawn(move || {
-                                                        let start = std::time::Instant::now();
-                                                        let mut last = u64::MAX;
-                                                        while start.elapsed().as_secs() < dur {
-                                                            let p = cordial_runtime::android::glcount::QUEUE_PRESENT
-                                                                .load(std::sync::atomic::Ordering::Relaxed);
-                                                            if p != last {
-                                                                eprintln!("[heartbeat] t={}s presents={}", start.elapsed().as_secs(), p);
-                                                                last = p;
-                                                            }
-                                                            std::thread::sleep(std::time::Duration::from_millis(1000));
-                                                        }
-                                                    });
-                                                }
-
                                                 cordial_runtime::android::looper::pump(
                                                     std::time::Duration::from_secs(secs),
                                                     Some(handle),
                                                 );
-                                                // Ungated, unlike the block below: this
-                                                // is the one line somebody debugging a
-                                                // mysterious crash needs, and hiding it
-                                                // behind a switch they do not know about
-                                                // is how it stayed unsaid.
+                                                // Ungated: this is the one line
+                                                // somebody debugging a mysterious crash
+                                                // needs, and hiding it behind a switch
+                                                // they do not know about is how it
+                                                // stayed unsaid.
                                                 report_disk(&data_root, DiskMoment::AfterExit);
-                                                if std::env::var_os("CORDIAL_COUNT_GL").is_some() {
-                                                    // What each thread is blocked on. A game thread
-                                                    // waiting on a socket, a futex, or nothing at all
-                                                    // are three different problems.
-                                                    println!("\n  threads:");
-                                                    if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
-                                                        for e in dir.flatten() {
-                                                            let p = e.path();
-                                                            let name = std::fs::read_to_string(p.join("comm"))
-                                                                .unwrap_or_default().trim().to_string();
-                                                            let wchan = std::fs::read_to_string(p.join("wchan"))
-                                                                .unwrap_or_default().trim().to_string();
-                                                            let state = std::fs::read_to_string(p.join("stat"))
-                                                                .ok()
-                                                                .and_then(|s| s.rsplit(')').next()
-                                                                    .and_then(|r| r.split_whitespace().next())
-                                                                    .map(str::to_string))
-                                                                .unwrap_or_default();
-                                                            println!("    {name:<18} state={state:<2} wchan={wchan}");
-                                                        }
-                                                    }
-                                                    println!(
-                                                        "  looper polls: {}",
-                                                        cordial_runtime::android::looper::POLLS
-                                                            .load(std::sync::atomic::Ordering::Relaxed)
-                                                    );
-                                                    println!("\n  graphics calls Roblox made:");
-                                                    for (name, n) in
-                                                        cordial_runtime::android::glcount::report()
-                                                    {
-                                                        println!("    {name:<24} {n}");
-                                                    }
-
-                                                    // The instrument ADR-021
-                                                    // is built around: one
-                                                    // cold launch plus one
-                                                    // game join is the
-                                                    // ground-truth list of
-                                                    // every asset this build
-                                                    // actually reads, which
-                                                    // is what both orphan
-                                                    // signals are diffed
-                                                    // against. Written at the
-                                                    // end because the set is
-                                                    // only complete then, and
-                                                    // never fatal -- a run
-                                                    // that produced a client
-                                                    // is not a failed run
-                                                    // because a log could not
-                                                    // be saved.
-                                                    let trace =
-                                                        cordial_runtime::android::asset::trace_path();
-                                                    match cordial_runtime::android::asset::write_trace(&trace) {
-                                                        Ok(n) => println!(
-                                                            "\n  {n} distinct assets requested -> {}",
-                                                            trace.display()
-                                                        ),
-                                                        Err(e) => println!(
-                                                            "  asset trace not written ({}): {e}",
-                                                            trace.display()
-                                                        ),
-                                                    }
-                                                    for line in
-                                                        cordial_runtime::android::asset::shadow_report()
-                                                    {
-                                                        println!("    overlay: {line}");
-                                                    }
-                                                }
                                             }
                                             Err(e) => println!("  lifecycle failed: {e}"),
                                         }

@@ -63,7 +63,7 @@ matters and what it rules out.
 Inert unless something calls the two new exports it adds
 (`mcpelauncher_defer_next_ctors`, `mcpelauncher_run_deferred_ctors`) — nothing
 in the default load path does; `cordial-run` only reaches them behind
-`CORDIAL_DEFER_CTORS=1` / `CORDIAL_DEFER_PAST_SETTINGS=1` in
+`CORDIAL_DEFER_CTORS=1` in
 `crates/cordial-runtime/src/bin/load.rs`. Exists to test the question
 `docs/analysis/flag-init.md` §26.1 leaves open: can `RbxStorage::init`'s
 constructor-time call be pushed past the point where Cordial has told the

@@ -12,8 +12,8 @@
 //
 // Corrected rather than deleted because the claim stood here long enough to be
 // believed, and was repeated into two design documents from this comment. The
-// parsing that would make something like it true is being written against the
-// engine's own log file instead -- `cordial_runtime::bloxstrap_rpc` reads
+// parsing that would make something like it true reads the engine's own log
+// file instead: `cordial_runtime::game_log` watches
 // `appData/logs/*_Player_*.log`, which is a file with a settled format, and
 // not this stderr channel, whose shape is Cordial's own narration.
 //

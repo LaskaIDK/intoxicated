@@ -287,11 +287,16 @@ layer above it has not.
 
 ### Gamepad and extended input
 
-**Partly done, and blocked on one integer.** `android/gamepad.rs` and the six
-`NativeInputInterface` trampolines in `native/game_activity.cpp` are in place;
-the feature is off unless `CORDIAL_GAMEPAD=1`, because the engine cannot be told
-a pad exists without being told what *kind* of pad it is, and nothing available
-here says what the values mean.
+**Not started on FreeBSD, and blocked on one integer.** The joydev poll
+inherited from cordial (`android/gamepad.rs`) read Linux's `/dev/input/js*` and
+`/sys/class/input/js*`, which FreeBSD does not have, so it never found a pad and
+has been removed along with its `CORDIAL_GAMEPAD` switches. What remains is the
+all-or-nothing resolution gate in `android/input.rs` (`set_gamepad_natives`),
+which `load.rs` still runs and logs. Nothing tells the engine a pad exists, so
+it reports no controller. A FreeBSD backend (evdev through `/dev/input/event*`,
+or `usbhid`) has to be written, and the engine cannot be told a pad exists
+without being told what *kind* of pad it is, and nothing available here says
+what the values mean.
 
 **Two things this entry used to say were wrong, and are corrected here rather
 than deleted, because both are easy to re-derive.**
@@ -305,8 +310,7 @@ exposes the vendor and product ids a type classifier wants — but it pulls
 `pkg_config::find_library("libudev").unwrap()` and whose output links
 `libudev.so.1`. Cordial has no udev in `Cargo.lock` today, so that is a
 packaging decision (flatpak, deb, rpm, AppImage, CI) and not an implementation
-detail. Until it is taken, `gamepad.rs` reads `/dev/input/js*` directly with no
-new dependency and a fixed mapping table for the standard layout.
+detail, and on FreeBSD it would need evdev rather than udev anyway.
 
 It also pointed the work at the GameActivity motion-event path. That is the pipe
 `native/game_activity.cpp` records as accepted-and-ignored — every click
@@ -327,16 +331,18 @@ it:
    Needs a pad and the Waydroid setup in `docs/traces/README.md`.
 2. **Sweep the argument against the engine's own glyphs.** The binary carries
    three glyph folders — `DefaultController`, `PlayStationController`,
-   `XboxController` — so the UI is a readout of the type. `CORDIAL_GAMEPAD=1
-   CORDIAL_GAMEPAD_PROBE=1 CORDIAL_GAMEPAD_TYPE=N` announces a synthetic pad with
-   no hardware at all; read the frame with `cordial_screenshot` and sweep N. A
-   different N drawing different glyphs is the control.
+   `XboxController`, so the UI is a readout of the type. Announcing a
+   synthetic pad with no hardware at all and sweeping the type argument, reading
+   each frame with `cordial_screenshot`, settles it. A different N drawing
+   different glyphs is the control. (The removed `gamepad.rs` had a
+   `CORDIAL_GAMEPAD_PROBE` switch for this; a new backend would need one.)
 
 Getting this wrong is not theoretical — Sober #1018 is *"Sober detects my PS4
 controller as a XBOX one"*.
 
-- **Touches:** `crates/cordial-runtime/src/android/gamepad.rs`,
-  `android/input.rs`, `native/game_activity.cpp`, `cordial-linker-sys`.
+- **Touches:** a new FreeBSD input backend, `android/input.rs`, and the six
+  `NativeInputInterface` trampolines removed from `native/game_activity.cpp` and
+  `cordial-linker-sys` with the joydev poll (recover them from git history).
 - **Scope:** the remaining work is one measurement, then a mapping layer.
 
 ### Camera

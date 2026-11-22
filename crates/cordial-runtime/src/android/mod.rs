@@ -16,10 +16,8 @@ pub mod asset;
 pub mod capture;
 pub mod clipboard;
 pub mod config;
-pub mod editor_font;
 pub mod etc2;
 pub mod frame_pacing;
-pub mod gamepad;
 pub mod gl;
 pub mod glcount;
 pub mod image_reader;
@@ -111,8 +109,5 @@ pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     v.extend(looper::overrides());
     v.extend(image_reader::overrides());
     v.extend(window::overrides());
-    if std::env::var_os("CORDIAL_COUNT_GL").is_some() {
-        v.extend(glcount::overrides());
-    }
     v
 }

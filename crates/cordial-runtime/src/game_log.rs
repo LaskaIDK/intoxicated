@@ -1,16 +1,7 @@
 //! What the engine's own log says about joining and leaving a game.
 //!
-//! **`bloxstrap_rpc` has been in this crate since presence landed, with a
-//! parser, tests, and no callers at all.** `grep 'bloxstrap_rpc::'` across the
-//! workspace returned nothing: the protocol was implemented and nothing ever
-//! read a line to hand it. This module is the missing half -- the thing that
-//! watches the file -- and once it exists the same lines answer three other
-//! questions Cordial could not answer before.
-//!
 //! Nothing is injected and nothing is hooked. The engine writes a log into a
-//! directory Cordial created, and Cordial reads it. That is the argument
-//! `bloxstrap_rpc`'s own header already makes about why this runs into neither
-//! ADR-001 nor ADR-003, and it applies unchanged here.
+//! directory Cordial created, and Cordial reads it.
 //!
 //! ## The markers, and where they came from
 //!
@@ -75,12 +66,6 @@ pub enum Event {
     /// returns to its own home screen, twice in the capture and both times
     /// after the user actually left.
     Left,
-    /// A `[BloxstrapRPC]` line, handed on verbatim for
-    /// [`crate::bloxstrap_rpc::parse_line`] to decode.
-    ///
-    /// Passed through rather than parsed here so that this module stays "what
-    /// the log said" and the protocol stays in the module that documents it.
-    Rpc(String),
 }
 
 /// One log line, or `None` if it is not one of the four.
@@ -90,9 +75,6 @@ pub enum Event {
 /// today and a build that adds a ninth must not shift the meaning of the ones
 /// before it.
 pub fn parse_line(line: &str) -> Option<Event> {
-    if line.contains(crate::bloxstrap_rpc::MARKER) {
-        return Some(Event::Rpc(line.to_owned()));
-    }
     if line.contains("[FLog::SingleSurfaceApp] leaveUGCGameInternal") {
         return Some(Event::Left);
     }
@@ -356,13 +338,6 @@ pub fn poll() {
                     crate::android::looper::request_quit();
                 }
             }
-            // Parsed so a game author testing their BloxstrapRPC output can see
-            // whether Cordial could read it. Nothing consumes the presence.
-            Event::Rpc(line) => {
-                if let Err(e) = crate::bloxstrap_rpc::parse_line(&line) {
-                    println!("[intoxicated] game: unusable BloxstrapRPC line: {e}");
-                }
-            }
         }
     }
 }
@@ -479,13 +454,6 @@ mod tests {
         }
     }
 
-    /// A `[BloxstrapRPC]` line is handed on whole, not decoded here.
-    #[test]
-    fn an_rpc_line_is_passed_through_for_the_protocol_module() {
-        let line = "2026-08-31T03:14:18.878Z,1,a,6 [FLog::Output] [BloxstrapRPC] {\"command\":\"x\"}";
-        assert_eq!(parse_line(line), Some(Event::Rpc(line.to_owned())));
-    }
-
     /// A join line missing one of its two ids is not half a join.
     #[test]
     fn a_join_line_without_both_ids_is_not_a_join() {
@@ -551,7 +519,7 @@ mod tests {
             panic!("set CORDIAL_GAME_LOG to a real *_Player_*.log");
         };
         let text = std::fs::read_to_string(&path).expect("read the log");
-        let (mut joins, mut leaves, mut servers, mut rpc) = (0, 0, 0, 0);
+        let (mut joins, mut leaves, mut servers) = (0, 0, 0);
         for line in text.lines() {
             match parse_line(line) {
                 Some(Event::Joined { place_id, universe_id, user_id }) => {
@@ -569,11 +537,10 @@ mod tests {
                     leaves += 1;
                     println!("leave");
                 }
-                Some(Event::Rpc(_)) => rpc += 1,
                 None => {}
             }
         }
-        println!("{} lines: {joins} joins, {leaves} leaves, {servers} servers, {rpc} rpc",
+        println!("{} lines: {joins} joins, {leaves} leaves, {servers} servers",
                  text.lines().count());
         assert!(joins > 0, "no join found in {path}");
         assert!(leaves > 0, "no leave found in {path}");
@@ -592,48 +559,6 @@ mod tests {
         for on in ["1", "true", "yes"] {
             assert!(close_on_leave_for(Some(on)), "{on} should turn it on");
         }
-    }
-
-    /// **A game's own presence, from the line it printed to the folded
-    /// payload.** The whole chain in one test, because it crosses three
-    /// modules -- this one recognises the line, `bloxstrap_rpc` parses and
-    /// folds it, and `Presence::to_payload` shapes what goes on the bus -- and
-    /// a break anywhere in it looks identical from Discord: nothing happens.
-    ///
-    /// The two lines are the shape a game actually prints, wrapped the way the
-    /// engine logs it. Partial updates on purpose: BloxstrapRPC sends fields
-    /// one at a time and "leave this alone" is a distinct value from "clear
-    /// it", so a subscriber seeing only the second line must still get the
-    /// details from the first.
-    #[test]
-    fn a_games_bloxstrap_rpc_becomes_a_presence_payload() {
-        let printed = [
-            r#"2026-09-01T00:10:00.000Z,1,a,6 [FLog::Output] [BloxstrapRPC] {"command":"SetRichPresence","data":{"details":"Fighting the Boss","state":"Round 3 of 5"}}"#,
-            r#"2026-09-01T00:10:05.000Z,1,a,6 [FLog::Output] [BloxstrapRPC] {"command":"SetRichPresence","data":{"timeStart":1788200000}}"#,
-        ];
-        let mut merged = crate::bloxstrap_rpc::Presence::new();
-        for line in printed {
-            let Some(Event::Rpc(raw)) = parse_line(line) else {
-                panic!("the watcher did not recognise {line}");
-            };
-            let command = crate::bloxstrap_rpc::parse_line(&raw)
-                .expect("parses")
-                .expect("is a command");
-            assert!(merged.apply(command).is_none(), "neither line is launch data");
-        }
-
-        let payload = merged.to_payload();
-        assert_eq!(payload["details"], "Fighting the Boss");
-        assert_eq!(payload["state"], "Round 3 of 5", "the first line must survive the second");
-        assert_eq!(payload["start"], 1788200000);
-        assert!(payload.get("end").is_none(), "a field the game never set is absent, not null");
-    }
-
-    /// Leaving clears it, so one experience's presence does not outlive it.
-    #[test]
-    fn a_fresh_presence_carries_nothing() {
-        let payload = crate::bloxstrap_rpc::Presence::new().to_payload();
-        assert_eq!(payload, serde_json::json!({}));
     }
 
     /// An absent directory is silence, not an error.

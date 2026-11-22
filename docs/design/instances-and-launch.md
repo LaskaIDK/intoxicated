@@ -88,7 +88,7 @@ An instance is a Roblox process plus everything it is allowed to see:
 ~/.var/app/<app-id>/data/instances/<instance-id>/
     data/         the app's private storage — cookies, cache, settings
     logs/         the engine's own log. §9a planned onJoin / onLeave / onLogLine
-                  off it; none was built. `bloxstrap_rpc` parses it now.
+                  off it; none was built. `game_log` reads it now.
 ```
 
 Separate data directory, separate namespace, separate lifetime. Refcounted, per

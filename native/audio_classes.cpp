@@ -55,7 +55,8 @@
 // one appeared within half a second of `RECORDING`, and it was gone again on
 // `PAUSED`, on `STOPPED` and after `Destroy` — including when the stop came
 // from inside the buffer callback. Re-run on 2026-08-28 against this same
-// `audio_probe.cpp` OpenSL path — the identical `CaptureStream` primitive
+// `audio_probe.cpp` OpenSL path (since removed), using the identical
+// `CaptureStream` primitive
 // `WebRtcAudioRecord::startRecording`/`stop` call below, not a second one —
 // it held again: a `pw-dump` sampler independently caught the node while
 // `SL_RECORDSTATE_RECORDING` and not otherwise, and 590 buffers of real
@@ -1777,7 +1778,7 @@ private:
 /// the moment the audio classes are registered.
 ///
 /// It exists because of a gap that took a while to notice: the whole audio
-/// backend can be verified out of process (`native/audio_probe.cpp` does), and
+/// backend could be verified out of process (the removed `audio_probe.cpp` did), and
 /// none of that says whether it works *inside* `cordial-run`, where bionic's
 /// linker, libjnivm and a second libc are in the same address space. Until
 /// something in Roblox actually asks for audio, this is the only way to find

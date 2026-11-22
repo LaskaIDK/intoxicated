@@ -1379,18 +1379,6 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             if super::input::keepalive_wanted(policy, observed, visible) {
                 super::input::idle_keepalive();
             }
-            // Gamepads, from the host's joydev nodes. **On unless
-            // `CORDIAL_GAMEPAD=0`**, and a single `OnceLock` read when it is
-            // off. This comment said "off unless `CORDIAL_GAMEPAD=1`" for one
-            // commit after the default flipped; `android::gamepad`'s module
-            // comment carries why it flipped and what is still unverified.
-            //
-            // Not inside the `keepalive_wanted` branch above it: that gate is
-            // about whether Cordial should defeat the engine's idle throttle,
-            // which is a separate question from whether a pad's input should
-            // reach the engine at all. Backgrounding the window should slow the
-            // game down, not drop a button press.
-            super::gamepad::poll();
         }
         looper_poll_once(
             if watching { 50 } else { 8 },

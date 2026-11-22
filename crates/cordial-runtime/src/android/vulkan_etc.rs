@@ -41,8 +41,8 @@
 //! ETC images. Each would act on decoded texels where the engine expects
 //! blocks. A `VkImageFormatListCreateInfo` naming ETC formats is forwarded and
 //! counted. Anything this module cannot serve is counted in `ETC_UNHANDLED`
-//! (`CORDIAL_COUNT_GL=1`) and traced, so a non-zero count after joining a game
-//! is the thing to report.
+//! and traced, so a non-zero count after joining a game is the thing to
+//! report.
 //!
 //! **Not ADR-001 hooking.** Every call here is one the engine makes through a
 //! function pointer this runtime handed it, answered at that boundary -- the

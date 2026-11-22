@@ -24,7 +24,7 @@
 //!
 //! And nothing here reads Roblox's internal state. The engine publishes no
 //! accessibility tree -- measured on 2026-08-21, four ways, all negative; see
-//! `native/accessibility.cpp` -- so there is no semantic element list to offer
+//! ADR-019 -- so there is no semantic element list to offer
 //! and obtaining one would mean engine introspection, which ADR-001 and
 //! ADR-003 place permanently out of scope. This surface works in coordinates
 //! and pixels, which is exactly what a human tester has.
@@ -356,17 +356,17 @@ fn textbox_line() -> String {
     )
 }
 
-/// The focused box's font-and-alignment ints and the family they resolved to.
+/// The focused box's font-and-alignment ints.
 ///
 /// **`xAlign`/`yAlign` are confirmed (mocktail's `NativeTextBoxInfo`
-/// constructor field order, 2026-08-30 -- see `editor_font.rs`'s module
-/// comment), and so is `i9` as `font`.** `i10`/`i11` (`textInputType`,
-/// `returnKeyType`) are settled by the same evidence but kept numbered here
-/// because nothing downstream reads them yet. Before the alignment fields
-/// existed this line was the whole experiment for finding the font slot:
-/// `cordial_textbox` twice, once on a restyled box and once on a default one
-/// as the control, watching which int moved. That is still how a slot this
-/// file gets wrong in a future Roblox build would be caught.
+/// constructor field order, 2026-08-30), and so is `i9` as `font`.**
+/// `i10`/`i11` (`textInputType`, `returnKeyType`) are settled by the same
+/// evidence but kept numbered here because nothing downstream reads them yet.
+/// Before the alignment fields existed this line was the whole experiment for
+/// finding the font slot: `cordial_textbox` twice, once on a restyled box and
+/// once on a default one as the control, watching which int moved. That is
+/// still how a slot this file gets wrong in a future Roblox build would be
+/// caught.
 ///
 /// Nothing here is sensitive, so unlike the text there is no switch on it: an
 /// alignment, an input type and a font id say nothing about what was typed.
@@ -374,21 +374,9 @@ fn textbox_font_fields() -> String {
     let Some(info) = cordial_linker_sys::game_activity::focused_textbox_info() else {
         return String::new();
     };
-    let resolved = match crate::android::editor_font::font_id(&info) {
-        Some(id) => match crate::android::editor_font::face_for_id(id) {
-            Some(face) => format!(" fontId={id} family={:?} weight={}", face.family, face.weight),
-            // Said rather than smoothed over: an id with no row is what a
-            // marketplace font looks like from here, and the number is the
-            // whole of what a bug report has to go on.
-            None => format!(" fontId={id} family=unresolved"),
-        },
-        None => " fontId=off family=unresolved".to_owned(),
-    };
-    let slot = crate::android::editor_font::font_slot()
-        .map_or_else(|| "off".to_owned(), |s| s.to_string());
     format!(
         " xAlign={} yAlign={} multiline={} font={} textInputType={} returnKeyType={} \
-         textWrapped={} fontSlot={slot}{resolved}",
+         textWrapped={}",
         info.x_alignment, info.y_alignment, info.multiline, info.font,
         info.text_input_type, info.return_key_type, info.text_wrapped
     )

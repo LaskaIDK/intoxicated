@@ -363,85 +363,6 @@ pub fn parse_open_window(json: &str, keys: &OpenWindowKeys) -> Result<OpenWindow
     })
 }
 
-/// The largest `.ROBLOSECURITY` value this window will accept.
-///
-/// Cordial's own bound, not mocktail's copied — `webview_roblox_cookie.h`,
-/// which would declare their equivalent constant, is not among the vendored
-/// files (`third_party/mocktail-webview/README.md` lists exactly five `.cc`
-/// files and one `.h`, and it is not this one), so only their reasoning
-/// transfers: a bearer token about to become part of a `Set-Cookie` header
-/// needs a ceiling before an oversized one is a bug rather than a feature.
-pub const MAX_ROBLOSECURITY_COOKIE_BYTES: usize = 4096;
-
-/// Whether `byte` is an RFC 6265 `cookie-octet`.
-fn is_cookie_octet(byte: u8) -> bool {
-    byte == 0x21
-        || (0x23..=0x2b).contains(&byte)
-        || (0x2d..=0x3a).contains(&byte)
-        || (0x3c..=0x5b).contains(&byte)
-        || (0x5d..=0x7e).contains(&byte)
-}
-
-/// Pull `.ROBLOSECURITY`'s value out of one jar.
-///
-/// Derived from mocktail's `webview_roblox_cookie.cc`
-/// (`PrepareWebViewRobloxCookie`), Copyright 2026 komaruworld, Apache-2.0 —
-/// see `NOTICE` and `third_party/mocktail-webview/`. Rewritten against
-/// Cordial's own store rather than translated: mocktail strips a fixed
-/// `.ROBLOSECURITY=` prefix off one canonical header read from Android's
-/// credential manager, while `crate::cookies::load` hands back a `Jar` whose
-/// `expose()`d form is `name=value; name2=value2` for a whole host (see that
-/// module's `to_settable`), so this scans for the pair instead of a prefix.
-/// What is kept unmodified is the reason for the character-class check: the
-/// value is headed for a `Set-Cookie` header WebKit will send over the wire,
-/// and a byte outside `cookie-octet` there is a header-injection surface, not
-/// a display bug.
-pub fn extract_roblosecurity(jar: &str) -> Result<String, &'static str> {
-    for pair in jar.split(';') {
-        let Some((name, value)) = pair.trim().split_once('=') else { continue };
-        if name != ".ROBLOSECURITY" {
-            continue;
-        }
-        if value.is_empty() {
-            return Err(".ROBLOSECURITY is present but empty");
-        }
-        if value.len() > MAX_ROBLOSECURITY_COOKIE_BYTES {
-            return Err(".ROBLOSECURITY is larger than this window will accept");
-        }
-        if !value.bytes().all(is_cookie_octet) {
-            return Err(".ROBLOSECURITY contains a byte outside cookie-octet");
-        }
-        return Ok(value.to_string());
-    }
-    Err("no .ROBLOSECURITY pair in this jar")
-}
-
-/// The signed-in session's `.ROBLOSECURITY`, for the profile stored at `dir`,
-/// or `None` for "signed out" and "the store could not be read" alike — both
-/// mean the window opens without a session, the same conservative default
-/// [`crate::cookies::load`] already uses when there is nothing to restore.
-///
-/// Deliberately not called from [`on_open_window`]. That callback runs on
-/// whichever thread the engine published `openWindow` from, and reading a
-/// stored cookie belongs at the point something is about to open a web view
-/// with it, not folded into message receipt on a thread this module does not
-/// own.
-///
-/// Never logs the value — only [`extract_roblosecurity`]'s error strings,
-/// which name a reason and never a byte of the cookie, are fit to print, the
-/// same discipline `secrets.rs` and `cookies.rs` already hold themselves to.
-pub fn roblox_session_cookie(dir: &std::path::Path) -> Option<String> {
-    let jars = crate::cookies::load(dir);
-    let (_, jar) = jars.iter().find(|(host, _)| host == "roblox.com" || host == ".roblox.com")?;
-    match extract_roblosecurity(jar.expose()) {
-        Ok(value) => Some(value),
-        Err(reason) => {
-            println!("  webview: stored session is unusable for the web window: {reason}");
-            None
-        }
-    }
-}
-
 /// What actually presents a parsed request, installed once by `load.rs`'s
 /// `install_webview_presenter` right after [`arm`]. It hands the URL to the
 /// user's browser. [`dev_trigger_open_window`] exists because an `openWindow`
@@ -517,19 +438,6 @@ static KEYS: OnceLock<OpenWindowKeys> = OnceLock::new();
 
 static CONNECTION: AtomicI64 = AtomicI64::new(0);
 static IS_CONNECTED_NATIVE: OnceLock<usize> = OnceLock::new();
-
-/// The bus id [`report_window_closed`] publishes on, and the resolved
-/// `MessageBus.publishRaw` native to publish it with — both filled by
-/// [`arm`], both empty in a build that could not arm the close report. See
-/// [`report_window_closed`]'s own doc for why a window closing without
-/// either of these set must be loud rather than silent.
-static CLOSE_BUS_ID: OnceLock<String> = OnceLock::new();
-static PUBLISH_RAW_NATIVE: OnceLock<usize> = OnceLock::new();
-
-/// The resolved `WebViewProtocol.signalJavascriptCallback` native, filled by
-/// [`arm`]. See [`forward_bridge_message`] for what calling it does and does
-/// not establish.
-static SIGNAL_JAVASCRIPT_CALLBACK_NATIVE: OnceLock<usize> = OnceLock::new();
 
 /// The sink `cordial_messagebus_subscribe` calls when the engine publishes
 /// `openWindow`.
@@ -615,14 +523,6 @@ extern "C" fn on_open_window(json: *const c_char) {
 /// to exist before anything can subscribe to it, and this module cannot reach
 /// `looper::pump` to add itself there, so `load.rs` calls this directly,
 /// right before it hands control to that pump.
-///
-/// **Also arms the other direction.** Beyond subscribing to `openWindow`,
-/// this now also resolves what [`report_window_closed`] needs to tell the
-/// engine a window closed — see that function's doc for why
-/// `android::wayland`'s subsurface-lowering fix, on its own, leaves the
-/// engine's canvas blank after every web window: it makes the dialog visible
-/// and makes the canvas visible again, but nothing was ever telling the
-/// engine the window it blanked itself for is gone.
 pub fn arm(mut symbol: impl FnMut(&str) -> Option<*mut c_void>) {
     // Called first and unconditionally, because it is a lifecycle call on
     // this protocol rather than a step in either direction below. The
@@ -648,22 +548,6 @@ pub fn arm(mut symbol: impl FnMut(&str) -> Option<*mut c_void>) {
         },
         None => println!(
             "  webview: initializeAndroidWebViewProtocol is not exported by this build"
-        ),
-    }
-
-    // `signalJavascriptCallback` -- resolved here, alongside the protocol's
-    // other direct (non-message-bus) native, and stored for
-    // [`forward_bridge_message`] to use once a real bridge message arrives.
-    // See that function's own doc for the signature this was checked against
-    // and what calling it does and does not establish.
-    match symbol("Java_com_roblox_protocols_webview_WebViewProtocol_signalJavascriptCallback") {
-        Some(f) => {
-            let _ = SIGNAL_JAVASCRIPT_CALLBACK_NATIVE.set(f as usize);
-            println!("  webview: signalJavascriptCallback resolved; bridge messages can be forwarded");
-        }
-        None => println!(
-            "  webview: signalJavascriptCallback is not exported by this build; bridge messages \
-             will not be forwarded to the engine"
         ),
     }
 
@@ -764,175 +648,11 @@ pub fn arm(mut symbol: impl FnMut(&str) -> Option<*mut c_void>) {
              back)"
         ),
     }
-
-    // The close report. `getMessageId` and `protocol` are the same values
-    // just used for `openWindow`'s bus id -- this is the same class asked
-    // for a different method id, not a second lookup of anything already
-    // established.
-    //
-    // **`getHandleWindowCloseId` is the id used here, and that choice is
-    // `INFERRED`.** The dex does not label which of `getCloseWindowId` and
-    // `getHandleWindowCloseId` is which direction, and nothing in this
-    // session observed either one fire. The reasoning: `get{Open,Close,
-    // Mutate}WindowId` are grouped together, both in `libroblox.so`'s own
-    // export order (`docs/analysis/webview-surface.md` §3c) and in
-    // `STRING_GETTERS` above -- three parallel *commands*, which reads
-    // naturally as engine-to-host, the direction `getOpenWindowId` already
-    // has confirmed. `getHandleWindowCloseId` sits apart from that group,
-    // beside `getIsAvailableId`, and "handle" names the thing that consumes
-    // a report rather than the thing that issues a command -- the same shape
-    // `onDataModelNotificationCallback` and `onAppBridgeNotification` have,
-    // both named for handling something that already happened. If a live run
-    // shows the canvas still blank after this publishes, that reading is
-    // wrong and `getCloseWindowId` — which this file does not otherwise use;
-    // by the same grouping argument it is likely the engine asking the host
-    // to close a window, a distinct feature from this one — is the next
-    // thing to try.
-    let Some(handle_close_id) = get("handle-window-close") else {
-        println!(
-            "  webview: no getHandleWindowCloseId in this build's vocabulary; a closed window \
-             will not be reported to the engine"
-        );
-        return;
-    };
-    let close_bus_id = match cordial_linker_sys::game_activity::call_static_two_strings_ret_string(
-        get_message_id,
-        BUS,
-        &protocol,
-        &handle_close_id,
-    ) {
-        Ok(id) => id,
-        Err(e) => {
-            println!("  webview: getMessageId({protocol:?}, {handle_close_id:?}) failed: {e}");
-            return;
-        }
-    };
-    let Some(publish_raw) = symbol("Java_com_roblox_universalapp_messagebus_MessageBus_publishRaw")
-    else {
-        println!(
-            "  webview: MessageBus.publishRaw is not exported; a closed window will not be \
-             reported to the engine"
-        );
-        return;
-    };
-    if CLOSE_BUS_ID.set(close_bus_id.clone()).is_err() {
-        println!("  webview: arm() called twice; keeping the first build's close-report bus id");
-    }
-    let _ = PUBLISH_RAW_NATIVE.set(publish_raw as usize);
-    println!(
-        "  webview: armed to report a closed window on {close_bus_id} ({protocol}.{handle_close_id})"
-    );
-}
-
-/// Tell the engine a web window closed.
-///
-/// The missing half of the close handshake reported live: `android::wayland`'s
-/// `webview_dialog_opened`/`webview_dialog_closed` (called from `load.rs`'s
-/// `install_webview_presenter`, in the dialog's own `connect_closed`) lowers
-/// the engine's Wayland subsurface while a dialog is open and raises it again
-/// once the dialog is gone — which makes the *stacking* right, but the engine
-/// blanks its own drawing when a window opens expecting to be covered, and
-/// raising a subsurface back above blank content is still blank content.
-/// Nothing was telling the engine the window it blanked itself for had gone
-/// away. This is that: a publish on [`arm`]'s cached close-report bus id, the
-/// same `MessageBus.publishRaw` mechanism `deeplink.rs`'s `publish_url`
-/// already uses for `Game.launch` — see that function's own doc for why the
-/// engine reading this bus at all is established rather than assumed.
-///
-/// The payload is `{}`. Nothing in this protocol's key vocabulary names a
-/// window identifier (`STRING_GETTERS` has no `getWindowIdKey`), and Cordial
-/// opens at most one web window at a time, so there is nothing else honest to
-/// put in it — inventing a key nobody asked for would be the same mistake
-/// `nativeReportReceived`'s unused second argument is a warning about.
-///
-/// A loud no-op if [`arm`] never got this far — built without
-/// `getHandleWindowCloseId`, `publishRaw` unexported, or `arm` itself never
-/// run. Silence here would read as "the report was sent" to whoever is
-/// reading the log next to a canvas that is still blank.
-pub fn report_window_closed() {
-    let (Some(bus_id), Some(publish_raw)) = (CLOSE_BUS_ID.get(), PUBLISH_RAW_NATIVE.get()) else {
-        println!(
-            "[webview] a window closed, but this build never armed a handle-window-close report \
-             (see arm()'s log above); the engine will not be told"
-        );
-        return;
-    };
-    let f = *publish_raw as *mut c_void;
-    // SAFETY: `publish_raw` was resolved under its own symbol name in `arm`
-    // and never used for anything else; `call_static_strings` owns its own
-    // buffers for the call.
-    match cordial_linker_sys::game_activity::call_static_strings(f, BUS, &[bus_id.as_str(), "{}"]) {
-        Ok(()) => println!("[webview] reported window closed on {bus_id}"),
-        Err(e) => println!("[webview] reporting window closed on {bus_id} failed: {e}"),
-    }
-}
-
-/// Hand an approved bridge message to `WebViewProtocol.signalJavascriptCallback`.
-///
-/// Nothing calls this now: its caller was the GTK web view's bridge, removed
-/// with that web view. Kept because the argument shape below is established
-/// and a future web view needs exactly this.
-///
-/// This is the half whose absence made "pressing Join opens the game's detail
-/// page instead of joining it" look like a WebKit bug. It was not: the page's
-/// JS posts its command to `executeRoblox`/`RobloxWKHybrid`, nothing on this
-/// end answered, and the page fell back to ordinary navigation — which is
-/// what a web page does when the application hosting it is not listening.
-///
-/// **The argument shape is established; what the engine does with it is not.**
-/// `signalJavascriptCallback(Ljava/lang/String;)V` is read out of the dex's
-/// own method table (`tools/dex_method.py --class WebViewProtocol`), so the
-/// single `String` is a fact rather than a naming-convention guess. What is
-/// The shell mirrors Mocktail's two measured contracts before calling this:
-/// `executeRoblox` supplies the posted object's JSON, while `RobloxWKHybrid`
-/// supplies the envelope's string `command` property. **A successful call
-/// here is not evidence that Join
-/// worked** — it means the native returned without throwing. The observable
-/// test is a game actually launching, and until someone has seen that, this
-/// having "succeeded" says only that a string reached the engine.
-///
-/// Whether the native is declared static is likewise unsettled, and matters:
-/// [`call_static_strings`] passes the class where an instance method would
-/// want its object. Every other native Cordial reaches this way ignores that
-/// argument, which is why this is worth attempting rather than blocking on —
-/// and a native that does dereference it fails loudly on the error path below
-/// rather than silently doing nothing.
-///
-/// **The message itself is never logged**, only its length. A bridge command
-/// carries whatever the page and the engine are mid-conversation about, and
-/// `docs/analysis/webview-surface.md` §4's rule about one-time authentication
-/// tickets in a web-view url applies to this direction exactly as it does to
-/// that one.
-pub fn forward_bridge_message(message: &str) {
-    let Some(native) = SIGNAL_JAVASCRIPT_CALLBACK_NATIVE.get() else {
-        // Loud, for the same reason `report_window_closed` is: a page that
-        // believes its command was delivered, next to a log that said
-        // nothing, is precisely the lie AGENTS.md's rule about stubs exists
-        // to rule out.
-        println!(
-            "[webview] a bridge message passed policy ({} bytes), but this build never resolved \
-             signalJavascriptCallback (see arm()'s log above); the engine will not receive it",
-            message.len()
-        );
-        return;
-    };
-    let f = *native as *mut c_void;
-    // SAFETY: `native` was resolved under its own symbol name in `arm` and is
-    // never used for anything else; `call_static_strings` owns the buffers it
-    // passes for the duration of the call.
-    match cordial_linker_sys::game_activity::call_static_strings(f, CLASS, &[message]) {
-        Ok(()) => println!(
-            "[webview] forwarded a bridge message to signalJavascriptCallback ({} bytes); \
-             whether the engine acted on it is not established by this line",
-            message.len()
-        ),
-        Err(e) => println!("[webview] forwarding a bridge message failed: {e}"),
-    }
 }
 
 /// What `Connection.isConnected` says about the subscription, or `None` when
 /// there is nothing to ask about. Mirrors `android::clipboard::connected`.
-pub fn connected() -> Option<bool> {
+fn connected() -> Option<bool> {
     let ptr = CONNECTION.load(Ordering::Relaxed);
     let f = *IS_CONNECTED_NATIVE.get()? as *mut c_void;
     if ptr == 0 {
@@ -1126,40 +846,6 @@ mod tests {
     fn malformed_json_is_refused_rather_than_panicking() {
         assert!(parse_open_window("not json", &stand_in_keys()).is_err());
         assert!(parse_open_window("[]", &stand_in_keys()).is_err(), "an array is not an object");
-    }
-
-    #[test]
-    fn a_valid_roblosecurity_pair_is_extracted() {
-        let jar = ".ROBLOSECURITY=abc123-value; other=1";
-        assert_eq!(extract_roblosecurity(jar).unwrap(), "abc123-value");
-    }
-
-    #[test]
-    fn a_jar_with_no_roblosecurity_pair_is_refused() {
-        assert!(extract_roblosecurity("other=1; another=2").is_err());
-    }
-
-    #[test]
-    fn an_empty_roblosecurity_value_is_refused() {
-        assert_eq!(
-            extract_roblosecurity(".ROBLOSECURITY=; other=1").unwrap_err(),
-            ".ROBLOSECURITY is present but empty"
-        );
-    }
-
-    /// The header-injection shape: a control byte or a semicolon-adjacent
-    /// character smuggled into the value would land inside a `Set-Cookie`
-    /// header WebKit sends verbatim.
-    #[test]
-    fn a_roblosecurity_value_with_an_unsafe_byte_is_refused() {
-        assert!(extract_roblosecurity(".ROBLOSECURITY=abc\ndef").is_err());
-        assert!(extract_roblosecurity(".ROBLOSECURITY=abc\"def").is_err());
-    }
-
-    #[test]
-    fn an_oversized_roblosecurity_value_is_refused() {
-        let huge = "a".repeat(MAX_ROBLOSECURITY_COOKIE_BYTES + 1);
-        assert!(extract_roblosecurity(&format!(".ROBLOSECURITY={huge}")).is_err());
     }
 
     /// `set_presenter` records only the first installation, deterministically

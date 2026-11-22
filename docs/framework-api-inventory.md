@@ -234,7 +234,7 @@ Derived from the above, cheapest-useful-first:
 
 1. `liblog` → Cordial's log. Trivial. Spec §9a said `onLogLine`, `onJoin` and `onLeave`
    would be built from it; none of the three was, and the log parsing that does
-   exist reads the engine's own log file instead — see `bloxstrap_rpc`.
+   exist reads the engine's own log file instead; see `game_log`.
 2. `Build.*` + `__system_property_get` + `DisplayMetrics` — desktop identification. Small,
    visible, and unblocks judging what else changes when Roblox stops thinking it is a
    phone.

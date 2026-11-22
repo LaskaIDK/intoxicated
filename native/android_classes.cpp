@@ -124,16 +124,9 @@
 /// mocktail's, and still are not. Applied to this struct's own slots, in the
 /// order the six ints already sit at (`i6, i7, text_color, i9, i10, i11`):
 /// slot 6 is `xAlignment`, slot 7 `yAlignment` -- both renamed below -- slot 9
-/// is `font` exactly as `font_slot`'s default of 9 already assumed, slot 10
-/// `textInputType`, slot 11 `returnKeyType`. `text_color` sitting between
+/// is `font`, slot 10 `textInputType`, slot 11 `returnKeyType`. `text_color` sitting between
 /// `yAlignment` and `font` is also why the naive alphabetical-ish reading put
 /// it at slot 7 and was wrong, noted above.
-///
-/// `CORDIAL_TEXTBOX_FONT_SLOT` (see `font_slot` in
-/// `crates/cordial-runtime/src/android/editor_font.rs`) still defaults to 9
-/// and is kept rather than deleted: it is one env var now confirming a fact
-/// instead of covering for an unresolved one, and it stays useful if a future
-/// Roblox build renumbers the constructor again.
 ///
 /// **Slot 5 is `multiline`, settled 2026-09-04.** This file could not place it
 /// from its own captures and said so: both Login boxes are single-line fields
@@ -1402,16 +1395,45 @@ public:
     }
 };
 
-} // namespace cordial
+/// `android.graphics.Rect`: four public fields, no behaviour Cordial needs.
+///
+/// Moved here unchanged from the deleted `accessibility.cpp`, which was the
+/// only file that registered it. The engine's own code constructs a `Rect`
+/// over JNI, so the constructor has to resolve and not just field access; see
+/// `NativeFlagsInitResult`'s doc comment in `init_params.cpp` for why an
+/// instance `<init>` needs the static-factory idiom under libjnivm.
+class Rect : public Object {
+public:
+    jint left = 0, top = 0, right = 0, bottom = 0;
 
-// Defined in accessibility.cpp — kept in its own file rather than added to
-// this one because it answers a platform surface (`android.view.accessibility.*`)
-// nothing else here touches, and because its own header comment is long
-// enough (the push-vs-pull accessibility-tree question) that folding it into
-// this file's already-long one would bury it.
-namespace cordial {
-void register_accessibility_classes(jnivm::ENV* env);
-}
+    static std::shared_ptr<Rect> ctor0(ENV* env, Class*) {
+        auto p = std::make_shared<Rect>();
+        jnivm::JNITypes<std::shared_ptr<Rect>>::ToJNIType(env, p);
+        return p;
+    }
+    static std::shared_ptr<Rect> ctor4(ENV* env, Class*, jint l, jint t, jint r, jint b) {
+        auto p = std::make_shared<Rect>();
+        p->left = l;
+        p->top = t;
+        p->right = r;
+        p->bottom = b;
+        jnivm::JNITypes<std::shared_ptr<Rect>>::ToJNIType(env, p);
+        return p;
+    }
+
+    static void Register(ENV* env) {
+        env->GetClass<Rect>("android/graphics/Rect");
+        auto c = env->GetClass("android/graphics/Rect");
+        c->Hook(env, "<init>", &Rect::ctor0);
+        c->Hook(env, "<init>", &Rect::ctor4);
+        c->HookInstance(env, "left", &Rect::left);
+        c->HookInstance(env, "top", &Rect::top);
+        c->HookInstance(env, "right", &Rect::right);
+        c->HookInstance(env, "bottom", &Rect::bottom);
+    }
+};
+
+} // namespace cordial
 
 // Defined in cookies.cpp, and in its own file for the same reason: it answers
 // one surface (`com.roblox.universalapp.cookie.*`) whose header comment has to
@@ -1970,7 +1992,7 @@ extern "C" void cordial_register_android_classes(void* env_ptr) {
     cordial::BuildVersion::Register(env);
     cordial::Build::Register(env);
     cordial::Debug::Register(env);
-    cordial::register_accessibility_classes(env);
+    cordial::Rect::Register(env);
     cordial::register_cookie_classes(env);
     cordial::register_audio_classes(env);
     cordial::register_clipboard_classes(env);

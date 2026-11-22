@@ -535,8 +535,8 @@ bool on_callback_thread(Stream* s) {
 /// `pw_stream`, so between here and `AAudioStream_requestStart` there is no
 /// capture node in PipeWire's registry, no microphone indicator, and nothing
 /// for `pw-cli ls Node` to find — which is what the rule at the top of
-/// `audio_classes.cpp` requires and what a run of `audio_probe aaudio-record`
-/// checks from outside.
+/// `audio_classes.cpp` requires and what a run of the since-removed
+/// `audio_probe aaudio-record` checked from outside.
 ///
 /// It also means the getters cannot report a negotiated format the way the
 /// output path does, since negotiating one would mean connecting a stream.

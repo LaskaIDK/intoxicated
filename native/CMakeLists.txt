@@ -257,6 +257,17 @@ if(PIPEWIRE_FOUND)
   add_dependencies(cordial_liblog cordial_pipewire_backend_test)
 endif()
 
+# The /proc/self/maps rewrite system_paths.cpp serves the engine, checked on
+# every build for the same reason as the fill_pcm check above. A wrong rewrite
+# produces a plausible map and nothing fails until the anticheat reads it, so
+# this pins the launcher layout's output byte for byte and checks that another
+# HOME, APK and executable produce the same map.
+add_executable(cordial_maps_rewrite_test EXCLUDE_FROM_ALL maps_rewrite_test.cpp)
+add_custom_command(TARGET cordial_maps_rewrite_test POST_BUILD
+  COMMAND cordial_maps_rewrite_test
+  COMMENT "Running the /proc/self/maps rewrite checks")
+add_dependencies(cordial_liblog cordial_maps_rewrite_test)
+
 add_library(cordial_linker_shim STATIC shim.cpp freebsd_libc_compat.c fortify_chk.c syscall_trap.c)
 target_link_libraries(cordial_linker_shim PUBLIC linker)
 

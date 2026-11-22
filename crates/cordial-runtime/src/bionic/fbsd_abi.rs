@@ -166,11 +166,73 @@ mod tests {
         // symtab.rs collects function_overrides() into a map where a later
         // duplicate replaces an earlier one. Every name this file translates
         // must end up pointing here, or the engine gets the untranslated one.
+        //
+        // Two deliberate exceptions, both system_paths.cpp's, registered after
+        // this table and meant to win. `s_openat` is where the root-file hide
+        // and the synthetic /proc/self/maps live, and the anticheat reaches
+        // both through openat (02a076d); it does the same Linux flag
+        // translation as this file's wrapper, through the same
+        // `cordial_fbsd_open_flags`, which the test below checks on the entry
+        // the engine actually gets. `s_close` drops the synthetic-fd tag, so a
+        // reused fd number does not inherit a fake /proc file's statfs magic
+        // (d65a4c3). Letting this file's versions win would undo both. Each
+        // used to lose this file's errno translation along the way, which the
+        // test below also checks for openat.
+        const SYSTEM_PATHS_WINS: [&str; 2] = ["openat", "close"];
         let map: BTreeMap<&str, *mut c_void> =
             crate::bionic::function_overrides().into_iter().collect();
-        for (name, addr) in overrides() {
-            assert_eq!(map.get(name).copied(), Some(addr), "{name} is shadowed");
+        let system_paths: BTreeMap<&str, *mut c_void> =
+            crate::bionic::system_path_overrides().into_iter().collect();
+        let shadowed: Vec<&str> = overrides()
+            .into_iter()
+            .filter(|(name, addr)| {
+                let want =
+                    if SYSTEM_PATHS_WINS.contains(name) { system_paths[name] } else { *addr };
+                map.get(name).copied() != Some(want)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        assert!(shadowed.is_empty(), "shadowed: {shadowed:?}");
+    }
+
+    #[test]
+    fn the_engines_openat_translates_linux_flags_with_a_real_dirfd() {
+        // The AT_FDCWD case of `s_openat` goes through `s_open`, which the test
+        // below covers. A real directory fd takes a separate branch that calls
+        // the host `openat` itself, so it gets its own check: untranslated,
+        // Linux O_CREAT|O_TRUNC (0x240) reads as FreeBSD O_ASYNC|O_CREAT, the
+        // open succeeds and the stale contents stay.
+        let map: BTreeMap<&str, *mut c_void> =
+            crate::bionic::function_overrides().into_iter().collect();
+        // SAFETY: the map's `openat` is `int (int, const char*, int, ...)`.
+        let engine_openat: unsafe extern "C" fn(c_int, *const i8, c_int, ...) -> c_int =
+            unsafe { std::mem::transmute(map["openat"]) };
+        let dir = std::env::temp_dir().join(format!("cordial-fbsd-openat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cdir = CString::new(dir.to_str().unwrap()).unwrap();
+        // O_RDONLY | O_DIRECTORY, in FreeBSD values: this is the host's own call.
+        extern "C" {
+            fn open(path: *const i8, flags: c_int, ...) -> c_int;
         }
+        let dfd = unsafe { open(cdir.as_ptr(), 0x0002_0000) };
+        assert!(dfd >= 0);
+        let name = CString::new("c").unwrap();
+        std::fs::write(dir.join("c"), b"stale contents").unwrap();
+        let flags = LX_O_CREAT | LX_O_WRONLY | LX_O_TRUNC;
+        let fd = unsafe { engine_openat(dfd, name.as_ptr(), flags, 0o640u32) };
+        assert!(fd >= 0, "failed, engine errno {}", engine_errno());
+        unsafe { close(fd) };
+        assert_eq!(std::fs::metadata(dir.join("c")).unwrap().len(), 0, "not truncated");
+
+        // A failure has to come back in Linux numbering too. ENOENT agrees
+        // between the two, so use ENAMETOOLONG: 36 on Linux, 63 on FreeBSD.
+        // Read the raw slot, as a caller that hoisted `__errno()` would.
+        let long = CString::new("x".repeat(300)).unwrap();
+        let fd = unsafe { engine_openat(dfd, long.as_ptr(), 0, 0u32) };
+        assert_eq!(fd, -1);
+        assert_eq!(raw_errno(), 36, "errno left in FreeBSD numbering");
+        unsafe { close(dfd) };
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

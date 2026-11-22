@@ -21,6 +21,23 @@ use std::path::{Path, PathBuf};
 extern "C" {
     fn cordial_set_system_root(root: *const std::ffi::c_char);
     fn cordial_set_files_dir(dir: *const std::ffi::c_char);
+    fn cordial_set_maps_sources(lib_dir: *const std::ffi::c_char, apk: *const std::ffi::c_char);
+}
+
+/// Tell the synthetic `/proc/self/maps` which engine and APK this process runs.
+///
+/// `native/system_paths.cpp` rewrites their real paths to Android ones. It
+/// matched `/home/pascal/...` literally, so for anybody else, or for a build
+/// outside the launcher's layout, the engine's and the APK's lines reached the
+/// blanking pass instead and the anticheat read a map in which `libroblox.so`
+/// had no path. Call before the engine loads; the table is built on first use.
+pub fn set_maps_sources(lib_dir: &str, apk: Option<&str>) {
+    let lib = CString::new(lib_dir).unwrap_or_default();
+    let apk = apk.and_then(|a| CString::new(a).ok());
+    // SAFETY: the callee copies both strings; neither need outlive the call.
+    unsafe {
+        cordial_set_maps_sources(lib.as_ptr(), apk.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()))
+    };
 }
 
 /// Tell the framework layer which files directory this profile uses.

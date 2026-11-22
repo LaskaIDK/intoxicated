@@ -1408,7 +1408,7 @@ fn escalation_for(elapsed: Duration) -> Escalation {
 /// this. What it *can* do without asking a user to install a debugger is the
 /// distinction AGENTS.md says a backtrace alone cannot make either: "a
 /// spinning pump and a blocked one produce identical backtraces... always
-/// quote the process's CPU beside the stack." Two free reads of `/proc` are
+/// quote the process's CPU beside the stack." Two free `kern.proc` reads are
 /// enough for that half of the diagnosis, which is real information a user
 /// can act on — "it's still doing something, wait" against "it's not doing
 /// anything, this is probably stuck" — even without the other half.
@@ -1626,8 +1626,8 @@ mod tests {
 
     #[test]
     fn an_unreadable_cpu_sample_says_so_rather_than_guessing() {
-        // `/proc/<pid>/stat` can vanish out from under a read on a process
-        // that exits mid-poll, or be unreadable across a mount namespace, and
+        // The kernel stops answering for a process that exits mid-poll, and
+        // another user's or another jail's process is not readable at all, and
         // this must not be read as either "using CPU" or "not using CPU" --
         // both are claims about a number the caller does not actually have.
         let message = stuck_diagnosis(None, None, None);

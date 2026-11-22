@@ -23,6 +23,7 @@
 
 #include "os_compat.h"
 #include "freebsd_abi.h"
+#include "maps_rewrite.h"
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -988,106 +989,36 @@ static const char* synth_sys_content(const char* path) {
     return nullptr;
 }
 
+/// What the maps rewrite matches, computed once rather than per line. The
+/// `--lib-dir` and `--apk` this process was started with arrive through
+/// `cordial_set_maps_sources` before the engine loads; a maps read before that
+/// (or from a caller that never sets them) gets the launcher's layout under
+/// HOME, which is what the hardcoded `/home/pascal/...` rules used to spell.
+static std::mutex g_maps_mutex;
+static std::string g_maps_lib_dir;
+static std::string g_maps_apk;
+static cordial::maps::Sources* g_maps_sources = nullptr;
+
+static cordial::maps::Sources maps_sources() {
+    std::lock_guard<std::mutex> lock(g_maps_mutex);
+    if (!g_maps_sources) {
+        g_maps_sources = new cordial::maps::Sources(cordial::maps::sources_for_this_process(
+            g_maps_lib_dir.c_str(), g_maps_apk.c_str()));
+    }
+    return *g_maps_sources;
+}
+
 static std::string build_synth_maps(const char* real) {
     std::string out;
     FILE* src = ::fopen(real, "r");
     if (!src) {
         return out;
     }
+    const cordial::maps::Sources sources = maps_sources();
     out.reserve(1 << 16);
     char line[1024];
     while (std::fgets(line, sizeof line, src)) {
-        std::string s(line);
-        auto sub = [&](const char* from, const char* to) {
-            for (size_t p; (p = s.find(from)) != std::string::npos;) {
-                s.replace(p, std::strlen(from), to);
-            }
-        };
-        sub("/home/pascal/.cache/cordial-apk-new/lib/x86_64/libroblox.so",
-            "/data/app/~~kQ8fN2pLx==/com.roblox.client-Rz9mAoY7w==/lib/arm64/libroblox.so");
-        sub("/compat/linux/usr/lib64/", "/apex/com.android.runtime/lib64/bionic/");
-        sub("/compat/linux/usr/lib/", "/system/lib64/");
-        sub("/compat/linux/lib64/", "/system/lib64/");
-        sub("/compat/linux/lib/", "/system/lib64/");
-        sub("/compat/linux", "/system");
-        // libroblox's GOT resolves its libc imports (open/read/uname/...) into
-        // cordial-run's address space (the shims) — confirmed by reading the live
-        // GOT — NOT into a libc.so. An anti-hook/GOT-integrity check that verifies
-        // imports land in a libc mapping would flag that. So label the cordial-run
-        // region as the Android libc.so, so a GOT entry pointing into it reads as
-        // "points into libc" rather than "points into the main executable".
-        // CORDIAL_MAPS_CORDIALRUN controls the label: default libc.so, "appproc"
-        // restores the old /system/bin/app_process64 as the control.
-        if (std::getenv("CORDIAL_MAPS_CORDIALRUN") &&
-            std::string(std::getenv("CORDIAL_MAPS_CORDIALRUN")) == "appproc") {
-            sub("/home/pascal/intoxicated/target/release/cordial-run",
-                "/system/bin/app_process64");
-        } else {
-            sub("/home/pascal/intoxicated/target/release/cordial-run",
-                "/apex/com.android.runtime/lib64/bionic/libc.so");
-        }
-        sub("/home/pascal/.cache/cordial-apk-new/candidate-0.apk",
-            "/data/app/~~kQ8fN2pLx==/com.roblox.client-Rz9mAoY7w==/base.apk");
-        sub("/home/pascal/.cache/cordial-agent-play", "/data/user/0/com.roblox.client");
-        sub("/home/pascal", "/data/data/com.roblox.client");
-        // Strip any path the rewrites above did not Android-ise. Roblox's Android
-        // anti-cheat scans /proc/self/maps for substrings and reports a finding
-        // (304) on a match; cordial's real map still names the FreeBSD runtime
-        // loader and libc (`/libexec/ld-elf.so.1`, `/lib/libc.so.7`, `/usr/lib`)
-        // and the whole desktop windowing stack (`/usr/local/lib/libX11*`,
-        // `libGLX_nvidia`, `libadwaita`, gio modules) — none of which exists on a
-        // real device. Any of those is a tell. Blank the path column for every
-        // line whose path is not already under a genuine Android root, keeping the
-        // address/perms/offset columns intact so anything cross-checking an
-        // address against the map still resolves; a mapping with no path reads as
-        // an ordinary anonymous region, which is unremarkable.
-        {
-            size_t nl = s.find_first_of("\r\n");
-            std::string body = (nl == std::string::npos) ? s : s.substr(0, nl);
-            std::string tail = (nl == std::string::npos) ? std::string() : s.substr(nl);
-            size_t pos = 0;
-            for (int f = 0; f < 5 && pos < body.size(); ++f) {
-                while (pos < body.size() && body[pos] != ' ' && body[pos] != '\t') ++pos;
-                while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) ++pos;
-            }
-            if (pos < body.size() && body[pos] == '/') {
-                const char* p = body.c_str() + pos;
-                bool android = std::strncmp(p, "/system", 7) == 0 ||
-                               std::strncmp(p, "/apex", 5) == 0 ||
-                               std::strncmp(p, "/data", 5) == 0 ||
-                               std::strncmp(p, "/vendor", 7) == 0 ||
-                               std::strncmp(p, "/odm", 4) == 0 ||
-                               std::strncmp(p, "/dev", 4) == 0 ||
-                               std::strncmp(p, "/proc", 5) == 0;
-                // A path can start with an Android root yet still carry a tell in
-                // a later component — the rewrites above map the data-home prefix
-                // but leave cordial's own `.../cordial/profiles/default/...`,
-                // `.config/dconf`, etc. intact inside it. Treat any such line as a
-                // tell and blank its path too, so no "cordial"/"dconf"/host string
-                // survives anywhere in the map the scanner reads.
-                std::string pathstr(p);
-                for (const char* tell : {"cordial", "dconf", "intoxicated", "jnivm",
-                                         "freebsd", "FreeBSD", ".cache", "/home/",
-                                         "/usr/", "/libexec", "wine", "qemu", "Xvfb"}) {
-                    if (pathstr.find(tell) != std::string::npos) {
-                        android = false;
-                        break;
-                    }
-                }
-                if (!android) {
-                    body.resize(pos);
-                    // trim trailing spaces left where the path was
-                    while (!body.empty() && (body.back() == ' ' || body.back() == '\t')) {
-                        body.pop_back();
-                    }
-                    s = body + "\n";
-                    if (nl != std::string::npos && tail != "\n") {
-                        s = body + tail;
-                    }
-                }
-            }
-        }
-        out += s;
+        out += cordial::maps::rewrite_line(line, sources);
     }
     ::fclose(src);
     return out;
@@ -1273,9 +1204,16 @@ int s_statfs(const char* path, void* out) {
 
 // Close shim: drop any synth-fd tag so a later reuse of the fd number does not
 // inherit a stale procfs/sysfs magic, then close for real.
+//
+// This replaced freebsd_abi.c's `close` in the symbol table (d65a4c3) and with
+// it the errno translation that one did, so a failed close reported FreeBSD
+// numbers: ECONNRESET on a socket as 54, which Linux reads as EXFULL, not 104.
 int s_close(int fd) {
     synthfd_forget(fd);
-    return ::close(fd);
+    const int r = ::close(fd);
+    if (r < 0)
+        cordial_fbsd_errno_to_linux();
+    return r;
 }
 #endif
 
@@ -1475,6 +1413,13 @@ int s_openat(int dirfd, const char* path, int flags, ...) {
 #endif
     REMAP(path);
     int r = has_mode ? ::openat(dirfd, real, flags, mode) : ::openat(dirfd, real, flags);
+#if defined(__FreeBSD__)
+    // freebsd_abi.c's `openat` did this before this wrapper replaced it in the
+    // symbol table; without it a caller that reads the errno slot directly
+    // (a hoisted `__errno()`) sees FreeBSD numbers, ENAMETOOLONG as 63 not 36.
+    if (r < 0)
+        cordial_fbsd_errno_to_linux();
+#endif
     trace_i("openat", real, r);
     return r;
 }
@@ -1564,6 +1509,22 @@ extern "C" void cordial_set_system_root(const char* root) {
 /// redirect is disabled.
 extern "C" void cordial_set_path_trace(int on) {
     g_trace = on != 0;
+}
+
+/// The `--lib-dir` and `--apk` this process runs, for the `/proc/self/maps`
+/// rewrite. Without them it can only guess the launcher's layout, and a build
+/// or APK anywhere else kept its real path in the map the anticheat reads.
+extern "C" void cordial_set_maps_sources(const char* lib_dir, const char* apk) {
+#if defined(__FreeBSD__)
+    std::lock_guard<std::mutex> lock(g_maps_mutex);
+    g_maps_lib_dir = lib_dir ? lib_dir : "";
+    g_maps_apk = apk ? apk : "";
+    delete g_maps_sources;
+    g_maps_sources = nullptr;
+#else
+    (void)lib_dir;
+    (void)apk;
+#endif
 }
 
 extern "C" const CordialSystemSymbol* cordial_system_symbols(size_t* count) {

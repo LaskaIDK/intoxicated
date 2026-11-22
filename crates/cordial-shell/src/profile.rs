@@ -77,7 +77,7 @@ const FD_CLOEXEC: c_int = 1;
 /// descriptor table — fd 3 is fd 3 either way — and the difference decides
 /// whether it must take a lock or must not. So the shell says which, at exactly
 /// the point it hands the descriptor over, and [`claim_for_instance`] checks
-/// the answer against `/proc/self/fd` rather than believing it.
+/// the answer against the lock file's identity rather than believing it.
 pub const HANDED_LOCK: &str = "CORDIAL_PROFILE_LOCK_FD";
 
 /// Where profiles live. `$XDG_DATA_HOME/cordial/profiles`, falling back the way
@@ -229,7 +229,8 @@ pub fn acquire(name: &str) -> Result<Claim, Error> {
 /// adopts the descriptor it names. Adopting means three things, and the third
 /// is the one that is easy to leave out:
 ///
-/// * the descriptor is checked against `/proc/self/fd` before it is believed.
+/// * the descriptor is checked against the lock file, by `fstat`, before it is
+///   believed.
 ///   An exported-by-accident `CORDIAL_PROFILE_LOCK_FD` would otherwise make a
 ///   client announce a lock it does not hold, which is worse than no lock;
 /// * the `flock` is re-asserted on it. On the description that already owns the
@@ -268,22 +269,19 @@ fn adopt_handed_lock(dir: &Path) -> Option<File> {
 
     let fd: c_int = raw.trim().parse().ok().filter(|fd| *fd >= 0)?;
     let expected = std::fs::canonicalize(dir.join(".lock")).ok()?;
-    // Linux: the descriptor's `/proc/self/fd` link names the file directly.
-    // FreeBSD has no such link, so fall back to comparing the descriptor's
-    // identity (device + inode) against the lock file — the fd names the lock
-    // iff `fstat` on it matches `stat` on the path.
+    // The descriptor names the lock iff `fstat` on it and `stat` on the path
+    // agree on device and inode. This used to try `/proc/self/fd/<fd>` first,
+    // a Linux link FreeBSD's procfs does not have, so on this host it only
+    // ever fell through to this comparison anyway.
     let names_lock = {
-        let via_proc = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
-        if via_proc.as_deref() == Some(expected.as_path()) {
-            true
-        } else {
-            use std::os::unix::fs::MetadataExt;
-            let want = std::fs::metadata(&expected).ok();
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
-            matches!((want, ok), (Some(m), true)
-                if st.st_dev as u64 == m.dev() as u64 && st.st_ino as u64 == m.ino() as u64)
-        }
+        use std::os::unix::fs::MetadataExt;
+        let want = std::fs::metadata(&expected).ok();
+        // SAFETY: `fstat` writes one `struct stat` and fails with EBADF on a
+        // descriptor that is not open.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+        matches!((want, ok), (Some(m), true)
+            if st.st_dev as u64 == m.dev() as u64 && st.st_ino as u64 == m.ino() as u64)
     };
     if !names_lock {
         // Loud, because it means the launcher and the client disagree about
@@ -299,7 +297,7 @@ fn adopt_handed_lock(dir: &Path) -> Option<File> {
     }
 
     // SAFETY: `fd` is an open descriptor in this process — just established by
-    // reading its `/proc/self/fd` link. `flock` on a descriptor is safe for any
+    // the `fstat` above. `flock` on a descriptor is safe for any
     // value; an invalid one returns EBADF.
     if unsafe { flock(fd, LOCK_EX_NB) } != 0 {
         // Only reachable if the descriptor exists but the lock on it does not,
@@ -332,9 +330,10 @@ fn adopt_handed_lock(dir: &Path) -> Option<File> {
 #[derive(Debug, Clone)]
 pub struct Holder {
     pub pid: u32,
-    /// `/proc/<pid>/cmdline`, NULs replaced with spaces. Empty if unreadable.
+    /// Its argument vector, from `kern.proc.args`, NULs replaced with spaces.
+    /// Empty if unreadable.
     pub command: String,
-    /// How long it has been up, from the mtime of `/proc/<pid>`.
+    /// How long it has been up, from the kernel's `ki_start`.
     pub running_for: Option<std::time::Duration>,
 }
 
@@ -362,15 +361,24 @@ impl Holder {
     /// Whether this process is gone, so a caller can wait for the profile
     /// rather than guess at how long a shutdown takes.
     ///
-    /// Answered by the presence of `/proc/<pid>` rather than by re-taking the
-    /// lock. Re-taking it answers a subtly different question: the lock is free
+    /// Answered by asking the kernel whether the process is still there rather
+    /// than by re-taking the lock. Re-taking it answers a subtly different
+    /// question: the lock is free
     /// the instant the descriptor closes, which is *before* the process has
     /// finished exiting, so a relaunch keyed on that would start a new client
     /// against a profile directory the old one is still unwinding through —
     /// the two-writers case this whole module exists to prevent, reintroduced
     /// by the recovery path.
+    ///
+    /// It used to test for `/proc/<pid>`. FreeBSD only has that when procfs is
+    /// mounted, which a stock install does not do, and there the directory
+    /// never exists: every holder read as exited the moment it was asked to
+    /// stop, and the relaunch went ahead against a profile the old client was
+    /// still writing. A zombie counts as exited, because by then it has closed
+    /// every descriptor and finished unwinding, which is the point this waits
+    /// for.
     pub fn has_exited(&self) -> bool {
-        !Path::new(&format!("/proc/{}", self.pid)).exists()
+        kproc::info(self.pid).is_none_or(|kp| kp.ki_stat == libc::SZOMB)
     }
 
     /// Ask this holder to stop, releasing the profile.
@@ -438,8 +446,9 @@ impl Holder {
         Ok(())
     }
 
-    /// Total CPU time this process has been scheduled for, in kernel jiffies
-    /// — `/proc/<pid>/stat`'s `utime` plus `stime` fields.
+    /// Total CPU time this process has been scheduled for, user plus system,
+    /// in microseconds, from the kernel's `ki_rusage`. Callers only compare two
+    /// samples, so the unit is not part of the contract.
     ///
     /// Two samples of this taken a few seconds apart are the cheap, no-debugger
     /// way to tell a process still doing something from one that is truly
@@ -447,38 +456,29 @@ impl Holder {
     /// backtrace warns is otherwise invisible: "a spinning pump and a blocked
     /// one produce identical backtraces... always quote the process's CPU
     /// beside the stack." A backtrace needs a debugger Cordial cannot assume
-    /// is installed on a user's machine; `/proc` needs nothing.
+    /// is installed on a user's machine; a `sysctl` needs nothing.
     ///
-    /// `comm` (`/proc/<pid>/stat`'s second field) is parenthesised and may
-    /// itself contain spaces, digits or parentheses — a process can name
-    /// itself anything via `PR_SET_NAME` — so the split point is the *last*
-    /// `)` on the line rather than a fixed field index, which is what
-    /// `proc(5)` itself recommends.
+    /// This parsed `/proc/<pid>/stat`, which FreeBSD does not have even with
+    /// procfs mounted, so on this host it was always `None` and the stuck
+    /// diagnosis could only ever say the CPU reading was unavailable.
     pub fn cpu_ticks(&self) -> Option<u64> {
-        let raw = std::fs::read_to_string(format!("/proc/{}/stat", self.pid)).ok()?;
-        let after_comm = raw.rsplit_once(')')?.1;
-        let fields: Vec<&str> = after_comm.split_whitespace().collect();
-        // `state` is the first field after the closing paren, so counting
-        // from there rather than from the start of the line: utime is
-        // proc(5)'s field 14 and stime is field 15, which land at indices 11
-        // and 12 once the two already-consumed fields (pid, comm) are out of
-        // the slice.
-        let utime: u64 = fields.get(11)?.parse().ok()?;
-        let stime: u64 = fields.get(12)?.parse().ok()?;
-        Some(utime + stime)
+        let kp = kproc::info(self.pid)?;
+        let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
+        Some(us(kp.ki_rusage.ru_utime) + us(kp.ki_rusage.ru_stime))
     }
 
-    /// The kernel function this process's main thread is blocked in, if the
-    /// kernel is willing to say — `/proc/<pid>/wchan`.
+    /// What this process is sleeping on, if anything: the kernel's wait
+    /// message, `ki_wmesg`, the same word `ps -o wchan` prints (`nanslp`,
+    /// `select`, `uwait`). It was `/proc/<pid>/wchan`, which FreeBSD does not
+    /// have.
     ///
-    /// A thread that is actually runnable reads back empty or `"0"`, both of
-    /// which are treated as "nothing to report" rather than as a wait channel
-    /// literally named that. Best-effort in the same spirit as `holder_of`:
-    /// some kernels gate this behind `kernel.kptr_restrict` or refuse it
-    /// outright, and a missing answer here means "could not tell", never
-    /// "not blocked".
+    /// A runnable process has none, and an empty or `"0"` answer is treated as
+    /// "nothing to report" rather than as a wait channel literally named that.
+    /// Best-effort in the same spirit as `holder_of`: a missing answer means
+    /// "could not tell", never "not blocked".
     pub fn wchan(&self) -> Option<String> {
-        let raw = std::fs::read_to_string(format!("/proc/{}/wchan", self.pid)).ok()?;
+        let kp = kproc::info(self.pid)?;
+        let raw = kproc::c_str(&kp.ki_wmesg);
         let raw = raw.trim();
         if raw.is_empty() || raw == "0" {
             return None;
@@ -495,8 +495,10 @@ impl Holder {
 /// this developer's machine `/proc/locks` named PID 649439 as holding the
 /// default profile while the descriptor was held by 649889, and 649439 no
 /// longer existed. An implementation built on it would confidently report a
-/// dead process. Scanning `/proc/*/fd` finds whatever actually has the file
-/// open, which is the thing `flock` is tied to.
+/// dead process. Asking the kernel for every process's open files
+/// (`kern.proc.filedesc`) finds whatever actually has the file open, which is
+/// the thing `flock` is tied to. That was a scan of `/proc/*/fd`, which
+/// FreeBSD does not have, so on this host a refusal could never name anybody.
 ///
 /// How a holder with no window arises, since that is the confusing case:
 /// `cordial-run` has no run-until-the-window-closes path yet, so `--run` is a
@@ -505,43 +507,158 @@ impl Holder {
 /// — so a client routinely outlives the window that started it, gets reparented
 /// to `systemd --user`, and keeps the profile for the rest of its timer.
 ///
-/// Best-effort by construction: another user's `/proc/<pid>/fd` is not
-/// readable, and a holder in a different mount namespace will not match.
+/// Best-effort by construction: another user's descriptor table is not
+/// readable, and a holder in a jail will not be listed.
 /// **`None` means "could not tell", never "nobody holds it"** — the `flock` has
 /// already established that somebody does, and a caller that reads `None` as
 /// "free" would be inventing an answer.
 fn holder_of(path: &Path) -> Option<Holder> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
+    use std::os::unix::fs::MetadataExt;
+    // By device and inode rather than by name: the kernel's path for a
+    // descriptor comes from the name cache and can be empty, and the identity
+    // is what `flock` is attached to anyway.
+    let target = std::fs::metadata(path).ok()?;
+    let (dev, ino) = (target.dev(), target.ino());
+    for kp in kproc::all() {
+        let pid = kp.ki_pid as u32;
         // Our own descriptor is not open yet at the point `acquire` calls this,
         // but a caller probing a profile it already holds would find itself and
         // be told it is busy with no explanation. Cheaper to skip than explain.
-        if pid == std::process::id() {
+        if pid == std::process::id() || kp.ki_stat == libc::SZOMB {
             continue;
         }
-        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
-            continue; // Another user's process, or one that exited mid-scan.
-        };
-        for fd in fds.flatten() {
-            if std::fs::read_link(fd.path()).ok().as_deref() != Some(target.as_path()) {
-                continue;
-            }
-            let command = std::fs::read(entry.path().join("cmdline"))
-                .map(|raw| {
-                    String::from_utf8_lossy(&raw).replace('\0', " ").trim().to_string()
-                })
-                .unwrap_or_default();
-            let running_for = std::fs::metadata(entry.path())
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|start| start.elapsed().ok());
-            return Some(Holder { pid, command, running_for });
+        // None for another user's process, or one that exited mid-scan.
+        if !kproc::has_open(pid, dev, ino).unwrap_or(false) {
+            continue;
         }
+        let command = kproc::args(pid).unwrap_or_default();
+        return Some(Holder { pid, command, running_for: kproc::running_for(&kp) });
     }
     None
+}
+
+/// What `/proc/<pid>` used to answer, asked of the kernel by `sysctl` instead.
+///
+/// Every reader in this file went through Linux procfs files (`stat`, `fd/`,
+/// `cmdline`, `comm`, `wchan`). FreeBSD's procfs is not mounted by default and
+/// has none of those files when it is, so each one failed quietly: no holder
+/// was ever named, no CPU was ever read, and [`Holder::has_exited`] said yes
+/// to a live process. `kern.proc` is always there and needs no mount.
+mod kproc {
+    use std::ffi::{c_char, c_int, c_void};
+
+    /// The whole of one `sysctl` read, retried while the answer grows between
+    /// the size query and the read, which a process opening files does.
+    fn read(mib: &[c_int]) -> Option<Vec<u8>> {
+        for _ in 0..8 {
+            let mut len = 0usize;
+            // SAFETY: a size query; the kernel writes only `len`.
+            let r = unsafe {
+                libc::sysctl(mib.as_ptr(), mib.len() as u32, std::ptr::null_mut(), &mut len, std::ptr::null(), 0)
+            };
+            if r != 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; len + len / 4 + 1024];
+            let mut got = buf.len();
+            // SAFETY: `buf` has `got` writable bytes and the kernel writes at
+            // most that many, reporting how many it did.
+            let r = unsafe {
+                libc::sysctl(
+                    mib.as_ptr(),
+                    mib.len() as u32,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    &mut got,
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            if r == 0 {
+                buf.truncate(got);
+                return Some(buf);
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOMEM) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn records(buf: &[u8]) -> Vec<libc::kinfo_proc> {
+        let size = std::mem::size_of::<libc::kinfo_proc>();
+        buf.chunks_exact(size)
+            // SAFETY: the kernel hands back an array of `kinfo_proc`, and
+            // `read_unaligned` copes with a Vec<u8> that is not 8-aligned.
+            .map(|c| unsafe { std::ptr::read_unaligned(c.as_ptr().cast::<libc::kinfo_proc>()) })
+            .filter(|kp| kp.ki_structsize as usize == size)
+            .collect()
+    }
+
+    /// `kern.proc.pid.<pid>`; `None` once the process is gone.
+    pub fn info(pid: u32) -> Option<libc::kinfo_proc> {
+        let buf = read(&[libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid as c_int])?;
+        records(&buf).into_iter().next()
+    }
+
+    /// Every process, one record each rather than one per thread.
+    pub fn all() -> Vec<libc::kinfo_proc> {
+        read(&[libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PROC, 0])
+            .map(|b| records(&b))
+            .unwrap_or_default()
+    }
+
+    /// `kern.proc.args.<pid>`, the argument vector with NULs as spaces.
+    pub fn args(pid: u32) -> Option<String> {
+        let raw = read(&[libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ARGS, pid as c_int])?;
+        Some(String::from_utf8_lossy(&raw).replace('\0', " ").trim().to_string())
+    }
+
+    pub fn running_for(kp: &libc::kinfo_proc) -> Option<std::time::Duration> {
+        let start = std::time::UNIX_EPOCH
+            + std::time::Duration::new(kp.ki_start.tv_sec as u64, kp.ki_start.tv_usec as u32 * 1000);
+        start.elapsed().ok()
+    }
+
+    /// A fixed-size C string field, up to its NUL.
+    pub fn c_str(field: &[c_char]) -> String {
+        let bytes: Vec<u8> = field.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Offsets into `struct kinfo_file` (sys/user.h). The `libc` crate leaves
+    /// the union holding the vnode's identity opaque, so these are read by
+    /// hand: `kf_file_fsid` and `kf_file_fileid` sit 256 and 272 bytes into
+    /// the union, which starts at 32, and have since FreeBSD 12.
+    const KF_TYPE: usize = 4;
+    const KF_FILE_FSID: usize = 32 + 256;
+    const KF_FILE_FILEID: usize = 32 + 272;
+
+    /// Whether `pid` has the file `(dev, ino)` open, from
+    /// `kern.proc.filedesc.<pid>`. `None` if its table cannot be read.
+    pub fn has_open(pid: u32, dev: u64, ino: u64) -> Option<bool> {
+        let buf = read(&[libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_FILEDESC, pid as c_int])?;
+        let int = |b: &[u8], at: usize| i32::from_ne_bytes(b[at..at + 4].try_into().unwrap());
+        let u64_at = |b: &[u8], at: usize| u64::from_ne_bytes(b[at..at + 8].try_into().unwrap());
+        // Records are packed: each is `kf_structsize` long, trimmed to the
+        // length of its path.
+        let mut at = 0;
+        while at + 4 <= buf.len() {
+            let size = int(&buf[at..], 0) as usize;
+            if size == 0 || at + size > buf.len() {
+                break;
+            }
+            let rec = &buf[at..at + size];
+            if size >= KF_FILE_FILEID + 8
+                && int(rec, KF_TYPE) == libc::KF_TYPE_VNODE
+                && u64_at(rec, KF_FILE_FSID) == dev
+                && u64_at(rec, KF_FILE_FILEID) == ino
+            {
+                return Some(true);
+            }
+            at += size;
+        }
+        Some(false)
+    }
 }
 
 /// Why a profile could not be claimed.
@@ -750,16 +867,15 @@ pub fn migrate_legacy_layout() -> Option<PathBuf> {
     }
 }
 
-/// Whether any `cordial-run` is up, by asking `/proc` rather than by keeping a
-/// record that could be stale. Only used to decide whether it is safe to move a
-/// directory nothing has locked; a false negative costs a deferred migration.
+/// Whether any `cordial-run` is up, by asking the kernel rather than by keeping
+/// a record that could be stale. Only used to decide whether it is safe to move
+/// a directory nothing has locked; a false negative costs a deferred migration,
+/// and reading `/proc/*/comm`, which FreeBSD does not have, made every answer
+/// one.
 fn a_client_is_running() -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    entries.flatten().any(|e| {
-        std::fs::read_to_string(e.path().join("comm")).is_ok_and(|comm| comm.trim() == "cordial-run")
-    })
+    kproc::all()
+        .iter()
+        .any(|kp| kp.ki_stat != libc::SZOMB && kproc::c_str(&kp.ki_comm) == "cordial-run")
 }
 
 /// Make a profile directory readable only by its owner.
@@ -1118,8 +1234,8 @@ mod tests {
     #[test]
     fn a_stale_marker_is_not_believed() {
         // `CORDIAL_PROFILE_LOCK_FD` left in somebody's environment must not
-        // make a client announce a lock it does not hold. Checked against
-        // /proc/self/fd rather than trusted, so this falls through to taking a
+        // make a client announce a lock it does not hold. Checked against the
+        // lock file's identity rather than trusted, so this falls through to taking a
         // real lock — which succeeds here, and would name the holder if one
         // existed.
         let (_root, _g) = scratch("stale");
@@ -1160,11 +1276,11 @@ mod tests {
     #[test]
     fn cpu_ticks_reads_a_real_processs_scheduled_time() {
         // `sleep` barely runs, but it does get scheduled at least once to be
-        // exec'd at all, so this only has to show the parse succeeds against a
-        // real `/proc/<pid>/stat` line rather than assert a particular value.
+        // exec'd at all, so this only has to show the kernel answers for a
+        // real process rather than assert a particular value.
         let mut child = std::process::Command::new("sleep").arg("2").spawn().expect("sleep is on PATH");
         let holder = Holder { pid: child.id(), command: "sleep".into(), running_for: None };
-        assert!(holder.cpu_ticks().is_some(), "a running process must have readable /proc/<pid>/stat");
+        assert!(holder.cpu_ticks().is_some(), "a running process must have a readable kinfo_proc");
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -1176,9 +1292,24 @@ mod tests {
         // different things, so the missing case has to actually be `None`
         // rather than, say, `Some(0)`.
         let holder = Holder { pid: 0, command: String::new(), running_for: None };
-        // pid 0 is never a real process from userspace's point of view, and
-        // /proc/0 does not exist.
+        // pid 0 is the kernel's swapper on FreeBSD and does answer
+        // `kern.proc.pid.0`, so ask about a pid above `kern.pid_max` instead.
+        let holder = Holder { pid: 999_999_999, ..holder };
         assert!(holder.cpu_ticks().is_none());
+    }
+
+    #[test]
+    fn a_live_holder_has_not_exited_and_a_reaped_one_has() {
+        // The relaunch after "Close It and Launch" waits on this. Through
+        // `/proc/<pid>` it said yes to a live process on any FreeBSD without
+        // procfs mounted, so the new client started while the old one was
+        // still writing the profile.
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("sleep is on PATH");
+        let holder = Holder { pid: child.id(), command: "sleep 30".into(), running_for: None };
+        assert!(!holder.has_exited(), "a running process must not read as exited");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(holder.has_exited(), "a reaped process must read as exited");
     }
 
     #[test]

@@ -1831,6 +1831,9 @@ fn main() -> ExitCode {
         }
     }
     enter_run_dir(&mut opt);
+    // After `enter_run_dir`, which made both absolute; the maps rewrite matches
+    // them against the kernel's paths. See `set_maps_sources`.
+    cordial_runtime::android::system::set_maps_sources(&opt.lib_dir, opt.apk.as_deref());
 
     // Answers "which of my mod's files can never apply" without starting the
     // engine, which is the point: the check is against the APK's own entry

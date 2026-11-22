@@ -57,7 +57,8 @@ This is a **build-from-source hobby port** on FreeBSD, tested on FreeBSD
 every one of those reads (`meminfo`, `cpuinfo`, the process list the anticheat
 scans, `self/{fd,auxv,status,maps}`, and the rest) is answered from FreeBSD's own
 `sysctl`/`elf_aux_info`, not from linprocfs. There is no linuxulator and no
-Linux-compat filesystem mount to set up. Verified: a run makes **0** reads under
+Linux-compat filesystem mount to set up. Verified with `ktrace` over a full
+session (sign-in, join, deploy, play): **0** of 52,352 path lookups were under
 `/compat/linux`.
 
 **1. Prerequisites** (as root):

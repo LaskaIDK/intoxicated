@@ -175,7 +175,7 @@ pub fn active() -> PathBuf {
 /// Names reach this from a command line and, later, from the launcher's own UI,
 /// so `../` and absolute paths are refused rather than sanitised — quietly
 /// rewriting a name would mean the profile a user selected is not the one they
-/// get. Same reasoning as the zip-slip defence in `android::asset`.
+/// get.
 ///
 /// ASCII letters, digits, `-` and `_`, at most 64 of them.
 pub fn is_valid_name(name: &str) -> bool {

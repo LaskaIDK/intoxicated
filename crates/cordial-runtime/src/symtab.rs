@@ -286,6 +286,21 @@ pub fn build(host_libc: bool) -> SymbolTable {
         table.stats.entry(name).or_default();
     }
 
+    // The asset functions the loop above did not reach because `libroblox.so`
+    // does not import them: `AAsset_read` and `AAsset_seek`. Both are in the
+    // NDK's `libandroid.so`, and FMOD's Android file layer `dlsym`s them after
+    // `dlopen("libandroid.so")`, giving up at the first one missing.
+    {
+        let android = table.libraries.entry("libandroid.so").or_default();
+        for (symbol, address) in crate::android::assets::overrides() {
+            if android.iter().any(|e| e.symbol == symbol) {
+                continue;
+            }
+            android.push(Entry { symbol, address, source: Source::Cordial });
+            table.stats.entry("libandroid.so").or_default().record(Source::Cordial);
+        }
+    }
+
     // Vulkan is `dlopen`ed, not linked — it contributes no undefined symbols to
     // `libroblox.so` and so never reaches the per-symbol classification above.
     // Register it as its own virtual library, exporting only

@@ -18,8 +18,10 @@ ureq.workspace = true
 # The client-settings document is JSON and user flag overrides have to be merged
 # into it correctly. A textual splice on a 1.2 MB document is not correctness.
 serde_json = "1"
-# Assets live in the APK, which is a zip.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# Assets are read out of the APK (a zip) by `android::assets`: raw deflate
+# and the CRC32 every entry is checked against, both pure Rust.
+miniz_oxide = "0.8"
+crc32fast = "1"
 # Roblox's engine detects mimalloc at runtime and logs `[DFLog::Mimalloc]
 # Mimalloc integration detected` when it finds it; libroblox.so does not link
 # it (zero `mi_` symbols in its own undefined-symbols table), so it must be
@@ -32,3 +34,7 @@ libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 # instructions. Decoder only: no formatter, encoder or instruction tables.
 # syscall_sites::DECODER names this version in its cache files.
 iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder"] }
+
+[dev-dependencies]
+# The asset tests compare against SHA-256 vectors measured from the real APK.
+sha2 = "0.10"

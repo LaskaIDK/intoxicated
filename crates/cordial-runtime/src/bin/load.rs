@@ -20,7 +20,6 @@ struct Options {
     /// from the path afterwards is one more place for the two to disagree.
     profile: Option<String>,
     read_asset: Option<String>,
-    check_overlays: bool,
     client_settings: Option<String>,
     flag_overrides: Option<String>,
     gl_probe: bool,
@@ -41,7 +40,6 @@ usage: cordial-load --lib-dir <dir> [options]
   --library <name>  object to load (default: libroblox.so)
   --apk <path>      APK to serve assets from; without it AAssetManager_open fails
   --read-asset <p>  read one asset through the AAsset API and report its size
-  --check-overlays  report which overlay files match nothing in this build, then exit
   --client-settings <f>  newline-free list of flag names to pre-cache.
                     NOT the ClientSettings document — the engine loads values itself
   --flag-overrides <f>  JSON passed to nativePreloadFlagOverrides. DIAGNOSTIC
@@ -167,7 +165,6 @@ fn parse() -> Result<Options, String> {
         apk: None,
         profile: None,
         read_asset: None,
-        check_overlays: false,
         client_settings: None,
         flag_overrides: None,
         gl_probe: false,
@@ -214,7 +211,6 @@ fn parse() -> Result<Options, String> {
             "--read-asset" => {
                 opt.read_asset = Some(args.next().ok_or("--read-asset needs a name")?)
             }
-            "--check-overlays" => opt.check_overlays = true,
             "--flag-overrides" => {
                 let p = args.next().ok_or("--flag-overrides needs a path")?;
                 opt.flag_overrides = Some(
@@ -271,12 +267,14 @@ fn parse() -> Result<Options, String> {
 
 /// The directory the engine should treat as its asset folder.
 ///
-/// Not the APK. The engine's HTTP stack is curl, and curl's `CURLOPT_CAINFO`
-/// needs a real filesystem path for `assets/ssl/cacert.pem`; handing it the
-/// `.apk` names a file inside a file. So the APK's assets are unpacked once to
-/// a cache directory and that is what `assetFolderPath` points at.
+/// Not the APK. The engine resolves its asset directories with
+/// `boost::filesystem::canonical`, so they have to exist, and curl's
+/// `CURLOPT_CAINFO` needs a real file for `ssl/cacert.pem`. Everything else
+/// it reads through `AAsset*`, straight from the APK.
+/// `android::assets::asset_folder` builds the directories and that one file;
+/// see it for the measurement.
 ///
-/// It points at the `content` **subdirectory**, not the unpack root. The
+/// It points at the `content` **subdirectory**, not the folder itself. The
 /// Waydroid capture is explicit about this:
 ///
 /// ```text
@@ -286,7 +284,7 @@ fn parse() -> Result<Options, String> {
 ///
 /// The engine echoes back exactly the path it is given, and resolves its
 /// siblings — `android/`, `ssl/`, `fonts/` — relative to the *parent*. Passing
-/// the unpack root therefore sends every one of those lookups a level too high.
+/// the folder itself therefore sends every one of those lookups a level too high.
 /// Cordial did that, and the engine's own log named the consequence:
 ///
 /// ```text
@@ -299,30 +297,15 @@ fn parse() -> Result<Options, String> {
 /// is why `initializeLuaAppWithLoggedInUser` then ran at `(stage:None)` and
 /// dereferenced a controller that was never built.
 ///
-/// Falls back to the APK path if extraction fails, which keeps the old
-/// behaviour rather than refusing to start over an asset folder — the loader
-/// and asset paths still work without it.
+/// If the folder cannot be prepared, this says so and hands the engine the APK
+/// path, which it refuses with `'<apk>' is not a directory`: a failure that
+/// shows, rather than a client that starts without its trust store.
 fn asset_folder(apk: &Option<String>) -> String {
     let Some(apk) = apk else { return String::new() };
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("cordial/assets");
-    match cordial_runtime::android::asset::extract_to(&base) {
-        Ok(dir) => {
-            // The overlay resolver needs the *extraction root*, not the
-            // `content` subdirectory handed to the engine: overlay names are
-            // relative to `assets/`, so `content/…` is part of the name.
-            // Both routes then share one index, which they must — an overlay
-            // that applied to a texture reached through `AAssetManager` and
-            // not to the same texture reached by path would be a bug nobody
-            // would guess from the symptom (ADR-021).
-            cordial_runtime::android::asset::set_asset_root(&dir);
-            dir.join("content").to_string_lossy().into_owned()
-        }
+    match cordial_runtime::android::assets::asset_folder() {
+        Ok(dir) => dir.join("content").to_string_lossy().into_owned(),
         Err(e) => {
-            println!("  asset extraction failed ({e}); using the APK path");
+            println!("  asset folder failed ({e}); using the APK path");
             apk.clone()
         }
     }
@@ -375,23 +358,18 @@ fn enter_run_dir(opt: &mut Options) {
         return;
     }
 
-    // The trust store, from the APK's own copy. Linked rather than copied so a
-    // re-extracted bundle is picked up without a stale duplicate.
-    let ca = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("cordial/assets/ssl/cacert.pem");
+    // The trust store, from the APK's own copy in the asset folder. Linked
+    // rather than copied so a bundle rewritten for a new APK is picked up
+    // without a stale duplicate.
+    let ca = cordial_runtime::android::assets::ca_bundle();
     let link_ca = |dest: std::path::PathBuf| {
-        if !ca.exists() {
-            return;
-        }
+        let Some(ca) = ca.as_deref() else { return };
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if std::fs::read_link(&dest).ok().as_deref() != Some(ca.as_path()) {
+        if std::fs::read_link(&dest).ok().as_deref() != Some(ca) {
             let _ = std::fs::remove_file(&dest);
-            let _ = std::os::unix::fs::symlink(&ca, &dest);
+            let _ = std::os::unix::fs::symlink(ca, &dest);
         }
     };
     link_ca(root.join("exe/cacert.pem"));
@@ -1172,7 +1150,7 @@ fn main() -> ExitCode {
     cordial_runtime::android::system::install();
 
     if let Some(apk) = &opt.apk {
-        match cordial_runtime::android::asset::set_apk(std::path::Path::new(apk)) {
+        match cordial_runtime::android::assets::register_apk(std::path::Path::new(apk)) {
             Ok(()) => println!("assets: {apk}"),
             Err(e) => {
                 eprintln!("bad --apk: {e}");
@@ -1181,61 +1159,18 @@ fn main() -> ExitCode {
         }
     }
 
-    // After the APK is registered (so the CA bundle can be extracted) and before
-    // anything asks the engine to resolve a path.
+    // After the APK is registered (so the CA bundle can be written out) and
+    // before anything asks the engine to resolve a path.
     if opt.apk.is_some() {
         let _ = asset_folder(&opt.apk);
-        if cordial_runtime::android::asset::start_watcher() {
-            println!("  overlay: watching for changes (CORDIAL_OVERLAY_WATCH)");
-        }
     }
     enter_run_dir(&mut opt);
     // After `enter_run_dir`, which made both absolute; the maps rewrite matches
     // them against the kernel's paths. See `set_maps_sources`.
     cordial_runtime::android::system::set_maps_sources(&opt.lib_dir, opt.apk.as_deref());
 
-    // Answers "which of my mod's files can never apply" without starting the
-    // engine, which is the point: the check is against the APK's own entry
-    // list, so it needs an archive and an overlay stack and nothing else. The
-    // weaker signal -- a file that exists in the build but was never asked for
-    // -- deliberately is not offered here, because it can only be honest after
-    // a session that actually played something (ADR-021).
-    if opt.check_overlays {
-        // Already registered above, with the APK, so this only reads.
-        let index = cordial_runtime::android::asset::index();
-        println!("overlay: {} file(s) across every registered layer", index.len());
-        // Named rather than guessed: if the scan cannot find a version, the
-        // report says which archive it checked against instead of inventing
-        // one. "no longer matches anything in client <something wrong>" is a
-        // worse answer than naming the file.
-        let label = cordial_runtime::android::asset::client_version()
-            .unwrap_or_else(|| opt.apk.clone().unwrap_or_else(|| "this build".into()));
-        match cordial_runtime::android::asset::apk_asset_names() {
-            Ok(apk) => {
-                let lines = cordial_runtime::android::asset::stale_report(&apk, &label);
-                if lines.is_empty() {
-                    println!("overlay: every overlay file matches something in this build");
-                }
-                for line in lines {
-                    println!("overlay: {line}");
-                }
-                for orphan in cordial_runtime::android::asset::stale(&apk) {
-                    println!("    stale  {} ({})", orphan.name, orphan.source.describe());
-                }
-            }
-            Err(e) => {
-                eprintln!("overlay: cannot read the APK's asset list ({e})");
-                return ExitCode::FAILURE;
-            }
-        }
-        for line in cordial_runtime::android::asset::shadow_report() {
-            println!("overlay: {line}");
-        }
-        return ExitCode::SUCCESS;
-    }
-
     if let Some(name) = &opt.read_asset {
-        match cordial_runtime::android::asset::probe(name) {
+        match cordial_runtime::android::assets::probe(name) {
             Ok(len) => println!("asset {name}: {len} bytes"),
             Err(e) => {
                 eprintln!("asset {name}: {e}");

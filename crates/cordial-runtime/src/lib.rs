@@ -25,7 +25,6 @@ pub mod desktop;
 pub mod devctl;
 pub mod engine;
 pub mod engine_log;
-pub mod extract_stamp;
 pub mod flag_file;
 pub mod flag_layers;
 pub mod graphics;

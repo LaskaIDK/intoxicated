@@ -122,7 +122,10 @@ read as any.
 It runs as a separate Deno process started with **no permissions**: no file,
 network, environment or subprocess access. That is a second, independent layer
 under Cordial's own capability broker, so a plugin cannot reach the machine even
-if the broker had a hole in it.
+if the broker had a hole in it. There is no OS-level sandbox under Deno on
+FreeBSD, though: the process runs as the user, so a bug in Deno's permission
+checks would leave nothing else in the way. Install the interpreter with
+`pkg install deno`; Cordial downloads none.
 
 There is no script execution against Roblox and no memory access. Those are
 absent from the API rather than disabled — see

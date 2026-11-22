@@ -420,52 +420,37 @@ The only thing your plugin can reach is the pipe.
 plugin would hang on a prompt nothing will ever answer. With it, touching the
 filesystem throws immediately, which is a failure you can catch and report.
 
-Where the host can enforce one, there is a third layer underneath. On a host
-install with `bwrap` present, the Deno process runs inside a bubblewrap sandbox
-with `--unshare-all --die-with-parent --new-session`, a read-only `/usr`,
-`/lib`, `/lib64`, `/bin` and `/etc/ssl`, a private empty `/tmp`, `HOME` and
-`DENO_DIR` pointed into that tmpfs, and your entry module — that one file, not
-your plugin's directory — bound read-only at `/plugin/entry.ts`. There is no
-network namespace to reach anything through.
+**There is no OS-level sandbox underneath.** On FreeBSD your plugin's Deno
+process runs with the permissions of the user who started Intoxicated. Deno's
+permission checks (with nothing granted, as above) and the broker are the whole
+of what stands between a plugin and that user's files. Cordial used to wrap the
+process in Linux's `bwrap`, which has no FreeBSD port, so that layer never ran
+here and the code for it has been removed. [ADR-018](adr/ADR-018-plugin-sub-sandboxing.md)
+records the history.
 
-**It does not follow that nothing of the user's home is visible, and this is the
-part to get right if you are reasoning about what a plugin could read.** The
-sandbox has to make the interpreter resolvable, so it binds `deno` and the prefix
-that contains its libraries, read-only: the parent of `Cellar` for a Homebrew
-install, otherwise the parent of the `bin` directory the binary sits in, plus the
-parent of a `PATH` entry that turned out to be a symlink. For a distribution
-package that is `/usr` and nothing new. For the ordinary user-local installs it
-is inside `$HOME` — `~/.deno/bin/deno` binds `~/.deno`, and `~/.local/bin/deno`
-binds `~/.local`, which contains `~/.local/share/cordial/profiles/`. Nothing in
-the code caps the bind to outside the home directory. The Deno permission layer
-is still what stops a plugin opening any of it, so this is a reason to be precise
-rather than a reason to be alarmed — but "the OS layer hides your home" is not a
-sentence to rely on, and where `deno` came from decides how much is there.
-
-**On FreeBSD there is no OS layer today.** `bwrap` is built on Linux
-namespaces and has no FreeBSD port, so every install gets the second line
-below. (There used to be a Flatpak case here too; there is no Flatpak on
-FreeBSD, and [ADR-018](adr/ADR-018-plugin-sub-sandboxing.md) records why it got
-no layer either.)
-
-Its absence is a downgrade rather than a hole, and that is the only reason it is
-optional: with `bwrap` missing the plugin still has zero Deno permissions and
-still reaches nothing except through the broker. What is not acceptable is
-running without the layer and implying it is there, so Cordial prints which one
-you actually got, at spawn, every time:
+Cordial says so rather than leaving it to be assumed. Every spawn prints the
+layers in force and the interpreter it found:
 
 ```
-[plugin] hello: bwrap + Deno permissions + broker
-[plugin] hello: Deno permissions + broker (no OS sandbox available on this install)
+[plugin] hello: no OS sandbox on FreeBSD; Deno permissions (none granted) + broker (deno <version> at /usr/local/bin/deno)
 ```
 
-If you are reasoning about what a plugin could do on someone's machine, that
-line is the fact, not the packaging.
+and the install prompt and the Plugins page in Settings carry the same
+sentence in full.
 
-One consequence of all this: **`deno` must be on `PATH`, and Cordial packages
-none.** A missing interpreter shows up as `plugin hello: could not start (…)`
-and nothing else; the client carries on without you, because a plugin that will
-not start is never allowed to stop the client.
+**`deno` must be installed, and Cordial downloads none.** Install the native
+one with `pkg install deno`. Cordial looks on `PATH` and then at
+`/usr/local/bin/deno`, and checks the candidate with `deno --version` before
+using it. A Linux build of Deno (what Deno's own install script fetches into
+`~/.deno/bin`) is refused without being run. A missing interpreter shows up in
+the log, and on the Plugins page, as
+
+```
+plugin hello: Deno is not installed. Plugins are Deno programs; install it with `pkg install deno`. Then restart the client.
+```
+
+and the client carries on without you, because a plugin that will not start is
+never allowed to stop the client.
 
 ## How it runs
 
@@ -1050,10 +1035,9 @@ the sandbox for every other plugin and for Cordial itself. Second, the Deno host
 already makes it impossible: plugins run with **no permissions at all** — no
 file, network, environment or subprocess access, with `--no-prompt` so an
 attempted access fails immediately rather than hanging on a prompt nothing will
-answer. A plugin *cannot* open a socket even if Cordial wanted it to. Where
-`bwrap` is available a third layer is applied under those two, and its absence is
-printed rather than assumed, because a layer nobody can tell is missing is one
-nobody notices went away (ADR-018).
+answer. A plugin *cannot* open a socket even if Cordial wanted it to. There is
+no OS-level sandbox under those two on FreeBSD, and that is printed at every
+spawn rather than left to be assumed (ADR-018).
 
 A generic `host.socket.connect` capability was considered and rejected in
 ADR-007 as the whole decision undone. So was per-plugin Flatpak sub-sandboxing,

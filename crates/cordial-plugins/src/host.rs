@@ -246,34 +246,28 @@ impl Plugin {
     /// a thread doing nothing, and a `.tar.zst` being replaced mid-session is
     /// an install rather than an edit.
     pub fn spawn_with(id: &str, entry: &Path, reload: bool) -> std::io::Result<Self> {
-        // A third layer under the two above, when the host can enforce one. It
-        // does not replace either: a sub-sandbox only ever subtracts from what
-        // Cordial holds, so every effect is still performed by the broker. See
-        // `crate::sandbox`, which says so at length because "we sandbox now" is
-        // the argument someone will use to justify handing a plugin an fd.
+        // There is no OS-level sandbox under this process on FreeBSD, and it
+        // is said out loud at every spawn rather than left to be assumed: see
+        // `crate::sandbox`. What still holds is the two layers above -- Deno
+        // with no permissions at all, and the broker performing every effect.
         //
-        // Absence is a downgrade rather than a hole -- the Deno process still
-        // has no permissions at all -- so a missing `bwrap` does not stop a
-        // plugin running. It is said out loud instead, because a layer nobody
-        // can tell is missing is one nobody notices went away.
-        // Nothing below can work without the interpreter, and under `bwrap`
-        // the spawn would succeed anyway -- see `sandbox::interpreter_present`.
-        // Failing here, with the kind the caller checks for, is what makes the
-        // "started" line honest and puts the reason in Settings.
-        if !crate::sandbox::interpreter_present() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "deno is not on PATH",
-            ));
-        }
-        let sandbox = crate::sandbox::available();
-        println!("[plugin] {id}: {}", sandbox.describe());
+        // The interpreter is found, and asked `--version`, before anything is
+        // spawned. Failing here, with the kind the caller checks for, is what
+        // makes the "started" line honest and puts the reason in Settings.
+        let deno = crate::sandbox::find_deno()
+            .map_err(|why| std::io::Error::new(std::io::ErrorKind::NotFound, why))?;
+        println!(
+            "[plugin] {id}: {} (deno {} at {})",
+            crate::sandbox::DESCRIBE,
+            deno.version,
+            deno.path.display()
+        );
         if reload {
             // Said, because a plugin restarting on its own is behaviour
             // somebody will otherwise attribute to a crash.
             println!("[plugin] {id}: reloading on change (Deno --watch)");
         }
-        let mut child = crate::sandbox::command(sandbox, entry, reload)
+        let mut child = crate::sandbox::command(&deno.path, entry, reload)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -344,21 +338,18 @@ impl Plugin {
     }
 
     /// **A single `SIGKILL` to this pid is not enough**, and the first version
-    /// of this method sent exactly that. `sandbox.rs` passes bwrap
-    /// `--new-session`, which calls `setsid()` before bwrap forks again to set
-    /// up the sandboxed pid namespace -- so this pid is the leader of its own
-    /// session and process group, and bwrap's own inner fork lives in that
-    /// group too, ahead of the point where it execs Deno. `Child::kill` signals
-    /// only the one pid; `SIGKILL` cannot be caught, so it never gives bwrap
-    /// the chance to tear its own children down on the way out, and the inner
-    /// fork survives it, reparented to init with nothing left watching it.
+    /// of this method sent exactly that. `sandbox::command` starts the plugin
+    /// as the leader of its own process group, so signalling the group (the
+    /// negative pid) reaches everything in the plugin's tree, where
+    /// `Child::kill` reaches only the one pid.
     ///
-    /// Measured directly: an otherwise clean, panic-free run of this crate's
-    /// own tests, with every `kill()` call reached, still left one such
-    /// process behind -- 21 seconds old and already reparented -- the same
-    /// shape as the sandboxed stragglers this whole guard exists to stop.
-    /// Signalling the *group* (the negative pid) reaches every process
-    /// `--new-session` put in it, however many times bwrap forked.
+    /// The group was measured to matter under the `bwrap` wrapper this used to
+    /// run inside: an otherwise clean, panic-free run of this crate's own
+    /// tests, with every `kill()` call reached, still left one process behind
+    /// -- 21 seconds old and already reparented -- because bwrap's inner fork
+    /// outlived the pid that was killed. `INFERRED` that a bare Deno leaves
+    /// nothing behind without it; the group signal costs one syscall and does
+    /// not depend on that being true.
     ///
     /// SAFETY: `kill(2)` with a negative pid is process-group signalling, not
     /// a memory operation. The only failures are ESRCH (the group is already
@@ -376,19 +367,19 @@ impl Plugin {
 
 /// **The reason this exists rather than trusting every caller to remember
 /// `kill()`.** `std::process::Child` is not killed on drop -- that is
-/// documented, deliberate, and exactly the wrong default for a sandboxed
+/// documented, deliberate, and exactly the wrong default for a plugin
 /// child nobody else is going to reap.
 ///
 /// It went unnoticed because most fixtures make it look harmless: a plugin
 /// that keeps reading its own stdin notices the pipe close the moment a
 /// `Plugin` is dropped and exits on its own, EOF standing in for a kill
 /// nobody sent. `tests/fixtures/deaf_plugin.ts` does not read at all, so
-/// dropping it without calling `kill()` first leaves a live `bwrap`-sandboxed
-/// Deno process behind with nothing watching it -- measured on 2026-08-28,
-/// ten or more of exactly this shape were found still running, reparented to
-/// init, some past an hour old. Every caller in this file's own tests and in
-/// `cordial-runtime`'s already called `kill()` on the path where its
-/// assertions pass; what none of them survived was a panic *before* that
+/// dropping it without calling `kill()` first leaves a live Deno process
+/// behind with nothing watching it -- measured on 2026-08-28, when it ran
+/// under `bwrap`, ten or more of exactly this shape were found still running,
+/// reparented to init, some past an hour old. Every caller in this file's own
+/// tests and in `cordial-runtime`'s already called `kill()` on the path where
+/// its assertions pass; what none of them survived was a panic *before* that
 /// call, which unwinds straight past it. A guard on the type is the only
 /// place that fires regardless of how the scope is left, including that one.
 impl Drop for Plugin {

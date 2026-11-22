@@ -1,280 +1,196 @@
-//! An OS-level sandbox under the plugin process, when the host has one.
+//! Finding the plugin interpreter, and saying plainly what confines it.
 //!
-//! ## What this is not
+//! ## There is no OS-level sandbox here
 //!
-//! **It does not replace the broker, and it cannot.** A sub-sandbox only ever
-//! *subtracts* from what its parent holds: `bwrap` narrows and never grants,
-//! so no amount of confinement lets a
-//! plugin do something Cordial cannot. Every effect a plugin causes still has to
-//! be performed by Cordial, which is [ADR-007] unchanged.
+//! **A plugin's Deno process runs with the user's own permissions.** This
+//! module used to wrap it in `bwrap`, which is built on Linux namespaces and
+//! has no FreeBSD port, so on this project's only platform that branch could
+//! never be taken: every plugin on every install already ran as
+//! [`NO_OS_SANDBOX`] describes. The `bwrap` code is gone rather than left
+//! behind as a path that probes, fails and falls back, because a fallback
+//! nobody can reach is a fallback nobody notices is the only thing that runs.
+//! Nothing replaces it; a FreeBSD equivalent (Capsicum, a jail) would be a
+//! design of its own, and [ADR-018] records that there is none today.
 //!
-//! That matters because "we sandbox the plugins now" is exactly the reasoning
-//! someone will one day use to justify passing one a file descriptor.
-//! **Cordial** can reach Discord's IPC socket; handing that socket
-//! to a confined plugin still hands it a Discord IPC connection, and Discord's
-//! IPC does considerably more than set presence. A sandbox does not narrow a
-//! channel. Do not let this file become an argument for opening one.
+//! What does confine a plugin is real and is the same two layers as before:
+//! Deno is started with **no permissions at all** -- no `--allow-*` flag of any
+//! kind, so no file, network, environment or subprocess access, and
+//! `--no-prompt` so an attempt fails instead of asking -- and everything the
+//! plugin wants done goes through the broker ([ADR-007]). A Deno escape lands
+//! on the host as the user, and that is the sentence to reason from.
 //!
-//! ## What it is
+//! ## The interpreter is the host's, and native
 //!
-//! A third layer under the two that already exist. A plugin is a Deno process
-//! started with **no permissions at all** — no file, network, environment or
-//! subprocess access ([`crate::host`]) — and everything it asks for is checked
-//! by the broker. This adds kernel-enforced confinement *below* Deno, so a Deno
-//! escape lands in an empty namespace rather than on the host.
-//!
-//! ## Why its absence is not a failure
-//!
-//! **A missing sandbox binary is a downgrade, not a hole**, and that is the only
-//! reason it is safe to make this optional. The security model does not rest on
-//! it: with `bwrap` absent, a plugin still has zero Deno permissions and still
-//! reaches nothing except through the broker. So this is belt-and-braces, and a
-//! missing belt is worth reporting rather than refusing to start over.
-//!
-//! The alternative — requiring `bwrap` before a plugin may run — would make a
-//! packaging detail into a permission, which is the thing this deliberately does
-//! not do. What is *not* acceptable is running without the layer and implying it
-//! is there: [`Sandbox::describe`] is printed at spawn so the answer to "was this
-//! plugin confined" is in the log rather than inferred from whether the host
-//! happened to have a binary.
-//!
-//! **And "happened to have a binary" is not the test either.** A host can have
-//! `bwrap` installed and still be refused the user namespace it needs, in which
-//! case choosing it produces a plugin that starts and immediately dies with
-//! nothing in the log but bwrap's own complaint. [`bubblewrap_works`] probes a
-//! real sandbox rather than the binary's `--help`, so what is offered is what
-//! can run.
+//! **Intoxicated downloads no interpreter.** It used to fetch Deno's Linux
+//! build when `PATH` had none, and on FreeBSD that is a Linux binary which only
+//! runs under the linuxulator, which this project does not use and which is
+//! broken anyway without `linux.ko`. `pkg install deno` (`www/deno`) puts a
+//! native one at `/usr/local/bin/deno`; [`find_deno`] looks there and on
+//! `PATH`, asks it `--version`, and otherwise says how to install it.
 //!
 //! [ADR-007]: ../../../docs/adr/ADR-007-host-resources-are-brokered.md
+//! [ADR-018]: ../../../docs/adr/ADR-018-plugin-sub-sandboxing.md
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Which containment a plugin actually got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sandbox {
-    /// `bwrap`, on a host install.
-    Bubblewrap,
-    /// No OS layer. Deno's zero permissions and the broker only — which is
-    /// any host without a working `bwrap`. FreeBSD has no bubblewrap (it is
-    /// built on Linux namespaces), so on this project's only platform that is
-    /// every install today.
-    None,
+/// What confines a plugin on this platform, in the words a person reads.
+///
+/// Printed at every spawn and shown wherever a plugin is installed, because
+/// the answer to "was this plugin isolated" has to be somewhere a user can see
+/// it rather than inferred from what the code used to do on Linux. It says
+/// what is still true as well as what is missing: "no OS sandbox" alone reads
+/// as "no limits", and the Deno process does still hold no permissions.
+pub const NO_OS_SANDBOX: &str = "There is no OS-level sandbox on FreeBSD. A plugin runs with your \
+     user's permissions, limited only by Deno's own permission checks (it is started with no \
+     --allow flags, so no file, network, environment or subprocess access) and by what \
+     Intoxicated agrees to do for it.";
+
+/// The short form of [`NO_OS_SANDBOX`] for the spawn log line.
+pub const DESCRIBE: &str = "no OS sandbox on FreeBSD; Deno permissions (none granted) + broker";
+
+/// Where `pkg install deno` puts the interpreter.
+///
+/// Looked at after `PATH`, because the environment Intoxicated is started with
+/// is not always a login shell's: a desktop session or a service can hand it a
+/// `PATH` without `/usr/local/bin`, and a correctly installed `deno` would
+/// then be reported missing.
+pub const FREEBSD_DENO: &str = "/usr/local/bin/deno";
+
+/// The one remedy for a missing interpreter, worded once so every surface
+/// that reports it (Settings, the spawn error, health records) says the same.
+pub const INSTALL_HINT: &str = "install it with `pkg install deno`";
+
+/// A `deno` that was found and answered `--version`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deno {
+    pub path: PathBuf,
+    /// The version it reported, as `2.1.4`. Recorded for the log and not
+    /// checked against a floor: nothing in this tree states a minimum Deno
+    /// version, and the `2.9.6` the removed Linux download pinned was the
+    /// build it fetched, not a requirement plugins were written against.
+    pub version: String,
 }
 
-impl Sandbox {
-    pub fn describe(self) -> &'static str {
-        match self {
-            Sandbox::Bubblewrap => "bwrap + Deno permissions + broker",
-            // Says what is still true rather than only what is missing: a plugin
-            // here is not unconfined, it is confined by one layer fewer.
-            Sandbox::None => {
-                "Deno permissions + broker (no OS sandbox available on this install)"
+/// Find the native interpreter: `PATH` first, then [`FREEBSD_DENO`].
+///
+/// The error is a sentence for a person, ending in [`INSTALL_HINT`].
+pub fn find_deno() -> Result<Deno, String> {
+    find_deno_in(std::env::var_os("PATH").as_deref(), Path::new(FREEBSD_DENO))
+}
+
+/// [`find_deno`] with its two inputs passed in, so a test can point it at a
+/// directory of its own without touching the process `PATH`, which every
+/// other test in the crate shares.
+///
+/// **Every candidate is asked `--version`, not merely found.** A file named
+/// `deno` is not an interpreter: the one most likely to be sitting in a
+/// user's `~/.deno/bin` is the Linux build Deno's own install script fetches,
+/// which cannot run here. So a candidate that is not a FreeBSD binary, or that
+/// does not answer, is passed over for the next one, and only when none works
+/// is the first refusal reported -- the reason somebody needs is "the deno you
+/// have is the wrong one", not "deno is missing" when it plainly is not.
+pub fn find_deno_in(path: Option<&OsStr>, fallback: &Path) -> Result<Deno, String> {
+    let mut candidates: Vec<PathBuf> = path
+        .map(|p| std::env::split_paths(p).map(|d| d.join("deno")).collect())
+        .unwrap_or_default();
+    candidates.push(fallback.to_path_buf());
+
+    let mut first_refusal = None;
+    for candidate in candidates.iter().filter(|c| c.is_file()) {
+        match probe(candidate) {
+            Ok(version) => return Ok(Deno { path: candidate.clone(), version }),
+            Err(why) => {
+                first_refusal.get_or_insert(why);
             }
         }
     }
+    Err(first_refusal.unwrap_or_else(|| {
+        format!("Deno is not installed. Plugins are Deno programs; {INSTALL_HINT}.")
+    }))
 }
 
-/// Where `deno` actually lives, and the prefix its own libraries live under.
-///
-/// **Not a detail that can be skipped.** The first version of this bound only
-/// `/usr`, `/lib`, `/lib64` and `/bin`, which is where a distribution package
-/// puts an interpreter and is not where anything else does. On the machine this
-/// was written on `deno` is a Homebrew install under
-/// `/var/home/linuxbrew/.linuxbrew/Cellar/deno/.../bin/deno`, so every sandboxed
-/// plugin failed with `execvp deno: No such file or directory` — the plugin did
-/// not start at all, which an integration test caught and a unit test would not
-/// have.
-///
-/// Returns the binary's real path plus the directories that have to be visible
-/// for it to run. Read-only, all of them: a plugin gets to execute the
-/// interpreter, not to modify it.
-fn interpreter() -> Option<(PathBuf, Vec<PathBuf>)> {
-    let found = which_deno()?;
-    let real = std::fs::canonicalize(&found).unwrap_or_else(|_| found.clone());
-    let mut binds = vec![real.clone()];
-
-    // A package manager that versions its installs keeps the shared libraries
-    // one level up from the versioned directory, so binding the versioned
-    // directory alone is not enough. Homebrew and Linuxbrew both use `Cellar`;
-    // strip from there and bind the prefix that contains `lib`.
-    let text = real.display().to_string();
-    if let Some(cut) = text.find("/Cellar/") {
-        binds.push(PathBuf::from(&text[..cut]));
-    } else if let Some(bin) = real.parent().filter(|p| p.file_name().is_some_and(|n| n == "bin")) {
-        if let Some(prefix) = bin.parent() {
-            binds.push(prefix.to_path_buf());
-        }
-    }
-    // The path as it appears on `PATH` too, when that is a symlink into the
-    // above: resolving it here does not stop the loader from following it.
-    if found != real {
-        if let Some(parent) = found.parent().and_then(|p| p.parent()) {
-            binds.push(parent.to_path_buf());
-        }
-    }
-    Some((real, binds))
-}
-
-/// Whether `deno` can be found at all.
+/// Whether a usable `deno` can be found at all.
 ///
 /// **Checked before spawning, because otherwise the failure is invisible.**
-/// Under `bwrap` the command Cordial builds is `bwrap ... deno ...`, so
-/// `Command::spawn` succeeds as soon as *bwrap* starts and the missing
-/// interpreter only fails inside the sandbox, asynchronously. Cordial then
-/// printed "started" for a plugin that never ran a line and recorded no health
-/// error, so Settings showed nothing wrong either -- measured on 2026-09-02 by
-/// running with `deno` off `PATH`: three plugins reported started, no
-/// `plugin.log` was created, and no health file was written.
-///
-/// That is the same defect as a stub returning success, and it is why this is
-/// a check rather than a comment.
+/// Measured on 2026-09-02 with `deno` off `PATH`: three plugins were reported
+/// started, no `plugin.log` was created and no health file was written, so
+/// Settings showed nothing wrong either. That is the same defect as a stub
+/// returning success, and it is why this is a check rather than a comment.
 pub fn interpreter_present() -> bool {
-    which_deno().is_some()
+    find_deno().is_ok()
 }
 
-/// The interpreter version Cordial fetches when the host has none.
+/// Ask a candidate what it is.
 ///
-/// Pinned rather than tracking latest, so a plugin that works today does not
-/// stop working because somebody else cut a release. Bumping it is a commit.
-pub const MANAGED_DENO_VERSION: &str = "2.9.6";
-
-/// Where Cordial keeps an interpreter it fetched itself.
-///
-/// **The data directory, not the cache.** A cache is a thing a user is
-/// encouraged to delete, and re-downloading 39 MB because somebody cleaned up
-/// is rude. Versioned, so a future bump lands beside the old one rather than
-/// overwriting a binary that a running plugin has open.
-pub fn managed_deno_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("cordial").join("deno").join(MANAGED_DENO_VERSION))
-}
-
-/// The managed interpreter, if it has been fetched.
-pub fn managed_deno() -> Option<PathBuf> {
-    managed_deno_dir().map(|d| d.join("deno")).filter(|p| p.is_file())
-}
-
-/// `deno`, from the host first and Cordial's own copy second.
-///
-/// **`PATH` wins deliberately.** A distribution's `deno` is updated by the
-/// distribution and is the one the user chose; Cordial's copy exists for hosts
-/// that have none -- every packaging format but Arch, since `dnf5 list deno`
-/// on Fedora and Debian's own source index both come back empty.
-fn which_deno() -> Option<PathBuf> {
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path).map(|d| d.join("deno")).find(|c| c.is_file())
-    });
-    on_path.or_else(managed_deno)
-}
-
-fn have(binary: &str) -> bool {
-    Command::new(binary)
-        .arg("--help")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok()
-}
-
-/// Can `bwrap` actually build a sandbox here, as opposed to merely being
-/// installed?
-///
-/// **`have("bwrap")` was the whole test and it answers the wrong question.**
-/// It runs `bwrap --help`, which succeeds on any host with the binary and says
-/// nothing about whether the kernel will hand out the namespaces. Where it will
-/// not -- an unprivileged user namespace denied by
-/// `kernel.unprivileged_userns_clone=0`, by `user.max_user_namespaces=0`, by an
-/// AppArmor or SELinux policy, or by being inside another container -- bwrap is
-/// present, is chosen, starts, and fails *after* `Command::spawn` has already
-/// returned success. The plugin then produces nothing and reports nothing,
-/// which is the same asynchronous silence `Plugin::spawn`'s interpreter check
-/// exists to eliminate, one layer over.
-///
-/// This is not hypothetical. It was found by this workspace's own suite going
-/// red inside the `archlinux:base-devel` container the Arch package is built
-/// in, the first time that container had an interpreter for the test to reach:
-/// `bwrap --help` succeeded there and every sandboxed plugin died on start.
-///
-/// So the probe is a real sandbox over the same namespace and mount work the
-/// live argv does, running a program that exists on every distribution Cordial
-/// targets. Failure falls back to [`Sandbox::None`], which is Deno's zero
-/// permissions and the broker -- a reported downgrade to what this module's
-/// callers had before it existed, rather than a plugin that starts and dies.
-///
-/// Cached, because the answer cannot change under a running client and the
-/// probe costs a process.
-fn bubblewrap_works() -> bool {
-    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WORKS.get_or_init(|| {
-        if !have("bwrap") {
-            return false;
+/// **The ELF header is read before anything is executed.** A Linux `deno`
+/// would otherwise be started to find out, and starting a Linux binary is the
+/// thing this project does not do: with `linux.ko` loaded it would run under
+/// the linuxulator, and without it the exec fails with an error that names
+/// nothing useful. FreeBSD's toolchain stamps `EI_OSABI` with
+/// `ELFOSABI_FREEBSD` (9) -- all 1,493 ELF files in `/usr/bin` and
+/// `/usr/local/bin` on the machine this was written on carry it, and both
+/// Linux binaries under `/compat/linux` that were checked carry 0. A file that
+/// is not ELF at all (a shell wrapper) is left to the exec to judge.
+fn probe(candidate: &Path) -> Result<String, String> {
+    if let Some(abi) = elf_osabi(candidate) {
+        if abi != ELFOSABI_FREEBSD {
+            return Err(format!(
+                "{} is not a FreeBSD build of Deno (it looks like a Linux binary); {INSTALL_HINT}.",
+                candidate.display()
+            ));
         }
-        Command::new("bwrap")
-            .args(["--unshare-all", "--die-with-parent", "--new-session"])
-            .args(["--ro-bind", "/usr", "/usr"])
-            .args(["--ro-bind-try", "/lib", "/lib"])
-            .args(["--ro-bind-try", "/lib64", "/lib64"])
-            .args(["--ro-bind-try", "/bin", "/bin"])
-            .args(["--proc", "/proc"])
-            .args(["--dev", "/dev"])
-            .args(["--tmpfs", "/tmp"])
-            .arg("/usr/bin/true")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    })
-}
-
-/// Pick the strongest layer this host can actually provide.
-pub fn available() -> Sandbox {
-    if bubblewrap_works() {
-        return Sandbox::Bubblewrap;
     }
-    Sandbox::None
+    let out = Command::new(candidate)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{} could not be run ({e}); {INSTALL_HINT}.", candidate.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match parse_version(&text) {
+        Some(v) if out.status.success() => Ok(v),
+        _ => Err(format!(
+            "{} did not answer `--version` the way Deno does; {INSTALL_HINT}.",
+            candidate.display()
+        )),
+    }
 }
 
-/// Build the command that runs `deno run <entry>`, wrapped in whatever the host
-/// can enforce.
+const ELFOSABI_FREEBSD: u8 = 9;
+
+/// `EI_OSABI` of an ELF file, or `None` when the file is not ELF.
+fn elf_osabi(path: &Path) -> Option<u8> {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    (head[..4] == *b"\x7fELF").then_some(head[7])
+}
+
+/// The version out of `deno --version`, whose first line is
+/// `deno 2.1.4 (stable, release, x86_64-unknown-freebsd)`.
+fn parse_version(text: &str) -> Option<String> {
+    let first = text.lines().next()?;
+    let version = first.strip_prefix("deno ")?.split_whitespace().next()?;
+    version.chars().next().filter(char::is_ascii_digit)?;
+    Some(version.to_string())
+}
+
+/// Build the command that runs `entry` under `deno`, optionally reloading it
+/// as it changes.
 ///
-/// The confinement is deliberately severe, because a plugin has no legitimate
-/// use for any of it: no network, no writable filesystem, no session bus. The
-/// entry module is bound read-only, and `/tmp` is a private empty tmpfs rather
-/// than the host's — a plugin that writes there is writing into something that
-/// vanishes with it.
-///
-/// **This used to say "no access to the user's home", and that was not true.**
-/// [`interpreter`] binds the interpreter's enclosing prefix read-only, because a
-/// versioned install keeps its shared libraries a level up from the binary, and
-/// nothing caps that bind to somewhere outside `$HOME`. Where `deno` lives
-/// decides what a plugin can read: `/home/linuxbrew/.linuxbrew/Cellar/deno/…`
-/// binds Linuxbrew's prefix and nothing of the user's, which is the arrangement
-/// on this machine — but `~/.local/bin/deno` binds `~/.local`, and that contains
-/// `~/.local/share/cordial/profiles/` with the session token in it.
-///
-/// It is read-only in every case, and the reachable set is the interpreter's
-/// prefix rather than the home directory. Narrowing the bind is the fix, and it
-/// wants doing; until then the honest sentence is this one, because a comment
-/// promising an isolation the code does not provide is the shape somebody
-/// reasons about a plugin's reach from and gets wrong.
-///
-/// `--die-with-parent` is not decoration: without it a sandboxed plugin outlives
-/// a Cordial that crashed, holding a pipe nothing reads.
-/// Build the command that runs `entry`, optionally reloading it as it changes.
+/// No `--allow-*` flag, ever, and a test below fails if one appears: with no
+/// OS layer under it, Deno's permission system is the only thing between a
+/// plugin and the user's files, so a granted permission here is a hole in the
+/// one wall there is.
 ///
 /// **`reload` is Deno's own `--watch`, not a watcher of Cordial's.** Deno
-/// already restarts the module when its files change and has done since 1.x;
-/// writing a second one here would mean a thread, a poll interval, and a
-/// restart path to get wrong, to reimplement something the interpreter does
-/// better. `--watch` rather than `--watch-hmr` because a plugin is a stdio
-/// process rather than a module graph with hot-swappable state: its whole
-/// contract is the handshake it performs on startup, so re-running it is the
-/// correct reload, and `--watch-hmr` falls back to exactly that when
-/// replacement fails anyway.
+/// already restarts the module when its files change; writing a second one
+/// here would mean a thread, a poll interval, and a restart path to get wrong.
+/// `--watch` rather than `--watch-hmr` because a plugin is a stdio process
+/// whose whole contract is the handshake it performs on startup, so re-running
+/// it is the correct reload.
 ///
 /// `--no-clear-screen` because Deno otherwise wipes the terminal Cordial is
 /// logging to on every reload, taking the client's own output with it.
@@ -282,226 +198,186 @@ pub fn available() -> Sandbox {
 /// Only set for unpacked plugins in Developer mode -- see
 /// `manifest::unpacked_dirs`. An installed plugin does not change under a
 /// running client, so watching one is a thread doing nothing.
-pub fn command(sandbox: Sandbox, entry: &Path, reload: bool) -> Command {
-    let mut deno_args: Vec<&str> = vec!["run", "--no-prompt", "--quiet"];
+///
+/// `process_group(0)` because `Plugin::kill` signals the group (the negative
+/// pid). `bwrap --new-session` used to make the plugin a group leader; without
+/// a group of its own that signal finds nothing and only the direct kill of
+/// the one pid lands, so anything else in the plugin's process tree would
+/// outlive it.
+pub fn command(deno: &Path, entry: &Path, reload: bool) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new(deno);
+    c.args(["run", "--no-prompt", "--quiet"]);
     if reload {
-        deno_args.push("--watch");
-        deno_args.push("--no-clear-screen");
+        c.args(["--watch", "--no-clear-screen"]);
     }
-    match sandbox {
-        Sandbox::Bubblewrap => {
-            let mut c = Command::new("bwrap");
-            c.args(["--unshare-all", "--die-with-parent", "--new-session"])
-                // Read-only system, so Deno itself and its libraries resolve.
-                .args(["--ro-bind", "/usr", "/usr"])
-                .args(["--ro-bind-try", "/lib", "/lib"])
-                .args(["--ro-bind-try", "/lib64", "/lib64"])
-                .args(["--ro-bind-try", "/bin", "/bin"])
-                .args(["--ro-bind-try", "/etc/ssl", "/etc/ssl"])
-                .args(["--proc", "/proc"])
-                .args(["--dev", "/dev"])
-                .args(["--tmpfs", "/tmp"]);
-
-            // Wherever the interpreter actually is — see `interpreter`.
-            let deno = match interpreter() {
-                Some((real, binds)) => {
-                    for b in binds {
-                        let p = b.display().to_string();
-                        c.args(["--ro-bind-try", &p, &p]);
-                    }
-                    real.display().to_string()
-                }
-                None => "deno".to_string(),
-            };
-
-            // Deno wants somewhere to put its cache. A tmpfs one keeps it off
-            // the host and out of the user's real `DENO_DIR`, at the cost of a
-            // cold cache per launch, which for a single local module is nothing.
-            c.args(["--setenv", "HOME", "/tmp"])
-                .args(["--setenv", "DENO_DIR", "/tmp/deno"]);
-
-            // The one thing from the user's world, read-only.
-            //
-            // **The directory, not the file, when watching.** A bind mount of
-            // a single file follows that inode, and every editor worth using
-            // writes a temporary and renames over the original -- so the
-            // sandbox would go on showing the old contents and `--watch` would
-            // see nothing. Binding the plugin's own directory means the rename
-            // is visible, and it is also the only arrangement in which a
-            // plugin can have more than one module at all.
-            //
-            // Still read-only, still nothing else from the user's world.
-            let inside = if reload {
-                let dir = entry.parent().unwrap_or(Path::new("/"));
-                let name = entry
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("entry.ts")
-                    .to_string();
-                c.args(["--ro-bind", &dir.display().to_string(), "/plugin"]);
-                format!("/plugin/{name}")
-            } else {
-                c.args(["--ro-bind", &entry.display().to_string(), "/plugin/entry.ts"]);
-                "/plugin/entry.ts".to_string()
-            };
-            c.args(["--chdir", "/"]).arg(deno).args(&deno_args).arg(inside);
-            c
-        }
-        Sandbox::None => {
-            let mut c = Command::new("deno");
-            c.args(&deno_args).arg(entry);
-            c
-        }
-    }
+    c.arg(entry);
+    c.process_group(0);
+    c
 }
 
 #[cfg(test)]
 mod tests {
-
-    /// **The interpreter check must not be skipped when `bwrap` exists.**
-    ///
-    /// The bug: under bubblewrap the command is `bwrap ... deno ...`, so
-    /// `Command::spawn` succeeds the moment bwrap starts and a missing Deno
-    /// fails inside the sandbox, out of sight. Cordial printed "started" for
-    /// three plugins that never ran a line and wrote no health record, so
-    /// Settings showed nothing wrong either -- measured 2026-09-02 with `deno`
-    /// off `PATH`. This pins the predicate the spawn path now checks first.
-    #[test]
-    fn the_interpreter_is_looked_for_on_path_and_nowhere_else() {
-        let dir = std::env::temp_dir().join(format!("cordial-deno-probe-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // `which_deno` reads the process PATH, which is shared state, so this
-        // restores it rather than leaving the suite in a strange world.
-        let original = std::env::var_os("PATH");
-        std::env::set_var("PATH", &dir);
-        assert!(!super::interpreter_present(), "nothing named deno is in this directory");
-
-        let fake = dir.join("deno");
-        std::fs::write(&fake, b"#!/bin/sh\nexit 0\n").unwrap();
-        assert!(super::interpreter_present(), "a `deno` on PATH must be found");
-
-        match original {
-            Some(p) => std::env::set_var("PATH", p),
-            None => std::env::remove_var("PATH"),
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
     use super::*;
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cordial-deno-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Written by a child `sh` rather than `std::fs::write`, because the
+    /// first version failed one run in the full suite with `Text file busy`:
+    /// another test thread forked while this process still held the script
+    /// open for writing, the forked child inherited that descriptor until its
+    /// own exec, and the kernel refused to execute a file open for writing. A
+    /// descriptor that only ever exists in a short-lived child cannot be
+    /// inherited by anybody else's fork.
+    fn fake_deno(dir: &Path, script: &str) -> PathBuf {
+        let path = dir.join("deno");
+        let ok = Command::new("/bin/sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", script])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "could not write {}", path.display());
+        path
+    }
+
+    /// Nothing on `PATH` and nothing at the fallback is "not installed", and
+    /// the message says how to fix it rather than only what is wrong.
     #[test]
-    fn every_layer_says_what_is_still_true_not_only_what_is_missing() {
-        // The unconfined case is the one that matters: "no OS sandbox" must not
-        // read as "no sandbox", because the Deno process still holds no
-        // permissions at all and the broker still checks every request.
-        let none = Sandbox::None.describe();
-        assert!(none.contains("Deno permissions"), "{none}");
-        assert!(none.contains("broker"), "{none}");
-        assert!(Sandbox::Bubblewrap.describe().contains("broker"));
+    fn no_deno_anywhere_says_to_install_it_with_pkg() {
+        let dir = scratch("none");
+        let err = find_deno_in(Some(dir.as_os_str()), &dir.join("missing/deno"))
+            .expect_err("an empty directory has no interpreter");
+        assert!(err.contains("not installed"), "{err}");
+        assert!(err.contains("pkg install deno"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `deno` on `PATH` that answers `--version` is found, with its version.
+    #[test]
+    fn a_working_deno_on_path_is_found_with_its_version() {
+        let dir = scratch("path");
+        let fake = fake_deno(
+            &dir,
+            "#!/bin/sh\necho 'deno 2.1.4 (stable, release, x86_64-unknown-freebsd)'\n",
+        );
+        let got = find_deno_in(Some(dir.as_os_str()), Path::new("/nonexistent/deno")).unwrap();
+        assert_eq!(got, Deno { path: fake, version: "2.1.4".into() });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **`/usr/local/bin/deno` is found when `PATH` lacks it.** A desktop
+    /// session can start the client with a `PATH` that has no
+    /// `/usr/local/bin`, and a `pkg`-installed interpreter would otherwise be
+    /// reported missing.
+    #[test]
+    fn the_pkg_location_is_found_when_path_has_none() {
+        let empty = scratch("emptypath");
+        let pkg = scratch("pkgdir");
+        let fake = fake_deno(&pkg, "#!/bin/sh\necho 'deno 2.0.0 (stable)'\n");
+        let got = find_deno_in(Some(empty.as_os_str()), &fake).unwrap();
+        assert_eq!(got.path, fake);
+        assert_eq!(got.version, "2.0.0");
+        let got = find_deno_in(None, &fake).unwrap();
+        assert_eq!(got.path, fake);
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&pkg);
+    }
+
+    /// **A Linux `deno` is refused without being executed**, and a working
+    /// native one later in the search still wins. The script below would
+    /// print a version if it ran; it carries a Linux ELF header so it never
+    /// should, and the refusal names the real problem rather than "missing".
+    #[test]
+    fn a_linux_build_is_passed_over_and_never_run() {
+        let linux = scratch("linux");
+        let mut header = b"\x7fELF\x02\x01\x01\x00".to_vec();
+        header.extend_from_slice(b"\n#!/bin/sh\necho 'deno 9.9.9'\n");
+        std::fs::write(linux.join("deno"), &header).unwrap();
+        let err = find_deno_in(Some(linux.as_os_str()), Path::new("/nonexistent/deno"))
+            .expect_err("a Linux ELF is not a usable interpreter here");
+        assert!(err.contains("not a FreeBSD build"), "{err}");
+        assert!(err.contains("pkg install deno"), "{err}");
+
+        let native = scratch("native");
+        let fake = fake_deno(&native, "#!/bin/sh\necho 'deno 2.2.0 (stable)'\n");
+        let got = find_deno_in(Some(linux.as_os_str()), &fake).unwrap();
+        assert_eq!(got.path, fake, "the native one after it must still be found");
+        let _ = std::fs::remove_dir_all(&linux);
+        let _ = std::fs::remove_dir_all(&native);
+    }
+
+    /// A file named `deno` that is not Deno is not an interpreter.
+    #[test]
+    fn something_that_does_not_answer_like_deno_is_refused() {
+        let dir = scratch("liar");
+        fake_deno(&dir, "#!/bin/sh\necho 'hello'\n");
+        let err = find_deno_in(Some(dir.as_os_str()), Path::new("/nonexistent/deno")).unwrap_err();
+        assert!(err.contains("--version"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_sandboxed_commands_still_run_the_same_deno_with_no_permissions() {
-        // The layer must not quietly change what it wraps. Both forms run deno
-        // with `--no-prompt` and no `--allow-*`; a sandbox that also handed the
-        // plugin a permission would be a downgrade wearing the word "sandbox".
-        for s in [Sandbox::Bubblewrap, Sandbox::None] {
-            let c = command(s, Path::new("/plugins/x/main.ts"), false);
-            let args: Vec<String> =
-                c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-            assert!(args.contains(&"--no-prompt".to_string()), "{s:?}: {args:?}");
+    fn the_version_line_is_parsed() {
+        assert_eq!(
+            parse_version("deno 2.1.4 (stable, release, x86_64-unknown-freebsd)\nv8 13.0\n"),
+            Some("2.1.4".into())
+        );
+        assert_eq!(parse_version("deno 1.46.3\n"), Some("1.46.3".into()));
+        assert_eq!(parse_version("node v20.0.0\n"), None);
+        assert_eq!(parse_version("deno (no version)\n"), None);
+        assert_eq!(parse_version(""), None);
+    }
+
+    /// The real interpreter on this host, when there is one. Prints the
+    /// answer either way, so a run of the suite says which case it covered.
+    #[test]
+    fn the_host_answer_is_consistent() {
+        match find_deno() {
+            Ok(d) => {
+                eprintln!("deno {} at {}", d.version, d.path.display());
+                assert!(interpreter_present());
+            }
+            Err(why) => {
+                eprintln!("no deno here: {why}");
+                assert!(why.contains("pkg install deno"), "{why}");
+                assert!(!interpreter_present());
+            }
+        }
+    }
+
+    /// The user-facing sentence must say both halves: that there is no OS
+    /// sandbox, and what still limits a plugin. Either alone misleads.
+    #[test]
+    fn the_isolation_note_says_what_is_missing_and_what_is_still_true() {
+        for text in [NO_OS_SANDBOX, DESCRIBE] {
+            assert!(text.contains("no OS") || text.contains("no OS-level"), "{text}");
+            assert!(text.contains("Deno"), "{text}");
+        }
+        assert!(NO_OS_SANDBOX.contains("your user's permissions"), "{NO_OS_SANDBOX}");
+        assert!(NO_OS_SANDBOX.contains("--allow"), "{NO_OS_SANDBOX}");
+    }
+
+    /// The command is the found interpreter, with no permission granted.
+    #[test]
+    fn the_command_runs_the_found_deno_with_no_permissions() {
+        for reload in [false, true] {
+            let c = command(Path::new("/usr/local/bin/deno"), Path::new("/plugins/x/main.ts"), reload);
+            assert_eq!(c.get_program(), "/usr/local/bin/deno");
+            let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(&args[..3], ["run", "--no-prompt", "--quiet"], "{args:?}");
             assert!(
-                !args.iter().any(|a| a.starts_with("--allow-")),
-                "{s:?} granted a Deno permission: {args:?}"
+                !args.iter().any(|a| a.starts_with("--allow-") || a == "-A"),
+                "granted a Deno permission: {args:?}"
             );
+            assert_eq!(args.last().map(String::as_str), Some("/plugins/x/main.ts"));
+            assert_eq!(args.contains(&"--watch".to_string()), reload, "{args:?}");
+            assert_eq!(args.contains(&"--no-clear-screen".to_string()), reload, "{args:?}");
         }
-    }
-
-    #[test]
-    fn the_sandbox_shares_nothing_and_dies_with_cordial() {
-        let args: Vec<String> = command(Sandbox::Bubblewrap, Path::new("/p/main.ts"), false)
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(args.contains(&"--unshare-all".to_string()), "{args:?}");
-        // Without this a sandboxed plugin outlives a Cordial that crashed.
-        assert!(args.contains(&"--die-with-parent".to_string()), "{args:?}");
-        // The host's /tmp is not the plugin's /tmp.
-        assert!(args.contains(&"--tmpfs".to_string()), "{args:?}");
-        // The entry module goes in read-only. A writable bind would let a
-        // plugin rewrite its own entry point.
-        let ro = args.windows(3).any(|w| w[0] == "--ro-bind" && w[2] == "/plugin/entry.ts");
-        assert!(ro, "the entry module is not bound read-only: {args:?}");
-    }
-
-    /// **Reload binds the plugin's directory, and only when reloading.**
-    ///
-    /// A bind mount of a single file follows that inode, so an editor writing
-    /// a temporary and renaming over the original leaves the sandbox showing
-    /// the old contents -- `--watch` would see nothing and the whole feature
-    /// would appear to work and never reload. The directory bind is what makes
-    /// it work, and it is confined to the reloading case because it widens
-    /// what the plugin can read.
-    #[test]
-    fn reloading_binds_the_directory_and_watches() {
-        let on: Vec<String> = command(Sandbox::Bubblewrap, Path::new("/p/main.ts"), true)
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(on.contains(&"--watch".to_string()), "{on:?}");
-        // Deno otherwise wipes the terminal Cordial is logging to.
-        assert!(on.contains(&"--no-clear-screen".to_string()), "{on:?}");
-        assert!(
-            on.windows(3).any(|w| w[0] == "--ro-bind" && w[1] == "/p" && w[2] == "/plugin"),
-            "the plugin directory is not bound: {on:?}"
-        );
-        assert!(on.contains(&"/plugin/main.ts".to_string()), "{on:?}");
-
-        // And an installed plugin gets neither: watching one is a thread doing
-        // nothing, and the wider bind would be reach it has no use for.
-        let off: Vec<String> = command(Sandbox::Bubblewrap, Path::new("/p/main.ts"), false)
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(!off.contains(&"--watch".to_string()), "{off:?}");
-        assert!(
-            !off.windows(3).any(|w| w[0] == "--ro-bind" && w[2] == "/plugin"),
-            "an installed plugin must not get the directory: {off:?}"
-        );
-    }
-
-    /// **`available()` must never name a layer that cannot start.** The
-    /// distinction is the whole point of `bubblewrap_works`: a host can have
-    /// `bwrap` on `PATH` and still be unable to unshare a user namespace, and
-    /// the old check could not tell those apart.
-    ///
-    /// This asserts the two answers agree in both directions on whatever host
-    /// runs it, so it is a real assertion on a machine with a working bwrap
-    /// (this one, and every CI runner but the Arch container) *and* a real
-    /// assertion on one without (that container, which is where the bug was
-    /// found). Not conditioned on `have("bwrap")`, because "installed" is
-    /// exactly the signal being rejected.
-    #[test]
-    fn the_layer_offered_is_one_that_can_actually_start() {
-        match available() {
-            Sandbox::Bubblewrap => assert!(
-                bubblewrap_works(),
-                "bwrap was offered as the layer and cannot build a sandbox here"
-            ),
-            Sandbox::None => assert!(
-                !bubblewrap_works(),
-                "bwrap can build a sandbox here and was not offered"
-            ),
-        }
-    }
-
-    /// The probe must reject a `bwrap` that is missing outright, without the
-    /// caller having to check first. Cheap, and it pins the ordering inside
-    /// `bubblewrap_works` -- which cannot be tested through the cache, since
-    /// that is a process-wide `OnceLock`.
-    #[test]
-    fn a_binary_that_does_not_exist_is_not_available() {
-        assert!(!have("cordial-no-such-binary-exists"));
     }
 }

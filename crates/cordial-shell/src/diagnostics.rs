@@ -3,13 +3,10 @@
 //! **Every field here exists because a report arrived without it.** The Roblox
 //! build number is the first thing anyone needs and the hardest thing for a
 //! user to find -- it is not in the window title, not in Settings, and the only
-//! place it was written down was a dotfile in a cache directory. The
-//! distribution and the package format matter because Cordial ships in five and
-//! they fail differently: a `.deb` on Ubuntu 24.04 cannot start at all (GTK
-//! 4.20 against the LTS's 4.14), the AppImage's web view needs WebKitGTK on the
-//! host while the Flatpak carries its own, and one glibc symbol made the `.rpm`
-//! uninstallable on everything but rawhide. None of those is diagnosable from
-//! "it doesn't work on Linux".
+//! place it was written down was a dotfile in a cache directory. How the copy
+//! was installed matters because a `pkg` install and a build from a checkout
+//! fail differently, and on Linux, where this was first written, five package
+//! formats did: none of that is diagnosable from "it doesn't work".
 //!
 //! ## What it deliberately does not carry
 //!
@@ -50,20 +47,17 @@
 //! complete and sends somebody looking in the wrong place, which is the same
 //! shape as the stub that returns success.
 
-/// How this copy of Cordial was installed.
+/// How this copy was installed.
 ///
-/// Detected rather than compiled in, because the same binary is not built
-/// per-format for every path -- and a constant baked at build time would be
-/// wrong for anyone running `cargo run` against a checkout, which is most of
-/// the people who will read this code.
+/// Detected rather than compiled in, because a constant baked at build time
+/// would be wrong for anyone running `cargo run` against a checkout, which is
+/// most of the people who will read this code.
+///
+/// **FreeBSD has one package manager, so there is one probe.** This used to
+/// try an `APPIMAGE` variable, `dpkg -S`, `rpm -qf` and `pacman -Qo` in turn;
+/// none of those exists here, so every one was a failed exec before the answer
+/// fell through to "unknown".
 fn install_method() -> String {
-    // The AppImage runtime sets this to the mounted image's path. Checked
-    // before the package managers because an AppImage on a Fedora host would
-    // otherwise fall through to them and be reported as not-installed.
-    if std::env::var_os("APPIMAGE").is_some() {
-        return "appimage".into();
-    }
-
     let Ok(exe) = std::env::current_exe() else {
         return "unknown".into();
     };
@@ -74,39 +68,33 @@ fn install_method() -> String {
     //
     // `/target/` anywhere rather than the two profile paths: `CARGO_TARGET_DIR`
     // moves the whole tree, a custom profile is neither debug nor release, and
-    // this repository routinely builds into `target-toolbox/` from a container.
-    // The narrow check missed all three and reported `unknown`.
+    // a worktree may build into a `target-*` directory of its own. The narrow
+    // check missed all three and reported `unknown`.
     if shown.contains("/target/") || shown.contains("/target-") {
         return "cargo (built from a checkout)".into();
     }
 
-    // Ask whichever package manager is present who owns the running binary.
-    // A subprocess each, bounded by there being at most three and by the first
-    // success winning. `dpkg -S` wants the path, `rpm -qf` and `pacman -Qo`
-    // both take it too, and all three fail non-zero when nothing owns it --
-    // which is the answer for a binary copied into /usr/local by hand.
-    for (tool, args, name) in [
-        ("dpkg", vec!["-S", shown.as_str()], "deb"),
-        ("rpm", vec!["-qf", shown.as_str()], "rpm"),
-        ("pacman", vec!["-Qo", shown.as_str()], "arch"),
-    ] {
-        let ok = std::process::Command::new(tool)
-            .args(&args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
-            return name.into();
-        }
+    // Ask `pkg` who owns the running binary. The absolute path, because
+    // `PATH` is the environment the client was started with and is not
+    // guaranteed to contain `/usr/sbin`.
+    let owner = std::process::Command::new("/usr/sbin/pkg")
+        .args(["which", shown.as_str()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| pkg_owner(&String::from_utf8_lossy(&o.stdout)));
+    if let Some(package) = owner {
+        return format!("pkg ({package})");
     }
+
     // **`unknown` on its own tells nobody anything**, which is what the first
     // version of this printed and what it was reported as. When no package
-    // manager claims the binary there is still a useful fact left: roughly
-    // where it is. The top-level directory only -- never the path, which under
-    // `$HOME` is usually somebody's name, and this block is written to be
-    // pasted in public.
+    // claims the binary there is still a useful fact left: roughly where it
+    // is. The top-level directory only -- never the path, which under `$HOME`
+    // is usually somebody's name, and this block is written to be pasted in
+    // public.
     let root = std::path::Path::new(&shown)
         .components()
         .nth(1)
@@ -116,6 +104,23 @@ fn install_method() -> String {
         Some("home") | Some("var") | Some("root") => "unknown (a local copy, not from a package)".into(),
         _ => "unknown".into(),
     }
+}
+
+/// The package name out of `pkg which <path>`, whose answer for an owned file
+/// is `<path> was installed by package <name>-<version>` and for anything else
+/// `<path> was not found in the database` (with a non-zero exit, which the
+/// caller already filters on).
+///
+/// Parsed from the full sentence rather than asked for with `-q`, so that a
+/// `pkg` whose wording ever changes yields `None` -- and so "unknown" -- rather
+/// than whatever the first word of an unexpected line happens to be. The
+/// package name is safe to publish: it names the port, never a person.
+fn pkg_owner(stdout: &str) -> Option<String> {
+    const MARK: &str = " was installed by package ";
+    let line = stdout.lines().find(|l| l.contains(MARK))?;
+    let (_, package) = line.split_once(MARK)?;
+    let package = package.trim();
+    (!package.is_empty() && !package.contains(char::is_whitespace)).then(|| package.to_string())
 }
 
 /// `PRETTY_NAME` out of `/etc/os-release`, which is the one field every
@@ -201,7 +206,7 @@ fn roblox_in(dir: &std::path::Path) -> String {
 pub fn report() -> String {
     let mut out = String::new();
     let rows = [
-        // Two rows, not one. `0.11.0 (0fdbb4425-dirty) (rpm)` has two bracket
+        // Two rows, not one. `0.11.0 (0fdbb4425-dirty) (pkg)` has two bracket
         // groups meaning different things and reads as a mistake; and the
         // version and how it got here are separate questions a reader scans
         // for separately.
@@ -270,6 +275,38 @@ mod tests {
         assert_eq!("unknown", "unknown");
         let m = install_method();
         assert!(!m.is_empty(), "install_method must always answer something");
+    }
+}
+
+#[cfg(test)]
+mod pkg_tests {
+    use super::pkg_owner;
+
+    /// What `pkg which` printed on this machine for a file a package owns.
+    #[test]
+    fn an_owned_file_names_its_package() {
+        assert_eq!(
+            pkg_owner("/usr/local/bin/python3.11 was installed by package python311-3.11.15\n"),
+            Some("python311-3.11.15".into())
+        );
+    }
+
+    /// And for one nothing owns. `None`, so the caller falls through to the
+    /// location-based answer rather than reporting a package called "was".
+    #[test]
+    fn an_unowned_file_is_not_a_package() {
+        assert_eq!(pkg_owner("/home/someone/bin/cordial was not found in the database\n"), None);
+        assert_eq!(pkg_owner(""), None);
+        assert_eq!(pkg_owner("something pkg never says\n"), None);
+    }
+
+    /// The package is all that is reported, never the path that was asked
+    /// about, since that path may be under somebody's home directory.
+    #[test]
+    fn the_answer_carries_no_path() {
+        let got = pkg_owner("/home/alice/x was installed by package intoxicated-0.1.0\n").unwrap();
+        assert_eq!(got, "intoxicated-0.1.0");
+        assert!(!got.contains('/'), "{got}");
     }
 }
 

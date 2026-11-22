@@ -313,16 +313,15 @@ pub fn start_all() -> usize {
                 // The comment here used to say "No such file or directory"
                 // meant Deno was missing and then printed the bare errno
                 // anyway, so the message a user got named no file and read as
-                // a Cordial bug. It is worse than that: no packaging format
-                // Cordial ships installs Deno -- not the deb, the rpm, either
-                // AUR package, the AppImage or the Flatpak -- so on a normal
-                // install this is not an edge case, it is what happens to
-                // everybody. It went unnoticed because the machine this was
-                // written on has Deno from Homebrew.
+                // a Cordial bug. `Plugin::spawn` now reports a missing or
+                // unusable interpreter as `NotFound` carrying a sentence that
+                // ends in `pkg install deno`, and that sentence is what goes
+                // to the log and to Settings. It used to point at deno.com as
+                // well, whose installer fetches the Linux build, which is no
+                // use here.
                 let missing = e.kind() == std::io::ErrorKind::NotFound;
                 let detail = if missing {
-                    "Deno is not installed; plugins are Deno programs (ADR-008). Install your distribution's `deno` package, or from https://deno.com, then restart Cordial."
-                        .to_string()
+                    format!("{e} Then restart the client.")
                 } else {
                     format!("could not start: {e}")
                 };

@@ -1,8 +1,15 @@
 # ADR-018: Plugins get an OS sandbox under Deno, and it does not replace the broker
 
-**Status:** accepted. The Flatpak half is moot: Intoxicated is FreeBSD-only,
-there is no Flatpak build, and `sandbox.rs` no longer checks for one. FreeBSD
-has no bubblewrap either, so every install there gets `Sandbox::None` today.
+**Status:** superseded in practice. Intoxicated is FreeBSD-only, and FreeBSD
+has neither Flatpak nor bubblewrap, so the third layer this records was never
+in force on any install here. The `bwrap` code has been removed from
+`sandbox.rs` rather than kept as a probe that always fails: **there is no
+OS-level sandbox under a plugin on FreeBSD.** A plugin runs with the user's
+permissions, limited by Deno's own permission checks (no `--allow-*` flag is
+passed) and by the broker, and Cordial says exactly that at every spawn and in
+every install prompt (`sandbox::NO_OS_SANDBOX`). A FreeBSD layer (Capsicum, a
+jail) would be a new decision, not this one. The reasoning below about why a
+sandbox can never replace the broker still stands.
 **Extends:** [ADR-003](ADR-003-plugin-isolation.md), [ADR-008](ADR-008-plugins-are-typescript-on-deno.md)
 **Related:** [ADR-007](ADR-007-host-resources-are-brokered.md)
 
@@ -33,8 +40,9 @@ than it buys.
 alternative to brokering and cannot become one.
 
 **A missing sandbox binary does not stop a plugin running.** It is reported
-instead: `crates/cordial-plugins/src/sandbox.rs`'s `Sandbox::describe` is printed
-at every spawn, naming the layers that are actually in force.
+instead: a line naming the layers actually in force was printed at every
+spawn. (`Sandbox::describe` then; `sandbox::DESCRIBE` now, which says there is
+no OS layer.)
 
 ## Why a sandbox cannot replace the broker
 

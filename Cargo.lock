@@ -363,7 +363,6 @@ dependencies = [
 name = "cordial-update"
 version = "0.13.2"
 dependencies = [
- "cordial-plugins",
  "http",
  "libc",
  "pulldown-cmark",

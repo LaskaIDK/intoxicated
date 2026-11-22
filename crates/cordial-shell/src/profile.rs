@@ -65,9 +65,9 @@ const F_SETFD: c_int = 2;
 /// `FD_CLOEXEC`, put *back* on the descriptor once the client that was handed
 /// it has adopted it — see [`claim_for_instance`]. Clearing it is how the lock
 /// crosses one `exec`; leaving it clear is how the lock would keep crossing
-/// every subsequent one, and the client execs `bwrap` and `deno` for plugin
-/// sandboxes (`cordial_plugins::sandbox`). A sandbox outliving the client
-/// would hold the profile with no window and no engine attached to it.
+/// every subsequent one, and the client execs `deno` for every plugin
+/// (`cordial_plugins::sandbox`). A plugin outliving the client would hold the
+/// profile with no window and no engine attached to it.
 const FD_CLOEXEC: c_int = 1;
 
 /// The descriptor number [`Claim::hand_to`] passed down, named in the child's
@@ -237,8 +237,8 @@ pub fn acquire(name: &str) -> Result<Claim, Error> {
 ///   lock this is a no-op that succeeds, so it costs nothing and turns "the
 ///   shell said so" into "the kernel says so";
 /// * `FD_CLOEXEC` goes back on. `hand_to` cleared it to get the lock across one
-///   `exec`, and left clear it would cross every later one too — the plugin
-///   sandbox execs `bwrap` and `deno`, and a sandbox that outlived the client
+///   `exec`, and left clear it would cross every later one too: the client
+///   execs `deno` for every plugin, and a plugin that outlived the client
 ///   would keep the profile locked with nothing running against it.
 ///
 /// A client that was handed nothing takes its own lock, which is the whole
@@ -1212,7 +1212,7 @@ mod tests {
     fn a_plugin_sandbox_does_not_inherit_the_profile_lock() {
         // `hand_to` clears FD_CLOEXEC to get the lock across one exec, and the
         // client puts it back. Without that the descriptor keeps crossing:
-        // `cordial_plugins::sandbox` execs `bwrap` and `deno`, and a sandbox
+        // `cordial_plugins::sandbox` execs `deno`, and a plugin process
         // outliving the client would hold the profile with nothing running
         // against it — recoverable only by killing a process whose connection
         // to Roblox is not obvious from its command line.

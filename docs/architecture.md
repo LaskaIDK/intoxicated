@@ -11,7 +11,7 @@ flowchart TB
       direction TB
       shell["<b>cordial-shell</b> — the launcher<br/>GTK4 · libadwaita<br/>profiles · settings · updates · roblox:// links"]
       broker["<b>Capability broker</b><br/>presence.set · notify.send · url.open · events.*<br/><i>payloads and effects, never sockets</i>"]
-      plugins["<b>Plugins</b><br/>TypeScript on Deno<br/>zero permissions + bwrap sandbox"]
+      plugins["<b>Plugins</b><br/>TypeScript on Deno<br/>zero Deno permissions, no OS sandbox"]
     end
 
     shell <--> broker
@@ -80,7 +80,8 @@ set it was deleted.
 **Plugins never reach the middle box.** They talk to the broker, which holds the
 permission and performs the effect — `presence.set` takes a presence structure
 and Cordial owns the Discord socket ([ADR-007](adr/ADR-007-host-resources-are-brokered.md)).
-The `bwrap` layer under Deno can only ever *subtract*
+There is no OS-level sandbox under Deno on FreeBSD: a plugin runs as the user,
+held back by Deno's permission checks (none granted) and the broker
 ([ADR-018](adr/ADR-018-plugin-sub-sandboxing.md)).
 
 **One process is one window is one profile.** A profile is storage; an instance

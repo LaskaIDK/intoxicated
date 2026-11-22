@@ -37,7 +37,7 @@ body:
         Six rows, looking like this:
         ```
         Cordial   0.11.0 (0fdbb4425)
-        Install   rpm
+        Install   cargo (built from a checkout)
         Roblox    2.736.1408 (fetched by Cordial)
         System    Linux host 7.1.8-200.fc44.x86_64 ... x86_64 GNU/Linux
         Distro    Fedora Linux 44

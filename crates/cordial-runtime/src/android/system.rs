@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 extern "C" {
     fn cordial_set_system_root(root: *const std::ffi::c_char);
     fn cordial_set_files_dir(dir: *const std::ffi::c_char);
-    fn cordial_set_maps_sources(lib_dir: *const std::ffi::c_char, apk: *const std::ffi::c_char);
+    fn intoxicated_set_maps_sources(lib_dir: *const std::ffi::c_char, apk: *const std::ffi::c_char);
 }
 
 /// Tell the synthetic `/proc/self/maps` which engine and APK this process runs.
@@ -36,7 +36,7 @@ pub fn set_maps_sources(lib_dir: &str, apk: Option<&str>) {
     let apk = apk.and_then(|a| CString::new(a).ok());
     // SAFETY: the callee copies both strings; neither need outlive the call.
     unsafe {
-        cordial_set_maps_sources(lib.as_ptr(), apk.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()))
+        intoxicated_set_maps_sources(lib.as_ptr(), apk.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()))
     };
 }
 

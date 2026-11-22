@@ -14,11 +14,11 @@
 // "does the raw syscall agree with libc" check passes. On native FreeBSD a raw
 // `syscall` from this process uses the FreeBSD syscall table, so a Linux number
 // executes the WRONG FreeBSD syscall (Linux getpid=39 -> FreeBSD getppid; many
-// -> ENOSYS). The results disagree with cordial's libc shims, Hyperion reads
+// -> ENOSYS). The results disagree with the runtime's libc shims, Hyperion reads
 // that as "libc is hooked / the client is tampered", reports an untrusted
 // status, and the server disconnects with reason 304 ("Roblox has detected
 // missing or corrupted files") ~60s into the session. This is invisible to
-// CORDIAL_TRACE_SYSCALL, which only sees the libc `syscall()` symbol, never a
+// INTOXICATED_TRACE_SYSCALL, which only sees the libc `syscall()` symbol, never a
 // raw `syscall` instruction.
 //
 // Fix: at load, overwrite each raw `syscall` (0f 05) with `ud2` (0f 0b) — same
@@ -29,10 +29,10 @@
 // translator the engine's libc `syscall()` symbol already uses. Raw and libc now
 // return identical results, which is exactly what defeats the comparison. The
 // patch runs while the linker's text mapping is still writable (before the
-// `CORDIAL_RX_TEXT` downgrade), and only rewrites addresses that still read as
+// `INTOXICATED_RX_TEXT` downgrade), and only rewrites addresses that still read as
 // `0f 05`, reporting any that do not.
 //
-// `CORDIAL_SYSCALL_TRAP=off` disables the whole thing (control). The sites are
+// `INTOXICATED_SYSCALL_TRAP=off` disables the whole thing (control). The sites are
 // not listed here: they move with every Roblox build, so the loader finds them
 // in the library file at load (crates/cordial-runtime/src/syscall_sites.rs) and
 // passes the list in.
@@ -53,7 +53,7 @@ extern long bionic_syscall(long number, ...);
 static struct sigaction g_prev_sigill;
 static unsigned char g_seen[512];
 
-static void cordial_raw_syscall_handler(int sig, siginfo_t* si, void* ucv) {
+static void intoxicated_raw_syscall_handler(int sig, siginfo_t* si, void* ucv) {
     ucontext_t* uc = (ucontext_t*)ucv;
     mcontext_t* m = &uc->uc_mcontext;
     const unsigned char* pc = (const unsigned char*)(uintptr_t)m->mc_rip;
@@ -89,7 +89,7 @@ static void cordial_raw_syscall_handler(int sig, siginfo_t* si, void* ucv) {
     // libc's -1/errno. bionic_syscall already set a *Linux* errno on failure.
     long kret = (r == -1) ? -(long)errno : r;
 
-    if (getenv("CORDIAL_TRACE_RAWSYS")) {
+    if (getenv("INTOXICATED_TRACE_RAWSYS")) {
         // openat(257): dirfd in rdi, path in rsi. open(2): path in rdi.
         const char* path = NULL;
         if (nr == 257) path = (const char*)a1;
@@ -116,18 +116,18 @@ static void cordial_raw_syscall_handler(int sig, siginfo_t* si, void* ucv) {
 // offsets from `base`. Each is verified to still read `0f 05` before it is
 // touched. Must be called while the text mapping is still writable. Returns the
 // number of sites patched, or -1 if the handler could not be installed. No-op
-// (returns 0) under CORDIAL_SYSCALL_TRAP=off.
-int cordial_install_raw_syscall_trap(unsigned long base, const unsigned long* vaddrs,
+// (returns 0) under INTOXICATED_SYSCALL_TRAP=off.
+int intoxicated_install_raw_syscall_trap(unsigned long base, const unsigned long* vaddrs,
                                      size_t count) {
-    const char* off = getenv("CORDIAL_SYSCALL_TRAP");
+    const char* off = getenv("INTOXICATED_SYSCALL_TRAP");
     if (off && strcmp(off, "off") == 0) {
-        fprintf(stderr, "[rawsys] disabled (CORDIAL_SYSCALL_TRAP=off)\n");
+        fprintf(stderr, "[rawsys] disabled (INTOXICATED_SYSCALL_TRAP=off)\n");
         return 0;
     }
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = cordial_raw_syscall_handler;
+    sa.sa_sigaction = intoxicated_raw_syscall_handler;
     sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGILL, &sa, &g_prev_sigill) != 0) {
@@ -145,7 +145,7 @@ int cordial_install_raw_syscall_trap(unsigned long base, const unsigned long* va
             patched++;  // already patched (double call)
         } else {
             mismatch++;
-            if (getenv("CORDIAL_TRACE_RAWSYS")) {
+            if (getenv("INTOXICATED_TRACE_RAWSYS")) {
                 fprintf(stderr,
                         "[rawsys] site %zu @%#lx reads %02x %02x, not a syscall; skipped\n",
                         i, base + vaddrs[i], p[0], p[1]);

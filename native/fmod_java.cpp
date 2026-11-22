@@ -34,7 +34,7 @@
 #include <sys/soundcard.h>
 #include <unistd.h>
 
-namespace cordial {
+namespace intoxicated {
 
 using jnivm::Class;
 using jnivm::ENV;
@@ -145,4 +145,4 @@ void register_fmod_classes(ENV* env) {
     FmodMediaCodec::Register(env);
 }
 
-} // namespace cordial
+} // namespace intoxicated

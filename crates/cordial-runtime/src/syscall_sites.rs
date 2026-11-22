@@ -320,10 +320,10 @@ fn other_build_had_sites(dir: &Path, build_id: Option<&str>) -> bool {
 
 /// The site list for the load path: discovers, logs, and on any failure
 /// prints a warning and returns an empty list so the client still starts.
-/// Skips the work under `CORDIAL_SYSCALL_TRAP=off`, where the trap installer
+/// Skips the work under `INTOXICATED_SYSCALL_TRAP=off`, where the trap installer
 /// does nothing with the list anyway.
 pub fn for_load(lib: &Path) -> Vec<u64> {
-    if std::env::var("CORDIAL_SYSCALL_TRAP").is_ok_and(|v| v == "off") {
+    if std::env::var("INTOXICATED_SYSCALL_TRAP").is_ok_and(|v| v == "off") {
         return Vec::new();
     }
     let warn = |why: &str| {
@@ -500,10 +500,10 @@ mod tests {
     /// Roblox 2.748.1527 as fetched by the launcher. Run with
     /// `cargo test --release -- --ignored real_libroblox`.
     #[test]
-    #[ignore = "needs ~/.cache/cordial-apk-new/lib/x86_64/libroblox.so"]
+    #[ignore = "needs ~/.cache/intoxicated/apk/lib/x86_64/libroblox.so"]
     fn real_libroblox_2_748_1527() {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-        let lib = home.join(".cache/cordial-apk-new/lib/x86_64/libroblox.so");
+        let lib = home.join(".cache/intoxicated/apk/lib/x86_64/libroblox.so");
         let dir = scratch("real");
         let found = discover(&lib, Some(&dir)).unwrap();
         eprintln!("scanned in {} ms", found.elapsed.as_millis());

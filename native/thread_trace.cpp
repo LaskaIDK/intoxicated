@@ -144,7 +144,7 @@ void* trampoline(void* raw) {
     ThreadTraceCtx* ctx = static_cast<ThreadTraceCtx*>(raw);
     // SAFETY: gettid() takes no pointer arguments; this is the new thread's
     // own id, read before it does anything else, which is the point.
-    long tid = cordial_gettid();
+    long tid = intoxicated_gettid();
 
     char caller_s[64];
     char start_s[64];

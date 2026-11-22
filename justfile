@@ -18,11 +18,8 @@ clean what="":
     # those. The actual fix is `df` and then deleting a target directory.
     #
     # Deliberately NOT touched, however much space they hold:
-    #   ~/.local/share/cordial/profiles/*   a user's saved sessions and identity
-    #   ~/.cache/cordial-known-good/*       the last engine known to work, which
-    #                                       matters more than usual while the
-    #                                       updater has no fallback of its own
-    #                                       (TASKS.md U2)
+    #   ~/.local/share/intoxicated/profiles/*   a user's saved sessions and identity
+    #   ~/.cache/intoxicated/apk                the Roblox build the launcher fetched
     # Both are recoverable only by re-downloading or re-signing-in, and neither
     # is a build artifact.
     for d in target-jnitrace; do
@@ -143,26 +140,6 @@ client *args:
         --lib-dir "$lib" --apk "$apk" \
         --host-libc --game-activity --run "$run" ${extra+"${extra[@]}"}
 
-# Put the app icons where a development build can actually resolve them: just icons
-icons:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # A development build installs nothing, so its window borrows whatever icon
-    # the *installed* Flatpak exported -- which is why a dev build titled
-    # Frostbite still wore the Cordial mango, and why that looked like a code
-    # bug rather than a missing file.
-    #
-    # On Wayland the compositor resolves a window's icon by name through the
-    # icon theme, so the fix is to have the names on disk. Both go in, because
-    # a name that resolves to nothing gives a blank window in the switcher.
-    dest="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
-    mkdir -p "$dest"
-    cp packaging/icons/hicolor/scalable/apps/io.github.luohoa97.Cordial.svg "$dest/"
-    cp packaging/icons/hicolor/scalable/apps/io.github.luohoa97.Cordial.Frostbite.svg "$dest/"
-    # Harmless if absent, and GTK re-reads scalable icons without it anyway.
-    gtk-update-icon-cache -q -t -f "$(dirname "$(dirname "$dest")")" 2>/dev/null || true
-    echo "installed both icons into $dest"
-
 # `just client` with text-entry tracing, which is the one wanted most often
 client-text *args:
     @CORDIAL_TRACE_TEXT=1 just client {{ args }}
@@ -171,8 +148,7 @@ client-text *args:
 symbols lib_dir:
     #!/usr/bin/env bash
     set -euo pipefail
-    # AGENTS.md explains why one missing *data* symbol stops the whole client at
-    # load time rather than at first use.
+    # A missing *data* symbol is fatal while the library loads, not at first use.
     new=$(mktemp) old=$(mktemp)
     trap 'rm -f "$new" "$old"' EXIT
     readelf --dyn-syms -W {{ quote(lib_dir) }}/libroblox.so \

@@ -12,7 +12,7 @@
 //! ones, the answer is `None` rather than a guess.
 //!
 //! Scanning 118 MB costs real startup time, so [`installed_version`] keeps the
-//! answer in `.cordial-engine-version` beside the library, keyed on the
+//! answer in `.intoxicated-engine-version` beside the library, keyed on the
 //! library's length and modification time in nanoseconds:
 //!
 //! ```text
@@ -20,8 +20,8 @@
 //! ```
 //!
 //! An empty version line records "not readable" so that is not rescanned
-//! either. The format is unchanged from the file earlier releases wrote, so
-//! existing records stay valid.
+//! either. Earlier releases wrote the same format under another name; that
+//! file is ignored, so the first launch after the rename scans once.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ use std::time::UNIX_EPOCH;
 /// File name of the engine inside a lib directory.
 pub const LIBRARY: &str = "libroblox.so";
 /// The remembered answer, beside the library.
-const RECORD: &str = ".cordial-engine-version";
+const RECORD: &str = ".intoxicated-engine-version";
 
 const MIN_RUN: usize = 9;
 const MAX_RUN: usize = 20;
@@ -184,13 +184,13 @@ mod tests {
         dir
     }
 
-    /// The real engine in the agent cache. The expected value was recorded
-    /// from the previous implementation (`cordial_update::engine::version_of`)
-    /// on this same file before it was removed. Skips when the file is absent.
+    /// The real engine where the launcher keeps it. The expected value was
+    /// recorded from the previous implementation on this same file before it
+    /// was removed. Skips when the file is absent.
     #[test]
     fn real_libroblox_reads_the_recorded_version() {
         let Some(home) = std::env::var_os("HOME") else { return };
-        let library = Path::new(&home).join(".cache/cordial-apk-new/lib/x86_64/libroblox.so");
+        let library = Path::new(&home).join(".cache/intoxicated/apk/lib/x86_64/libroblox.so");
         if !library.is_file() {
             eprintln!("skipping: {} is absent", library.display());
             return;

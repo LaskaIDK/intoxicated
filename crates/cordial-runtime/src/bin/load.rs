@@ -660,7 +660,7 @@ extern "C" fn run_bootstrap() {
         // handheld target -- and the TaskScheduler pins there for the rest of
         // the run. It reads as a tab-out bug only because that is where a player
         // happens to be at the two-minute mark; it reproduces with nobody
-        // touching the window, and `CORDIAL_REFRESH_HZ`, focus, the compositor,
+        // touching the window, and the refresh rate, focus, the compositor,
         // the GPU clock and the present mode were each ruled out first.
         //
         // The fix is to re-send the merged document on a cadence shorter than
@@ -679,16 +679,16 @@ extern "C" fn run_bootstrap() {
         // Five seconds is the measured sweet spot: a 30 s present-rate window
         // straddling the revert still read 237.1/s with it, so the blip never
         // surfaces, while the re-send stayed free -- the identical document
-        // skips the cache write and drives no GPU work. `CORDIAL_KEEP_FLAGS=off`
-        // disables it for an A/B against the bug; `CORDIAL_KEEP_FLAGS_MS` tunes
+        // skips the cache write and drives no GPU work. `INTOXICATED_KEEP_FLAGS=off`
+        // disables it for an A/B against the bug; `INTOXICATED_KEEP_FLAGS_MS` tunes
         // the cadence (floored at 1 s so a typo cannot spin the engine's flag
         // path).
         let keep_flags = !matches!(
-            std::env::var("CORDIAL_KEEP_FLAGS").as_deref(),
+            std::env::var("INTOXICATED_KEEP_FLAGS").as_deref(),
             Ok("off") | Ok("0")
         );
         if keep_flags {
-            let interval_ms = std::env::var("CORDIAL_KEEP_FLAGS_MS")
+            let interval_ms = std::env::var("INTOXICATED_KEEP_FLAGS_MS")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|&ms| ms >= 1000)
@@ -703,7 +703,7 @@ extern "C" fn run_bootstrap() {
             let native = plan.settings_native as usize;
             println!(
                 "  [intoxicated] keep-flags: re-applying launch flags every {interval_ms} ms so \
-                 the engine's reloader cannot revert the fps cap (CORDIAL_KEEP_FLAGS=off to disable)"
+                 the engine's reloader cannot revert the fps cap (INTOXICATED_KEEP_FLAGS=off to disable)"
             );
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(interval_ms));
@@ -1105,14 +1105,14 @@ enum DiskMoment {
 /// at 60" on nvidia+Linux, so it belongs in the client, not a user's shell
 /// profile. Best-effort and quiet: a machine with no `nvidia-settings` (AMD,
 /// Intel, no driver) or no display is left untouched, and nothing here can fail
-/// the launch. `CORDIAL_GPU_MAXPERF=off` disables it. Restored on normal exit via
+/// the launch. `INTOXICATED_GPU_MAXPERF=off` disables it. Restored on normal exit via
 /// `Drop`; a hard kill (-9) skips the restore, which the next launch re-sets.
 struct GpuPerfGuard {
     prev: Option<String>,
 }
 impl GpuPerfGuard {
     fn engage() -> Self {
-        if std::env::var("CORDIAL_GPU_MAXPERF").as_deref() == Ok("off")
+        if std::env::var("INTOXICATED_GPU_MAXPERF").as_deref() == Ok("off")
             || std::env::var_os("DISPLAY").is_none()
         {
             return Self { prev: None };
@@ -1131,7 +1131,7 @@ impl GpuPerfGuard {
                 .output();
             println!(
                 "  [gpu] nvidia PowerMizer -> maximum performance for this session \
-                 (restored on exit; CORDIAL_GPU_MAXPERF=off to disable)"
+                 (restored on exit; INTOXICATED_GPU_MAXPERF=off to disable)"
             );
         }
         Self { prev }
@@ -1148,12 +1148,10 @@ impl Drop for GpuPerfGuard {
 }
 
 fn main() -> ExitCode {
-    // Startup credit, printed once as the first line of every run: Intoxicated is
-    // a fork of cordial, and the original work is acknowledged here. Everything
-    // after this is Intoxicated's own log.
+    // First line of every run: which build this is, and its licence. The full
+    // copyright and licence notices are in LICENSE and NOTICE.
     println!(
-        "Intoxicated {} — a native FreeBSD fork of cordial (the Roblox client for \
-         Linux) by luohoa97 & the Cordial contributors · GPL-3.0 · with thanks.",
+        "Intoxicated {}: native FreeBSD Roblox client. GPL-3.0, see LICENSE.",
         env!("CARGO_PKG_VERSION")
     );
 
@@ -1166,7 +1164,7 @@ fn main() -> ExitCode {
     // fds on the X11 path (occasional EMFILE). The engine's
     // readiness polling is routed to epoll-shim (kqueue), not select(), so fds
     // >= FD_SETSIZE are fine; the cap stays modest anyway so nothing that does
-    // size an array by the limit blows up. Env override: CORDIAL_NOFILE.
+    // size an array by the limit blows up. Env override: INTOXICATED_NOFILE.
     unsafe {
         #[repr(C)]
         struct Rlimit {
@@ -1178,7 +1176,7 @@ fn main() -> ExitCode {
             fn setrlimit(resource: i32, rlp: *const Rlimit) -> i32;
         }
         const RLIMIT_NOFILE: i32 = 8; // FreeBSD <sys/resource.h>
-        let want_soft: u64 = std::env::var("CORDIAL_NOFILE")
+        let want_soft: u64 = std::env::var("INTOXICATED_NOFILE")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(8192);
@@ -1193,6 +1191,14 @@ fn main() -> ExitCode {
                 let _ = setrlimit(RLIMIT_NOFILE, &put);
             }
         }
+    }
+    // The profile root was `<data home>/cordial/profiles` before the rename to
+    // `<data home>/intoxicated/profiles`. Moved before `parse`, which resolves
+    // `--profile` and creates its directory, so the move is not pre-empted by
+    // an empty new root.
+    if let Err(msg) = cordial_runtime::profile::migrate_renamed_root() {
+        eprintln!("error: {msg}");
+        return ExitCode::from(3);
     }
     let mut opt = match parse() {
         Ok(o) => o,
@@ -1492,11 +1498,11 @@ fn main() -> ExitCode {
     // and the server reports the client tampered -> reason-304 at grace. Rewriting
     // each site to `ud2` and routing the resulting SIGILL back through the same
     // `bionic_syscall` translator the libc path uses makes raw and libc agree.
-    // See native/syscall_trap.c. `CORDIAL_SYSCALL_TRAP=off` disables (control).
+    // See native/syscall_trap.c. `INTOXICATED_SYSCALL_TRAP=off` disables (control).
     #[cfg(target_os = "freebsd")]
     unsafe {
         extern "C" {
-            fn cordial_install_raw_syscall_trap(
+            fn intoxicated_install_raw_syscall_trap(
                 base: usize,
                 vaddrs: *const core::ffi::c_ulong,
                 count: usize,
@@ -1507,7 +1513,7 @@ fn main() -> ExitCode {
         let sites = cordial_runtime::syscall_sites::for_load(
             &std::path::Path::new(&opt.lib_dir).join(&opt.library),
         );
-        let n = cordial_install_raw_syscall_trap(lib.base(), sites.as_ptr(), sites.len());
+        let n = intoxicated_install_raw_syscall_trap(lib.base(), sites.as_ptr(), sites.len());
         println!("  [rawsys] install_raw_syscall_trap -> {n}");
     }
 
@@ -1518,8 +1524,8 @@ fn main() -> ExitCode {
     // region is a W^X violation and a classic injected/tampered-code signature
     // an anti-tamper scan flags. dlopen used RTLD_NOW (eager binding) so the PLT
     // is resolved and nothing writes the text afterwards. Downgrade it to r-x.
-    // `CORDIAL_RX_TEXT=off` disables (control).
-    if std::env::var("CORDIAL_RX_TEXT").map_or(true, |v| v != "off") {
+    // `INTOXICATED_RX_TEXT=off` disables (control).
+    if std::env::var("INTOXICATED_RX_TEXT").map_or(true, |v| v != "off") {
         unsafe {
             extern "C" {
                 fn mprotect(a: *mut core::ffi::c_void, l: usize, p: i32) -> i32;
@@ -3385,7 +3391,7 @@ fn main() -> ExitCode {
                                         // null JNIEnv the engine expects the
                                         // globals init to have stored. Skipped
                                         // when they were already run early.
-                                        // EXPERIMENT (CORDIAL_PREPUMP_MS=<n>): drive the ALooper for
+                                        // EXPERIMENT (INTOXICATED_PREPUMP_MS=<n>): drive the ALooper for
                                         // <n> ms before the blocking nativeGameGlobalInit. Hypothesis:
                                         // GameGlobalInit waits on engine work that only completes once
                                         // the main-thread looper is pumped, and cordial's synchronous
@@ -3398,7 +3404,7 @@ fn main() -> ExitCode {
                                         // task that never completes (the run issues only ~15 futex wakes
                                         // total; see docs/FREEBSD_PORT_NOTES.md). Kept, env-gated, because
                                         // the negative result is worth as much as the switch.
-                                        if let Some(ms) = std::env::var("CORDIAL_PREPUMP_MS")
+                                        if let Some(ms) = std::env::var("INTOXICATED_PREPUMP_MS")
                                             .ok().and_then(|v| v.parse::<u64>().ok())
                                         {
                                             println!("  [prepump] pumping looper {ms}ms before globals");
@@ -3410,7 +3416,7 @@ fn main() -> ExitCode {
                                         }
 
                                         if !globals_early {
-                                            // EXPERIMENT (CORDIAL_ASYNC_GLOBALS=1): the GameGlobalInit
+                                            // EXPERIMENT (INTOXICATED_ASYNC_GLOBALS=1): the GameGlobalInit
                                             // deadlock is a MUTUAL one — the main thread blocks
                                             // synchronously inside GameGlobalInit waiting on the engine's
                                             // FunctionMarshaller thread, while that thread's own init needs
@@ -3420,7 +3426,7 @@ fn main() -> ExitCode {
                                             // run globals on a detached thread and keep THIS (main) thread
                                             // draining the main-thread message queue so the engine's
                                             // cross-thread callback lands and the FM thread proceeds.
-                                            if std::env::var_os("CORDIAL_ASYNC_GLOBALS").is_some() {
+                                            if std::env::var_os("INTOXICATED_ASYNC_GLOBALS").is_some() {
                                                 let gg = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeGameGlobalInit").map(|p| p as usize).unwrap_or(0);
                                                 let ua = lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_nativeUpdateAdapterInit").map(|p| p as usize).unwrap_or(0);
                                                 let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3539,7 +3545,7 @@ fn main() -> ExitCode {
                                         // failures; the measured difference is
                                         // this call's timing. Calling it here,
                                         // before the bridge, is the one-line
-                                        // match. `CORDIAL_EARLY_BASE_URL=off`
+                                        // match. `INTOXICATED_EARLY_BASE_URL=off`
                                         // disables it; the late call stays.
                                         // Off by default: measured to be a no-op
                                         // for the empty-host apis calls (they use
@@ -3548,11 +3554,11 @@ fn main() -> ExitCode {
                                         // init that never fires — §16 — not of
                                         // this call). Kept, gated, because it is
                                         // the correct mocktail-order position and
-                                        // costs nothing. `CORDIAL_EARLY_BASE_URL=1`.
-                                        if std::env::var("CORDIAL_EARLY_BASE_URL")
+                                        // costs nothing. `INTOXICATED_EARLY_BASE_URL=1`.
+                                        if std::env::var("INTOXICATED_EARLY_BASE_URL")
                                             .map_or(false, |v| v != "off")
                                         {
-                                            if let Ok(v) = std::env::var("CORDIAL_SET_BASE_URL") {
+                                            if let Ok(v) = std::env::var("INTOXICATED_SET_BASE_URL") {
                                                 let (a, b) = v
                                                     .split_once(',')
                                                     .unwrap_or((v.as_str(), v.as_str()));
@@ -3832,15 +3838,15 @@ fn main() -> ExitCode {
                                         // "PlatformNativeAdsProtocol", "OpenTelemetry") which is created
                                         // lazily by an async bootstrap task. If StartApp runs first it
                                         // null-derefs it. Read-only poll (no memory write) until it exists,
-                                        // like the pre-retryInit state poll. CORDIAL_STARTUP_POLL_MS.
+                                        // like the pre-retryInit state poll. INTOXICATED_STARTUP_POLL_MS.
 
                                         // The client's FIRST bridge call, and the one nothing here
                                         // was making: nativeAppBridgeAppStart on
                                         // NativeAppBridgeInterface. It constructs the StartupController
                                         // lazy-static (0x70b3c20); without it StartAppWithParams derefs
                                         // a null controller and segfaults right after `app start`.
-                                        // Skipped only if CORDIAL_NO_APP_START is set (to A/B it).
-                                        if std::env::var_os("CORDIAL_NO_APP_START").is_none() {
+                                        // Skipped only if INTOXICATED_NO_APP_START is set (to A/B it).
+                                        if std::env::var_os("INTOXICATED_NO_APP_START").is_none() {
                                             if let Some(f) = lib.symbol(
                                                 "Java_com_roblox_engine_jni_NativeAppBridgeInterface_nativeAppBridgeAppStart__Ljava_lang_String_2Ljava_lang_String_2ZLjava_lang_String_2Ljava_lang_String_2Ljava_lang_String_2",
                                             ) {
@@ -3854,7 +3860,7 @@ fn main() -> ExitCode {
                                         }
 
                                         #[cfg(target_os = "freebsd")]
-                                        if let Some(ms) = std::env::var("CORDIAL_STARTUP_POLL_MS")
+                                        if let Some(ms) = std::env::var("INTOXICATED_STARTUP_POLL_MS")
                                             .ok().and_then(|v| v.parse::<u64>().ok())
                                         {
                                             if let Some(jni) = lib.symbol("JNI_OnLoad") {
@@ -4033,14 +4039,14 @@ fn main() -> ExitCode {
                                                             }
                                                         }
                                                     }
-                                                    // EXPERIMENT (CORDIAL_SET_BASE_URL=<a>,<b>): on FreeBSD
+                                                    // EXPERIMENT (INTOXICATED_SET_BASE_URL=<a>,<b>): on FreeBSD
                                                     // the engine reads InitParams.baseURL() correctly and still
                                                     // logs `The base url is ` empty, then aims its settings
                                                     // fetch at `https:///v2/...`. Call the engine's own
                                                     // setter with two explicit strings and see whether the base
                                                     // url and settings url come alive. The second argument is
                                                     // not known (see the comment on the SETTINGS list).
-                                                    if let Ok(v) = std::env::var("CORDIAL_SET_BASE_URL") {
+                                                    if let Ok(v) = std::env::var("INTOXICATED_SET_BASE_URL") {
                                                         let (a, b) = v.split_once(',').unwrap_or((v.as_str(), v.as_str()));
                                                         let (a, b): (&'static str, &'static str) = (a.to_string().leak(), b.to_string().leak());
                                                         if let Some(f) = lib.symbol("Java_com_roblox_engine_jni_NativeSettingsInterface_nativeSetBaseUrl") {

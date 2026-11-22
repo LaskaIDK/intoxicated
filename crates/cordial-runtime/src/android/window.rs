@@ -212,14 +212,13 @@ impl Xlib {
     }
 }
 
-/// XInput2, for unaccelerated relative motion while the pointer is locked
-/// (ADR-028).
+/// XInput2, for unaccelerated relative motion while the pointer is locked.
 ///
 /// **Core X11 cannot say what the mouse did, only where the server put the
 /// pointer afterwards.** A `MotionNotify` position has already been through the
 /// server's acceleration curve, so the warp-to-centre lock that preceded this
 /// could only ever hand the camera an accelerated delta, whatever
-/// `CORDIAL_POINTER_ACCEL` or the settings row said. `XI_RawMotion` carries
+/// `INTOXICATED_POINTER_ACCEL` or the settings row said. `XI_RawMotion` carries
 /// both numbers -- `raw_values` before acceleration and `valuators` after --
 /// which is exactly the pair `zwp_relative_pointer_v1` hands the Wayland
 /// backend, so the two backends now make the same choice from the same kind
@@ -257,7 +256,7 @@ struct XIEventMask {
 
 /// `XGenericEventCookie`, from Xlib.h. The `data` pointer is valid only
 /// between `XGetEventData` and `XFreeEventData` -- nothing in the type says
-/// so, which is the trap ADR-028 names, and why [`HostWindow::dispatch_generic`]
+/// so, which is the trap here, and why [`HostWindow::dispatch_generic`]
 /// copies everything it needs out before freeing.
 #[repr(C)]
 struct XGenericEventCookie {
@@ -329,13 +328,13 @@ const XI_VALUATOR_CLASS: c_int = 2;
 const XI_MODE_ABSOLUTE: c_int = 1;
 
 impl Xi {
-    /// Negotiate XI2 on `display`, or say why not. `CORDIAL_NO_XI2=1` refuses
-    /// on purpose: ADR-028 requires the warp fallback to be exercised "with XI2
-    /// forced off, in the same session", and a switch is the only way to do
+    /// Negotiate XI2 on `display`, or say why not. `INTOXICATED_NO_XI2=1` refuses
+    /// on purpose: the warp fallback has to be exercised with XI2 forced off
+    /// in the same session as a comparison, and a switch is the only way to do
     /// that on a server that has XI2.
     fn init(xlib: &Xlib, display: Display) -> Result<Self, String> {
-        if std::env::var_os("CORDIAL_NO_XI2").is_some() {
-            return Err("turned off by CORDIAL_NO_XI2".into());
+        if std::env::var_os("INTOXICATED_NO_XI2").is_some() {
+            return Err("turned off by INTOXICATED_NO_XI2".into());
         }
         // SAFETY: literal sonames; handles are never closed. dlopen of an
         // already-loaded libX11 returns the existing handle.
@@ -400,8 +399,8 @@ impl Xi {
     ///
     /// **Only while the lock is held.** Raw events on the root window report
     /// the mouse whatever has focus, so a standing subscription would have
-    /// Cordial receiving the user's pointer movement across their whole
-    /// session -- ADR-028 calls that a privacy failure, not merely a bug.
+    /// the client receiving the user's pointer movement across their whole
+    /// session, which is a privacy failure, not merely a bug.
     /// Selecting on lock and deselecting on release means the server does not
     /// send them at all otherwise; `dispatch_generic` additionally drops any
     /// that were already in flight when the lock went.
@@ -497,11 +496,11 @@ fn raw_motion_axes(mask: &[u8], accelerated: &[f64], raw: &[f64]) -> ((f64, f64)
 /// on raw movement -- the shell sends "unlocked" for that.
 fn current_pointer_acceleration() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| matches!(std::env::var("CORDIAL_POINTER_ACCEL").as_deref(), Ok("always")))
+    *ON.get_or_init(|| matches!(std::env::var("INTOXICATED_POINTER_ACCEL").as_deref(), Ok("always")))
 }
 
 /// Which of the two deltas the camera gets: `accelerated` is
-/// `CORDIAL_POINTER_ACCEL` saying "always".
+/// `INTOXICATED_POINTER_ACCEL` saying "always".
 fn choose_camera_delta(accelerated: bool, acc: (f64, f64), raw: (f64, f64)) -> (f64, f64) {
     if accelerated {
         acc
@@ -589,7 +588,7 @@ pub struct HostWindow {
     pointer_lock: Mutex<PointerLockState>,
     fullscreen: AtomicBool,
     /// XInput2 when the server negotiated it, `None` for the warp fallback.
-    /// See [`Xi`] and ADR-028.
+    /// See [`Xi`].
     xi: Option<Xi>,
     /// Keyboard focus as the last *real* `FocusIn`/`FocusOut` left it: 0 not
     /// yet known, 1 focused, 2 not. See [`focus_change_is_real`] for which
@@ -636,7 +635,7 @@ fn track_held_key(held: &mut Vec<(i32, i32)>, down: bool, key: (i32, i32)) {
 ///
 /// The lock is an `XGrabPointer` confined to this window either way. Where the
 /// camera's movement comes from depends on the server: `XI_RawMotion` when
-/// XInput2 is there ([`Xi`], ADR-028), and otherwise the original mechanism --
+/// XInput2 is there ([`Xi`]), and otherwise the original mechanism --
 /// warp the pointer to a fixed centre and read each core `MotionNotify` as a
 /// distance from it.
 struct PointerLockState {
@@ -1141,7 +1140,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
         (w, (xlib.connection_number)(display), wm_protocols, wm_delete_window)
     };
 
-    // Once, on stdout, unconditionally: which of ADR-028's two mechanisms
+    // Once, on stdout, unconditionally: which of the two lock mechanisms
     // this session's camera runs on is the first thing a report about how the
     // mouse feels on X11 needs, and it differs by server, not by build.
     let xi = match Xi::init(&xlib, display) {
@@ -1153,7 +1152,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
                 if current_pointer_acceleration() {
                     "accelerated by the X server's pointer settings"
                 } else {
-                    "unaccelerated: CORDIAL_POINTER_ACCEL=unlocked"
+                    "unaccelerated: INTOXICATED_POINTER_ACCEL=unlocked"
                 },
             );
             Some(xi)
@@ -1162,7 +1161,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
             println!(
                 "[android] X11 pointer lock: no XInput2 ({why}); falling back to \
                  warp-to-centre, whose deltas the X server has already accelerated, \
-                 so CORDIAL_POINTER_ACCEL=unlocked cannot be honoured"
+                 so INTOXICATED_POINTER_ACCEL=unlocked cannot be honoured"
             );
             None
         }
@@ -1266,10 +1265,9 @@ const NOTIFY_INFERIOR: c_int = 2;
 /// (i3's `$mod` combinations are passive `XGrabKey`s), a media-key daemon, a
 /// global hotkey -- and the focused window is told so even though focus never
 /// moved: it is the same window before and after, and the keyboard comes back
-/// to it when the grab ends. `docs/analysis/x11-pointer-lock-review.md` traced
-/// the reported "media keys jerk the camera and spam right-click" to exactly
-/// this: each such key ungrabbed, warped the pointer across the screen,
-/// re-grabbed and warped again, and zeroed the button state with the right
+/// to it when the grab ends. The reported "media keys jerk the camera and spam
+/// right-click" was traced to exactly this: each such key ungrabbed, warped
+/// the pointer across the screen, re-grabbed and warped again, and zeroed the button state with the right
 /// button still down.
 ///
 /// `NotifyNormal` is an ordinary focus change. `NotifyWhileGrabbed` is a focus
@@ -1602,13 +1600,13 @@ impl HostWindow {
     /// straight after a camera button goes down, so a drag is captured before
     /// a fast pointer can leave the window rather than up to a pump later.
     ///
-    /// Still a separate function from Wayland's `sync_pointer_lock`, which
-    /// ADR-024 would rather it were not. The decision is now the same shape on
+    /// Still a separate function from Wayland's `sync_pointer_lock`, though
+    /// one would be better. The decision is now the same shape on
     /// both -- the engine's word, a camera drag, the forced override, a focus
     /// gate and no Escape latch -- and the motion source is now the same kind
     /// of thing (a pre/post-acceleration pair, from `XI_RawMotion` here and
-    /// `zwp_relative_pointer_v1` there), which is what ADR-028 said would make
-    /// sharing a real refactor rather than a wrapper. What still differs is
+    /// `zwp_relative_pointer_v1` there), which is what makes sharing a real
+    /// refactor rather than a wrapper. What still differs is
     /// everything around the decision: Wayland's right-drag latch, dialogs
     /// and constraint objects have no X11 counterpart yet, so the shared
     /// function is left for when they do rather than written around them.
@@ -1925,8 +1923,8 @@ pub fn current() -> Option<&'static HostWindow> {
 ///
 /// `requested` and `confirmed` are the same value here, and that is a fact
 /// about X11 rather than a shortcut: `XGrabPointer` either succeeds or returns
-/// an error synchronously, so there is no window in which Cordial has asked and
-/// the server has not yet answered. `motion` says which of ADR-028's two
+/// an error synchronously, so there is no window in which the client has asked
+/// and the server has not yet answered. `motion` says which of the two
 /// mechanisms this session runs on, and the `raw_*` counters are what tell a
 /// lock that is receiving raw events from one that is not -- which a
 /// screenshot cannot.
@@ -1970,7 +1968,7 @@ pub fn window_closed() -> bool {
     WINDOW_CLOSED.load(Ordering::Acquire)
 }
 
-/// `_NET_WM_BYPASS_COMPOSITOR`, only when `CORDIAL_COMPOSITOR_BYPASS=1`.
+/// `_NET_WM_BYPASS_COMPOSITOR`, only when `INTOXICATED_COMPOSITOR_BYPASS=1`.
 ///
 /// Opt-in because nothing about it has been measured here: it is a hint an
 /// Xorg compositor may use to unredirect a fullscreen window, and whether that
@@ -1981,7 +1979,7 @@ pub fn window_closed() -> bool {
 /// SAFETY: `display` and `window` must be live handles from `xlib`.
 unsafe fn set_compositor_bypass(xlib: &Xlib, display: Display, window: Window, on: bool) {
     static OPTED_IN: OnceLock<bool> = OnceLock::new();
-    if !*OPTED_IN.get_or_init(|| std::env::var("CORDIAL_COMPOSITOR_BYPASS").as_deref() == Ok("1")) {
+    if !*OPTED_IN.get_or_init(|| std::env::var("INTOXICATED_COMPOSITOR_BYPASS").as_deref() == Ok("1")) {
         return;
     }
     // SAFETY: `display` and `window` are live handles per this function's own
@@ -2820,7 +2818,7 @@ impl HostWindow {
             // rather than missing: on Android the `EditText` over the GL
             // surface handles these itself and the engine only ever sees text
             // arrive through `gametextinput`. On Wayland a `gtk::Text` is that
-            // editor; on X11 there is none (ADR-024), so this is. Before it was
+            // editor; on X11 there is none, so this is. Before it was
             // here, `XLookupString`'s control characters for Ctrl+A and Ctrl+C
             // reached `Edit::Insert`, which drops control characters, and the
             // shortcuts did nothing at all.

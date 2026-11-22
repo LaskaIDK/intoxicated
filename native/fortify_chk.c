@@ -1,9 +1,9 @@
 // fortify_chk.c — FORTIFY_SOURCE (_chk) wrappers glibc/bionic provide and
 // FreeBSD's libc does not. Roblox's libroblox.so imports these; on Linux
-// Cordial borrows them from the host glibc, but FreeBSD has no such symbols.
+// The runtime used to borrow them from the host glibc, but FreeBSD has no such symbols.
 //
 // Each forwards to the unchecked libc routine and treats the object-size bound
-// as advisory (the same bargain Cordial's existing write_chk/poll_chk strike).
+// as advisory (the same bargain the existing write_chk/poll_chk strike).
 // Whole file compiles to nothing off FreeBSD.
 #if defined(__FreeBSD__)
 

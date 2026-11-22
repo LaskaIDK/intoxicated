@@ -44,7 +44,7 @@
 //! and traced, so a non-zero count after joining a game is the thing to
 //! report.
 //!
-//! **Not ADR-001 hooking.** Every call here is one the engine makes through a
+//! **Not in-process hooking.** Every call here is one the engine makes through a
 //! function pointer this runtime handed it, answered at that boundary -- the
 //! same as the surface translation in `vulkan.rs`. Nothing reads or writes the
 //! engine's code.

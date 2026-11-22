@@ -4,10 +4,10 @@
 ///
 /// The version is the workspace's Cargo version. The commit is stamped by
 /// `build.rs` from git (with `-dirty` for a tree with uncommitted changes),
-/// or from `CORDIAL_GIT_SHA` when a packager builds without a `.git`; with
+/// or from `INTOXICATED_GIT_SHA` when a packager builds without a `.git`; with
 /// neither, the bracket is left off.
 pub fn title() -> String {
-    match option_env!("CORDIAL_GIT_SHA") {
+    match option_env!("INTOXICATED_GIT_SHA") {
         Some(sha) => format!("Intoxicated {} ({sha})", env!("CARGO_PKG_VERSION")),
         None => format!("Intoxicated {}", env!("CARGO_PKG_VERSION")),
     }

@@ -30,21 +30,89 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Where profiles live: `$XDG_DATA_HOME/cordial/profiles`, else
-/// `~/.local/share/cordial/profiles`. `CORDIAL_PROFILE_ROOT` replaces the
-/// whole path, which is what the unit tests use.
+/// Where profiles live: `$XDG_DATA_HOME/intoxicated/profiles`, else
+/// `~/.local/share/intoxicated/profiles`. `INTOXICATED_PROFILE_ROOT` replaces
+/// the whole path, which is what the unit tests use.
 pub fn root() -> PathBuf {
-    if let Some(root) = std::env::var_os("CORDIAL_PROFILE_ROOT") {
+    if let Some(root) = std::env::var_os("INTOXICATED_PROFILE_ROOT") {
         return PathBuf::from(root);
     }
-    let data = match std::env::var_os("XDG_DATA_HOME") {
+    data_home().join("intoxicated/profiles")
+}
+
+/// `$XDG_DATA_HOME`, else `~/.local/share`.
+fn data_home() -> PathBuf {
+    match std::env::var_os("XDG_DATA_HOME") {
         Some(d) => PathBuf::from(d),
         None => match std::env::var_os("HOME") {
             Some(h) => PathBuf::from(h).join(".local/share"),
             None => std::env::temp_dir(),
         },
-    };
-    data.join("cordial/profiles")
+    }
+}
+
+/// The profile root before the rename, `$XDG_DATA_HOME/cordial/profiles`.
+fn renamed_root() -> PathBuf {
+    data_home().join("cordial/profiles")
+}
+
+/// Move the profiles from the pre-rename root to [`root`], once.
+///
+/// Runs only when the old root exists and the new one does not, so it never
+/// merges two roots or overwrites a profile that is already in use. Only the
+/// `profiles` directory moves; the rest of `$XDG_DATA_HOME/cordial` is left
+/// where it is. Refuses, and leaves everything in place, while another client
+/// holds the lock of any profile under the old root: moving a profile out from
+/// under a running client would split its session across two directories.
+/// Does nothing when `INTOXICATED_PROFILE_ROOT` names the root explicitly.
+pub fn migrate_renamed_root() -> Result<Option<PathBuf>, String> {
+    if std::env::var_os("INTOXICATED_PROFILE_ROOT").is_some() {
+        return Ok(None);
+    }
+    migrate_root(&renamed_root(), &root())
+}
+
+fn migrate_root(old: &Path, new: &Path) -> Result<Option<PathBuf>, String> {
+    if !old.is_dir() || new.exists() {
+        return Ok(None);
+    }
+    // Held until the rename is done. A claim follows the open file, so it
+    // stays valid when its directory moves.
+    let mut held = Vec::new();
+    for entry in std::fs::read_dir(old).map_err(|e| format!("{}: {e}", old.display()))? {
+        let Ok(entry) = entry else { continue };
+        let dir = entry.path();
+        if !dir.join(".lock").is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match crate::profile_lock::claim(&name, &dir) {
+            Ok(claim) => held.push(claim),
+            Err(e) => {
+                return Err(format!(
+                    "the profiles in {} have to move to {}, but {e}",
+                    old.display(),
+                    new.display()
+                ))
+            }
+        }
+    }
+    if let Some(parent) = new.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    match std::fs::rename(old, new) {
+        Ok(()) => {
+            println!("  profiles: moved {} to {}", old.display(), new.display());
+            Ok(Some(new.to_path_buf()))
+        }
+        // A cross-device rename is the plausible failure. The old root is
+        // untouched, and starting on an empty new one would read as a logout.
+        Err(e) => Err(format!(
+            "could not move the profiles in {} to {} ({e}); move the directory by hand",
+            old.display(),
+            new.display()
+        )),
+    }
 }
 
 /// The profile an instance runs when it was told nothing else.
@@ -161,11 +229,7 @@ fn restrict_to_owner(path: &Path) {
 /// clobber a profile someone has already used.
 
 pub fn migrate_legacy_layout() -> Option<PathBuf> {
-    let legacy = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("cordial/instances/default");
+    let legacy = data_home().join("cordial/instances/default");
     let target = root().join("default");
     if !legacy.is_dir() || target.exists() {
         return None;
@@ -203,7 +267,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// `CORDIAL_PROFILE_ROOT` is process-wide and cargo runs tests in parallel
+    /// `INTOXICATED_PROFILE_ROOT` is process-wide and cargo runs tests in parallel
     /// threads of one process, so two tests pointing it at different scratch
     /// directories will interleave and read each other's. They passed anyway on
     /// the first run, which is exactly how a one-in-three flake gets committed —
@@ -212,10 +276,10 @@ mod tests {
 
     fn scratch(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
         let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let p = std::env::temp_dir().join(format!("cordial-profile-test-{tag}"));
+        let p = std::env::temp_dir().join(format!("intoxicated-profile-test-{tag}"));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
-        std::env::set_var("CORDIAL_PROFILE_ROOT", &p);
+        std::env::set_var("INTOXICATED_PROFILE_ROOT", &p);
         (p, guard)
     }
 
@@ -273,5 +337,66 @@ mod tests {
         let refused = set_active(dir("main").unwrap());
         assert!(refused.is_err(), "a second, different profile must be refused");
         assert_eq!(active(), chosen, "and the first answer must still stand");
+    }
+
+    fn migration_scratch(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("intoxicated-rename-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let old = base.join("cordial/profiles");
+        let new = base.join("intoxicated/profiles");
+        std::fs::create_dir_all(old.join("default")).unwrap();
+        std::fs::write(old.join("default/cookies"), b"session").unwrap();
+        std::fs::write(old.join("default/.lock"), b"").unwrap();
+        (base, old, new)
+    }
+
+    #[test]
+    fn the_old_root_moves_once_and_never_over_a_new_one() {
+        let (base, old, new) = migration_scratch("once");
+        assert_eq!(migrate_root(&old, &new).unwrap(), Some(new.clone()));
+        assert!(!old.exists(), "the old root must be gone after the move");
+        assert_eq!(std::fs::read(new.join("default/cookies")).unwrap(), b"session");
+        // Nothing left to move, so the second launch does nothing.
+        assert_eq!(migrate_root(&old, &new).unwrap(), None);
+        // An old root that reappears beside a new one is left alone.
+        std::fs::create_dir_all(old.join("default")).unwrap();
+        std::fs::write(old.join("default/cookies"), b"stale").unwrap();
+        assert_eq!(migrate_root(&old, &new).unwrap(), None);
+        assert_eq!(std::fs::read(new.join("default/cookies")).unwrap(), b"session");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_profile_open_in_another_client_is_not_moved() {
+        let (base, old, new) = migration_scratch("busy");
+        // lockf(1) holds an flock on the file, as a running client does.
+        let Ok(mut child) = std::process::Command::new("lockf")
+            .arg("-k")
+            .arg(old.join("default/.lock"))
+            .args(["sleep", "30"])
+            .spawn()
+        else {
+            eprintln!("skipping: no lockf(1)");
+            return;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let refused = loop {
+            match crate::profile_lock::claim("default", &old.join("default")) {
+                Err(_) => break true,
+                Ok(c) if std::time::Instant::now() < deadline => {
+                    drop(c);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Ok(_) => break false,
+            }
+        };
+        let outcome = migrate_root(&old, &new);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(refused, "lockf never took the lock");
+        let err = outcome.expect_err("a held profile must stop the move");
+        assert!(err.contains("already open"), "{err}");
+        assert!(old.join("default/cookies").is_file() && !new.exists(), "nothing may move");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

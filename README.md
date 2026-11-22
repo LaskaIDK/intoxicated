@@ -117,7 +117,12 @@ Intoxicated does **not** ship Roblox and never will. When no build is present th
 launcher fetches the official Android x86-64 build (about 240 MB) from APKPure, a
 third-party mirror, and **refuses anything not signed by Roblox's own
 certificate**, so a tampered download is caught rather than trusted. It keeps it
-in `~/.cache/cordial-apk-new` and fetches it again if that is ever cleared.
+in `~/.cache/intoxicated/apk` and fetches it again if that is ever cleared.
+
+Your sign-in, settings and Roblox's own storage live in the profile,
+`~/.local/share/intoxicated/profiles/default`. Earlier versions kept the build
+in `~/.cache/cordial-apk-new` and the profile under `~/.cache/cordial-agent-play`;
+the launcher moves both to the new places on its first run.
 
 The launcher also keeps two flags in your profile's `flags.json`, adding each
 only if it is missing so a value you set by hand wins:

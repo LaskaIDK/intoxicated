@@ -81,7 +81,7 @@ void trace(const char* call, const char* path, const char* result) {
     // threads, and a single interleaved log invites reading two unrelated calls
     // as cause and effect.
     std::fprintf(stderr, "[paths] tid=%ld %s(\"%s\") = %s\n",
-                 cordial_gettid(), call, path ? path : "(null)", result);
+                 intoxicated_gettid(), call, path ? path : "(null)", result);
 }
 
 void trace_i(const char* call, const char* path, long r) {
@@ -109,7 +109,7 @@ const char* remap(const char* path, char* buf, size_t n) {
     // layout lives under linprocfs at /compat/linux/proc. Redirect there so the
     // engine reads the real Linux-format data it was written against. That is the
     // whole justification: this serves linprocfs as it is, and must never be
-    // shaped to satisfy an integrity check (ADR-001).
+    // shaped to satisfy an integrity check.
     // Independent of g_root: /proc redirection is not tied to the /system root.
     if (std::strncmp(path, "/proc", 5) == 0 && (path[5] == '/' || path[5] == '\0')) {
         // `path + 5` keeps the separator: "/proc/self/maps" -> ".../proc/self/maps".
@@ -142,16 +142,16 @@ const char* remap(const char* path, char* buf, size_t n) {
 #if defined(__FreeBSD__)
 /// Binaries a genuine, non-rooted Android device never ships, but the FreeBSD
 /// host does — most notably `/usr/bin/su`. The engine's Android anti-cheat runs a
-/// root check that probes for exactly these, and because cordial otherwise lets
+/// root check that probes for exactly these, and because the runtime otherwise lets
 /// the engine see the host filesystem, the check *found* `/usr/bin/su` and the
 /// server disconnected with reason 304 (`DisconnectAndroidAnticheatKick`,
 /// "missing or corrupted files"; confirmed by RE: the finding's own detail string
 /// read `Found Rel File: /usr/bin/su`). Declining to export these host binaries
-/// to the engine is not ADR-001's forbidden "shape /proc to pass a check" — it is
-/// correcting cordial's filesystem view so a path that cannot exist on the device
+/// to the engine is not the forbidden "shape /proc to pass a check": it is
+/// correcting the runtime's filesystem view so a path that cannot exist on the device
 /// it claims to be does not exist. Matched by basename so every probe path for a
 /// tool (e.g. /usr/bin/su, /sbin/su, /system/xbin/su) reads as absent, while the
-/// shared libraries cordial legitimately dlopen()s (never named after these
+/// shared libraries the runtime legitimately dlopen()s (never named after these
 /// tools) are untouched.
 static bool android_absent_file(const char* path) {
     if (!path) {
@@ -284,7 +284,7 @@ static const char* strip_compat_prefix(const char* path);
 // FreeBSD's own `kern.proc` sysctls and `elf_aux_info`, so the port needs no
 // /compat/linux mount at all. This is NOT faking a process list: it reports the
 // same real processes linprocfs would, so the anticheat's scan sees exactly what
-// it saw before and behaves identically. Gated on CORDIAL_FAKE_PROC, and kept
+// it saw before and behaves identically. Gated on INTOXICATED_FAKE_PROC, and kept
 // entirely off the real-directory path RbxStorage's content cache walks -- that
 // path (the one the 304 dirent bug lived on) is untouched; a synthetic dir is a
 // distinct, registered object `s_readdir`/`s_closedir` recognise by pointer.
@@ -298,7 +298,7 @@ static std::unordered_set<SynthDir*> g_synthdirs;
 
 // Every live PID, via KERN_PROC_PROC (processes, not threads). Empty on failure,
 // which leaves the scan with nothing to walk rather than a wrong answer.
-static std::vector<int> cordial_enumerate_pids() {
+static std::vector<int> intoxicated_enumerate_pids() {
     std::vector<int> pids;
     int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC};
     size_t len = 0;
@@ -323,7 +323,7 @@ static std::vector<int> cordial_enumerate_pids() {
 // A pid's argv as the Linux /proc/<pid>/cmdline blob: NUL-separated, so it must
 // carry a length rather than ride a strlen path. Written into `out`, returns the
 // byte count (0 on failure or a kernel thread with no argv).
-static size_t cordial_proc_cmdline(int pid, char* out, size_t cap) {
+static size_t intoxicated_proc_cmdline(int pid, char* out, size_t cap) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ARGS, pid};
     size_t len = cap;
     if (sysctl(mib, 4, out, &len, nullptr, 0) != 0) {
@@ -336,7 +336,7 @@ static size_t cordial_proc_cmdline(int pid, char* out, size_t cap) {
 // built from the values FreeBSD exposes. bionic already took its real auxv off
 // the stack at exec; this secondary /proc read just needs plausible, valid
 // entries. Written into `out`, returns the byte count.
-static size_t cordial_proc_auxv(char* out, size_t cap) {
+static size_t intoxicated_proc_auxv(char* out, size_t cap) {
     struct Aux { uint64_t type, val; };
     static unsigned char at_random[16] = {0};
     if (at_random[0] == 0 && at_random[15] == 0) {
@@ -378,13 +378,13 @@ static size_t cordial_proc_auxv(char* out, size_t cap) {
 // cannot ride the strlen path the text synth uses. Non-negative return means
 // handled. Thread-local buffer: the engine reads these serially per thread.
 static const char* synth_proc_bin(const char* path, size_t* out_len) {
-    if (path == nullptr || std::getenv("CORDIAL_FAKE_PROC") == nullptr) {
+    if (path == nullptr || std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
     path = strip_compat_prefix(path);
     static thread_local char buf[8192];
     if (std::strcmp(path, "/proc/self/auxv") == 0) {
-        *out_len = cordial_proc_auxv(buf, sizeof buf);
+        *out_len = intoxicated_proc_auxv(buf, sizeof buf);
         return buf;
     }
     // /proc/<pid>/cmdline, but not self/0 (those stay the Android package name
@@ -397,7 +397,7 @@ static const char* synth_proc_bin(const char* path, size_t* out_len) {
         if (*p >= '1' && *p <= '9') {  // a real numeric pid, not "self" or "0"
             for (; *p >= '0' && *p <= '9'; ++p) pid = pid * 10 + (*p - '0');
             if (std::strcmp(p, "/cmdline") == 0 && pid > 0) {
-                *out_len = cordial_proc_cmdline(pid, buf, sizeof buf);
+                *out_len = intoxicated_proc_cmdline(pid, buf, sizeof buf);
                 return buf;
             }
         }
@@ -407,7 +407,7 @@ static const char* synth_proc_bin(const char* path, size_t* out_len) {
 
 // A synthetic DIR for /proc and /proc/self/fd, or nullptr for anything else.
 static DIR* synth_opendir(const char* path) {
-    if (path == nullptr || std::getenv("CORDIAL_FAKE_PROC") == nullptr) {
+    if (path == nullptr || std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
     const char* p = strip_compat_prefix(path);
@@ -418,7 +418,7 @@ static DIR* synth_opendir(const char* path) {
         sd->entries.push_back({"..", DT_DIR});
         sd->entries.push_back({"self", DT_LNK});
         char num[16];
-        for (int pid : cordial_enumerate_pids()) {
+        for (int pid : intoxicated_enumerate_pids()) {
             std::snprintf(num, sizeof num, "%d", pid);
             sd->entries.push_back({num, DT_DIR});
         }
@@ -594,7 +594,7 @@ char* s_realpath(const char* path, char* resolved) {
 // they get the same answer for the same reason: on FreeBSD the host allocator
 // is jemalloc, which the engine's statically linked mimalloc knows no more
 // about than it knew about glibc's, and libroblox.so imports no `malloc` or
-// `free` and exports none either -- so there is no block Cordial could obtain
+// `free` and exports none either -- so there is no block the runtime could obtain
 // that the engine's `free` would accept, and refusing is the only answer that
 // is both safe and true. Both used to fall through `symtab.rs`'s Generic path
 // straight to libc.so.7.
@@ -614,7 +614,7 @@ char* s_realpath(const char* path, char* resolved) {
 // A caveat that matters if this file's table ever serves more than one guest
 // library: the bundled libbacktrace-native.so and librenderscript-toolkit.so
 // also import `vasprintf`, and unlike libroblox.so they import `free` too, so
-// for them the host's answer would be correct. Cordial loads only libroblox.so
+// for them the host's answer would be correct. The runtime loads only libroblox.so
 // today, so the refusal reaches nothing else.
 std::atomic<bool> g_getcwd_refusal_said{false};
 std::atomic<bool> g_vasprintf_refusal_said{false};
@@ -701,24 +701,24 @@ static const char* strip_compat_prefix(const char* path) {
     return path;
 }
 
-/// A synthetic Android `/proc/self/mounts`, served ONLY when `CORDIAL_FAKE_PROC`
+/// A synthetic Android `/proc/self/mounts`, served ONLY when `INTOXICATED_FAKE_PROC`
 /// is set. The engine's anti-tamper reads `/proc/self/mounts` (confirmed by
 /// `CORDIAL_TRACE_PATHS`), and the real FreeBSD ZFS mount table -- `zroot/ROOT
 /// ... zfs`, `/dev/gpt/efiboot0 vfat` -- is a plain "this is not Android" tell
 /// that no `ro.product.*` / `Build.*` value can hide, because it is the mount
 /// table, not a device string. This deliberately shapes `/proc` to satisfy that
-/// read, which `remap()` above rules out under ADR-001 -- hence the env gate: it
+/// read, which `remap()` above rules out -- hence the env gate: it
 /// is off by default and the honest passthrough stays the default.
 static const char* synth_proc_content(const char* path) {
-    if (std::getenv("CORDIAL_FAKE_PROC") == nullptr) {
+    if (std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
     path = strip_compat_prefix(path);
     // The process cmdline. On Android a Roblox process's cmdline is its package
-    // name, "com.roblox.client"; cordial's real cmdline is "cordial-run ...",
+    // name, "com.roblox.client"; the client's real cmdline is "cordial-run ...",
     // and the engine reads /proc/<pid>/cmdline (seen in CORDIAL_TRACE_PATHS as
     // /proc/0/cmdline and /proc/self/cmdline). An anti-tamper that checks "is my
-    // process the Roblox package?" fails on the cordial name. Serve the package
+    // process the Roblox package?" fails on the binary's name. Serve the package
     // name instead. (Single arg, no trailing NUL: the reader uses the byte count
     // fread returns, then takes the basename — no '/', so it sees the package.)
     if (std::strcmp(path, "/proc/self/cmdline") == 0 ||
@@ -759,7 +759,7 @@ static const char* synth_proc_content(const char* path) {
     // bind named UNIX sockets); FreeBSD has no `/proc/net/unix`, so the real read
     // returns null and the scan cannot run -- which reads as "cannot verify this
     // client is clean". Serve a plausible, exploit-free Android socket table so
-    // the scan completes and finds nothing. Same env gate / ADR-001 override.
+    // the scan completes and finds nothing. Same env gate and the same exception.
     if (std::strcmp(path, "/proc/net/unix") == 0) {
         return
             "Num       RefCount Protocol Flags    Type St Inode Path\n"
@@ -930,12 +930,12 @@ static const char* synth_proc_content(const char* path) {
 #endif
 
 #if defined(__FreeBSD__)
-/// Android-ise `/proc/self/maps`, served only under `CORDIAL_FAKE_PROC`. The
+/// Android-ise `/proc/self/maps`, served only under `INTOXICATED_FAKE_PROC`. The
 /// engine reads its own memory map, and the real one names `/compat/linux/usr/
 /// lib64/libc.so`, the raw-mmap'd `libroblox.so` from `~/.cache`, and the
 /// `cordial-run` binary -- every line a "not Android" tell. This reads the real
 /// map and rewrites only the path column, keeping every address, so anything that
-/// cross-checks an address against the map still matches. Same ADR-001 override
+/// cross-checks an address against the map still matches. The same exception
 /// as the mount fake; same env gate.
 /// Synthetic Android sysfs for the CPU-frequency and battery nodes the engine
 /// polls. FreeBSD has no `/sys`, so every one of these reads returns null — and
@@ -944,10 +944,10 @@ static const char* synth_proc_content(const char* path) {
 /// topology and battery are all unreadable: a tell no `ro.product.*` value can
 /// cover, and the mirror of the `/proc/self/mounts` case. Under Linuxulator the
 /// same binary reads a real linsysfs; native FreeBSD gets nothing. Served only
-/// under `CORDIAL_FAKE_PROC`, same env gate / ADR-001 override as the /proc fakes.
-/// Values model a 16-core x86_64 Android device (what Cordial reports elsewhere).
+/// under `INTOXICATED_FAKE_PROC`, the same env gate and exception as the /proc fakes.
+/// Values model a 16-core x86_64 Android device (what the client reports elsewhere).
 static const char* synth_sys_content(const char* path) {
-    if (path == nullptr || std::getenv("CORDIAL_FAKE_PROC") == nullptr) {
+    if (path == nullptr || std::getenv("INTOXICATED_FAKE_PROC") == nullptr) {
         return nullptr;
     }
     path = strip_compat_prefix(path);
@@ -991,18 +991,18 @@ static const char* synth_sys_content(const char* path) {
 
 /// What the maps rewrite matches, computed once rather than per line. The
 /// `--lib-dir` and `--apk` this process was started with arrive through
-/// `cordial_set_maps_sources` before the engine loads; a maps read before that
+/// `intoxicated_set_maps_sources` before the engine loads; a maps read before that
 /// (or from a caller that never sets them) gets the launcher's layout under
 /// HOME, which is what the hardcoded `/home/pascal/...` rules used to spell.
 static std::mutex g_maps_mutex;
 static std::string g_maps_lib_dir;
 static std::string g_maps_apk;
-static cordial::maps::Sources* g_maps_sources = nullptr;
+static intoxicated::maps::Sources* g_maps_sources = nullptr;
 
-static cordial::maps::Sources maps_sources() {
+static intoxicated::maps::Sources maps_sources() {
     std::lock_guard<std::mutex> lock(g_maps_mutex);
     if (!g_maps_sources) {
-        g_maps_sources = new cordial::maps::Sources(cordial::maps::sources_for_this_process(
+        g_maps_sources = new intoxicated::maps::Sources(intoxicated::maps::sources_for_this_process(
             g_maps_lib_dir.c_str(), g_maps_apk.c_str()));
     }
     return *g_maps_sources;
@@ -1014,11 +1014,11 @@ static std::string build_synth_maps(const char* real) {
     if (!src) {
         return out;
     }
-    const cordial::maps::Sources sources = maps_sources();
+    const intoxicated::maps::Sources sources = maps_sources();
     out.reserve(1 << 16);
     char line[1024];
     while (std::fgets(line, sizeof line, src)) {
-        out += cordial::maps::rewrite_line(line, sources);
+        out += intoxicated::maps::rewrite_line(line, sources);
     }
     ::fclose(src);
     return out;
@@ -1026,8 +1026,8 @@ static std::string build_synth_maps(const char* real) {
 
 static FILE* synth_maps(const char* real) {
     std::string out = build_synth_maps(real);
-    if (std::getenv("CORDIAL_DUMP_SYNTHMAPS")) {
-        if (FILE* d = ::fopen("/tmp/cordial_synthmaps.txt", "w")) {
+    if (std::getenv("INTOXICATED_DUMP_SYNTHMAPS")) {
+        if (FILE* d = ::fopen("/tmp/intoxicated_synthmaps.txt", "w")) {
             ::fwrite(out.data(), 1, out.size(), d);
             ::fclose(d);
         }
@@ -1054,7 +1054,7 @@ static FILE* synth_maps(const char* real) {
 /// Android" tell intact. An anonymous temp file (created, then unlinked, so it
 /// never appears in the tree) gives a real fd the reader can `read()`/`lseek()`.
 static int fd_from_bytes(const char* data, size_t len) {
-    char tmpl[] = "/tmp/cordial_synthproc_XXXXXX";
+    char tmpl[] = "/tmp/intoxicated_synthproc_XXXXXX";
     int fd = ::mkstemp(tmpl);
     if (fd < 0) {
         return -1;
@@ -1086,8 +1086,8 @@ static int fd_from_bytes(const char* data, size_t len) {
 // openat and fstatfs()es the fd precisely to check it is really on procfs. A
 // mismatch reads as "/proc was replaced" -> tamper -> 304. Tag every synth fd
 // with the magic it must report, and answer fstatfs()/statfs() from the tag.
-#define CORDIAL_PROC_SUPER_MAGIC 0x9fa0UL
-#define CORDIAL_SYSFS_MAGIC      0x62656572UL
+#define INTOXICATED_PROC_SUPER_MAGIC 0x9fa0UL
+#define INTOXICATED_SYSFS_MAGIC      0x62656572UL
 
 static std::mutex g_synthfd_mu;
 static std::unordered_map<int, unsigned long>& synthfd_map() {
@@ -1105,7 +1105,7 @@ static void synthfd_forget(int fd) {
     synthfd_map().erase(fd);
 }
 // 1 + *magic if `fd` is a tagged synth fd; 0 otherwise.
-extern "C" int cordial_synth_fd_magic(int fd, unsigned long* magic) {
+extern "C" int intoxicated_synth_fd_magic(int fd, unsigned long* magic) {
     std::lock_guard<std::mutex> lk(g_synthfd_mu);
     auto it = synthfd_map().find(fd);
     if (it == synthfd_map().end()) return 0;
@@ -1123,28 +1123,28 @@ static int try_synth_fd(const char* path, int host_flags) {
         size_t blen = 0;
         if (const char* bsynth = synth_proc_bin(path, &blen)) {
             int fd = fd_from_bytes(bsynth, blen);
-            synthfd_tag(fd, CORDIAL_PROC_SUPER_MAGIC);
+            synthfd_tag(fd, INTOXICATED_PROC_SUPER_MAGIC);
             return fd;
         }
     }
     if (const char* synth = synth_proc_content(path)) {
         int fd = fd_from_bytes(synth, std::strlen(synth));
-        synthfd_tag(fd, CORDIAL_PROC_SUPER_MAGIC);
+        synthfd_tag(fd, INTOXICATED_PROC_SUPER_MAGIC);
         return fd;
     }
     if (const char* ssynth = synth_sys_content(path)) {
         int fd = fd_from_bytes(ssynth, std::strlen(ssynth));
-        synthfd_tag(fd, CORDIAL_SYSFS_MAGIC);
+        synthfd_tag(fd, INTOXICATED_SYSFS_MAGIC);
         return fd;
     }
-    if (std::getenv("CORDIAL_FAKE_PROC") != nullptr &&
+    if (std::getenv("INTOXICATED_FAKE_PROC") != nullptr &&
         std::strcmp(strip_compat_prefix(path), "/proc/self/maps") == 0) {
         char _mb[PATH_MAX];
         const char* mreal = remap(strip_compat_prefix(path), _mb, sizeof _mb);
         std::string m = build_synth_maps(mreal ? mreal : path);
         if (!m.empty()) {
             int fd = fd_from_bytes(m.data(), m.size());
-            synthfd_tag(fd, CORDIAL_PROC_SUPER_MAGIC);
+            synthfd_tag(fd, INTOXICATED_PROC_SUPER_MAGIC);
             return fd;
         }
     }
@@ -1155,7 +1155,7 @@ static int try_synth_fd(const char* path, int host_flags) {
 // sees procfs/sysfs, or for a real fd from the host statfs with an ext4 magic (a
 // genuine /data value, never ZFS). Shared by the libc `fstatfs`/`statfs` shims and
 // the raw-syscall trap so both paths agree.
-extern "C" int cordial_fill_linux_statfs(unsigned long magic, const struct ::statfs* host,
+extern "C" int intoxicated_fill_linux_statfs(unsigned long magic, const struct ::statfs* host,
                                          void* out120) {
     unsigned long* o = static_cast<unsigned long*>(out120);
     std::memset(o, 0, 120);
@@ -1175,31 +1175,31 @@ extern "C" int cordial_fill_linux_statfs(unsigned long magic, const struct ::sta
 
 int s_fstatfs(int fd, void* out) {
     unsigned long magic = 0;
-    if (cordial_synth_fd_magic(fd, &magic)) {
-        return cordial_fill_linux_statfs(magic, nullptr, out);
+    if (intoxicated_synth_fd_magic(fd, &magic)) {
+        return intoxicated_fill_linux_statfs(magic, nullptr, out);
     }
     struct ::statfs host{};
     if (::fstatfs(fd, &host) != 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return -1;
     }
-    return cordial_fill_linux_statfs(0xEF53UL, &host, out);  // EXT4_SUPER_MAGIC
+    return intoxicated_fill_linux_statfs(0xEF53UL, &host, out);  // EXT4_SUPER_MAGIC
 }
 
 int s_statfs(const char* path, void* out) {
     const char* sp = strip_compat_prefix(path);
     if (std::strncmp(sp, "/proc", 5) == 0)
-        return cordial_fill_linux_statfs(CORDIAL_PROC_SUPER_MAGIC, nullptr, out);
+        return intoxicated_fill_linux_statfs(INTOXICATED_PROC_SUPER_MAGIC, nullptr, out);
     if (std::strncmp(sp, "/sys", 4) == 0)
-        return cordial_fill_linux_statfs(CORDIAL_SYSFS_MAGIC, nullptr, out);
+        return intoxicated_fill_linux_statfs(INTOXICATED_SYSFS_MAGIC, nullptr, out);
     char _b[PATH_MAX];
     const char* real = remap(sp, _b, sizeof _b);
     struct ::statfs host{};
     if (::statfs(real ? real : path, &host) != 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return -1;
     }
-    return cordial_fill_linux_statfs(0xEF53UL, &host, out);
+    return intoxicated_fill_linux_statfs(0xEF53UL, &host, out);
 }
 
 // Close shim: drop any synth-fd tag so a later reuse of the fd number does not
@@ -1212,7 +1212,7 @@ int s_close(int fd) {
     synthfd_forget(fd);
     const int r = ::close(fd);
     if (r < 0)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
     return r;
 }
 #endif
@@ -1235,7 +1235,7 @@ FILE* s_fopen(const char* path, const char* mode) {
         trace("fopen", path, "synth-sys");
         return ::fmemopen(const_cast<char*>(ssynth), std::strlen(ssynth), "r");
     }
-    if (std::getenv("CORDIAL_FAKE_PROC") != nullptr &&
+    if (std::getenv("INTOXICATED_FAKE_PROC") != nullptr &&
         std::strcmp(strip_compat_prefix(path), "/proc/self/maps") == 0) {
         char _mb[PATH_MAX];
         const char* mreal = remap(strip_compat_prefix(path), _mb, sizeof _mb);
@@ -1265,7 +1265,7 @@ int s_open(const char* path, int flags, ...) {
     ANDROID_HIDE(path, -1);
     unsigned mode = 0;
 #if defined(__FreeBSD__)
-    const bool has_mode = cordial_fbsd_open_takes_mode(flags) != 0;
+    const bool has_mode = intoxicated_fbsd_open_takes_mode(flags) != 0;
 #else
     const bool has_mode = (flags & (O_CREAT | O_TMPFILE)) != 0;
 #endif
@@ -1277,7 +1277,7 @@ int s_open(const char* path, int flags, ...) {
     }
 #if defined(__FreeBSD__)
     int host_flags;
-    if (cordial_fbsd_open_flags(flags, &host_flags) != 0) {
+    if (intoxicated_fbsd_open_flags(flags, &host_flags) != 0) {
         trace_i("open", path, -1);
         return -1;
     }
@@ -1299,7 +1299,7 @@ int s_open(const char* path, int flags, ...) {
     int r = ::open(real, flags, mode);
 #if defined(__FreeBSD__)
     if (r < 0)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
 #endif
     trace_i("open", real, r);
     return r;
@@ -1373,14 +1373,14 @@ int s_statvfs(const char* path, bionic_statvfs* out) {
 // /system remap, the Linux->FreeBSD flag translation and the bionic `struct stat`
 // layout); a real directory fd (rare here) falls through to the host after the
 // same hide + remap.
-#ifndef CORDIAL_AT_FDCWD
-#define CORDIAL_AT_FDCWD (-100) // identical on Linux and FreeBSD
+#ifndef INTOXICATED_AT_FDCWD
+#define INTOXICATED_AT_FDCWD (-100) // identical on Linux and FreeBSD
 #endif
 int s_openat(int dirfd, const char* path, int flags, ...) {
     ANDROID_HIDE(path, -1);
     unsigned mode = 0;
 #if defined(__FreeBSD__)
-    const bool has_mode = cordial_fbsd_open_takes_mode(flags) != 0;
+    const bool has_mode = intoxicated_fbsd_open_takes_mode(flags) != 0;
 #else
     const bool has_mode = (flags & (O_CREAT | O_TMPFILE)) != 0;
 #endif
@@ -1390,12 +1390,12 @@ int s_openat(int dirfd, const char* path, int flags, ...) {
         mode = va_arg(ap, unsigned);
         va_end(ap);
     }
-    if (dirfd == CORDIAL_AT_FDCWD) {
+    if (dirfd == INTOXICATED_AT_FDCWD) {
         return has_mode ? s_open(path, flags, mode) : s_open(path, flags);
     }
 #if defined(__FreeBSD__)
     int host_flags;
-    if (cordial_fbsd_open_flags(flags, &host_flags) != 0) {
+    if (intoxicated_fbsd_open_flags(flags, &host_flags) != 0) {
         return -1;
     }
     flags = host_flags;
@@ -1418,7 +1418,7 @@ int s_openat(int dirfd, const char* path, int flags, ...) {
     // symbol table; without it a caller that reads the errno slot directly
     // (a hoisted `__errno()`) sees FreeBSD numbers, ENAMETOOLONG as 63 not 36.
     if (r < 0)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
 #endif
     trace_i("openat", real, r);
     return r;
@@ -1426,7 +1426,7 @@ int s_openat(int dirfd, const char* path, int flags, ...) {
 
 int s_faccessat(int dirfd, const char* path, int mode, int flags) {
     ANDROID_HIDE(path, -1);
-    if (dirfd == CORDIAL_AT_FDCWD) {
+    if (dirfd == INTOXICATED_AT_FDCWD) {
         return s_access(path, mode);
     }
     REMAP(path);
@@ -1437,17 +1437,17 @@ int s_faccessat(int dirfd, const char* path, int mode, int flags) {
 
 #if defined(__FreeBSD__)
 // Linux AT_SYMLINK_NOFOLLOW is 0x100; the engine passes Linux flag values.
-#define CORDIAL_LX_AT_SYMLINK_NOFOLLOW 0x100
+#define INTOXICATED_LX_AT_SYMLINK_NOFOLLOW 0x100
 int s_fstatat(int dirfd, const char* path, void* out, int flags) {
     ANDROID_HIDE(path, -1);
-    if (dirfd == CORDIAL_AT_FDCWD) {
-        return (flags & CORDIAL_LX_AT_SYMLINK_NOFOLLOW) ? s_lstat(path, out)
+    if (dirfd == INTOXICATED_AT_FDCWD) {
+        return (flags & INTOXICATED_LX_AT_SYMLINK_NOFOLLOW) ? s_lstat(path, out)
                                                         : s_stat(path, out);
     }
     REMAP(path);
     struct stat native;
     int r = ::fstatat(dirfd, real, &native,
-                      (flags & CORDIAL_LX_AT_SYMLINK_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0);
+                      (flags & INTOXICATED_LX_AT_SYMLINK_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0);
     trace_i("fstatat", real, r);
     if (r == 0) {
         to_bionic_stat(&native, (bionic_stat*)out);
@@ -1465,7 +1465,7 @@ int s_fstatat(int dirfd, const char* path, void* out, int flags) {
 /// silently dropped the /proc and /system redirects: the engine then logged
 /// `Failed to open /proc/meminfo` and reported 0 MB of memory. Returns `path`
 /// itself when nothing applies.
-extern "C" const char* cordial_path_remap(const char* path, char* buf, size_t n) {
+extern "C" const char* intoxicated_path_remap(const char* path, char* buf, size_t n) {
     const char* r = remap(path, buf, n);
     return r ? r : path;
 }
@@ -1475,7 +1475,7 @@ extern "C" const char* cordial_path_remap(const char* path, char* buf, size_t n)
 /// `__open_2` and friends, which the engine's root check reaches through and
 /// which call the host `open()` directly rather than `s_open` — can decline it
 /// too. See `android_absent_file`.
-extern "C" int cordial_path_is_hidden(const char* path) {
+extern "C" int intoxicated_path_is_hidden(const char* path) {
 #if defined(__FreeBSD__)
     return android_absent_file(path) ? 1 : 0;
 #else
@@ -1514,7 +1514,7 @@ extern "C" void cordial_set_path_trace(int on) {
 /// The `--lib-dir` and `--apk` this process runs, for the `/proc/self/maps`
 /// rewrite. Without them it can only guess the launcher's layout, and a build
 /// or APK anywhere else kept its real path in the map the anticheat reads.
-extern "C" void cordial_set_maps_sources(const char* lib_dir, const char* apk) {
+extern "C" void intoxicated_set_maps_sources(const char* lib_dir, const char* apk) {
 #if defined(__FreeBSD__)
     std::lock_guard<std::mutex> lock(g_maps_mutex);
     g_maps_lib_dir = lib_dir ? lib_dir : "";

@@ -1445,7 +1445,7 @@ void register_cookie_classes(jnivm::ENV* env);
 
 // Defined in fmod_java.cpp: org.fmod.FMOD (the AAudio gate), the
 // org.fmod.AudioDevice fallback and org.fmod.MediaCodec.
-namespace cordial {
+namespace intoxicated {
 void register_fmod_classes(jnivm::ENV* env);
 }
 
@@ -1989,7 +1989,7 @@ extern "C" void cordial_register_android_classes(void* env_ptr) {
     cordial::Debug::Register(env);
     cordial::Rect::Register(env);
     cordial::register_cookie_classes(env);
-    cordial::register_fmod_classes(env);
+    intoxicated::register_fmod_classes(env);
     cordial::register_clipboard_classes(env);
     cordial::register_shared_preferences(env);
     cordial::register_permission_checks(env);

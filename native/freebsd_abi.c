@@ -18,16 +18,16 @@
 // the worst kind of wrong answer, because nothing downstream points back here.
 //
 // The same class of defect as `pthread_mutex_t`, `struct addrinfo` and the
-// `mmap` flags in freebsd_libc_compat.c, and the same remedy: Cordial owns the
-// symbol table, so the translation belongs at this boundary (ADR-001 -- nothing
-// here touches the engine, only what libc answers it).
+// `mmap` flags in freebsd_libc_compat.c, and the same remedy: the runtime owns
+// the symbol table, so the translation belongs at this boundary (nothing here
+// touches the engine's code, only what libc answers it).
 //
 // Every constant below was read from the headers, not remembered: Linux values
 // from bionic's kernel uapi headers in third_party/mcpelauncher-linker, FreeBSD
 // values from /usr/include on FreeBSD 14.4. Where a Linux value has no honest
 // FreeBSD counterpart the call fails, with a Linux errno, rather than silently
 // dropping the bit -- a stub that reports success is worse than one that
-// reports failure (AGENTS.md).
+// reports failure, because the caller goes on to act on the false success.
 //
 // Whole file compiles to nothing off FreeBSD.
 #if defined(__FreeBSD__)
@@ -193,7 +193,7 @@ static void set_lx_errno(int lx) {
     t_lx_errno_valid = 1;
 }
 
-void cordial_fbsd_errno_to_linux(void) {
+void intoxicated_fbsd_errno_to_linux(void) {
     int v = errno;
     if (t_lx_errno_valid && v == t_lx_errno)
         return;
@@ -205,17 +205,17 @@ void cordial_fbsd_errno_to_linux(void) {
 // across later calls -- which is why this lazy translation is not enough on its
 // own, and why every wrapper below also sets a Linux value itself on failure:
 // a hoisted pointer reads the slot directly and never comes back through here.
-int* cordial_fbsd_bionic_errno(void) {
-    cordial_fbsd_errno_to_linux();
+int* intoxicated_fbsd_bionic_errno(void) {
+    intoxicated_fbsd_errno_to_linux();
     return &errno;
 }
 
 // A refusal here never reaches the kernel, so ktrace cannot see it: a RakNet
 // join stalled after `binding socket on inaddr_any:0` with no socket() in the
-// trace at all. `CORDIAL_TRACE_ABI=1` names every refusal.
+// trace at all. `INTOXICATED_TRACE_ABI=1` names every refusal.
 #define FAIL_LX(e)                                                              \
     do {                                                                        \
-        if (getenv("CORDIAL_TRACE_ABI"))                                        \
+        if (getenv("INTOXICATED_TRACE_ABI"))                                        \
             fprintf(stderr, "[abi] %s refused: Linux errno %d\n", __func__, (e)); \
         set_lx_errno(e);                                                        \
         return -1;                                                              \
@@ -237,7 +237,7 @@ static unsigned short g_gso[GSO_FDS];
     do {                                            \
         __typeof__(expr) r_ = (expr);               \
         if (r_ < 0)                                 \
-            cordial_fbsd_errno_to_linux();          \
+            intoxicated_fbsd_errno_to_linux();          \
         return r_;                                  \
     } while (0)
 
@@ -294,11 +294,11 @@ static const struct { int lx, fb; } k_oflags[] = {
     {LX_O_PATH, O_PATH},
 };
 
-int cordial_fbsd_open_takes_mode(int lx) {
+int intoxicated_fbsd_open_takes_mode(int lx) {
     return (lx & (LX_O_CREAT | LX___O_TMPFILE)) != 0;
 }
 
-int cordial_fbsd_open_flags(int lx, int* host) {
+int intoxicated_fbsd_open_flags(int lx, int* host) {
     int fb = lx & LX_O_ACCMODE; // 0/1/2 agree
     int rest = lx & ~LX_O_ACCMODE;
     if (rest & LX___O_TMPFILE) {
@@ -336,57 +336,57 @@ static int oflags_to_lx(int fb) {
     return lx;
 }
 
-extern const char* cordial_path_remap(const char* path, char* buf, size_t n);
+extern const char* intoxicated_path_remap(const char* path, char* buf, size_t n);
 
-int cordial_fbsd_open(const char* path, int flags, ...) {
+int intoxicated_fbsd_open(const char* path, int flags, ...) {
     mode_t mode = 0;
-    if (cordial_fbsd_open_takes_mode(flags)) {
+    if (intoxicated_fbsd_open_takes_mode(flags)) {
         va_list ap;
         va_start(ap, flags);
         mode = (mode_t)va_arg(ap, unsigned);
         va_end(ap);
     }
     int fb;
-    if (cordial_fbsd_open_flags(flags, &fb) != 0)
+    if (intoxicated_fbsd_open_flags(flags, &fb) != 0)
         return -1;
     char buf[PATH_MAX];
-    RET_TRANSLATED(open(cordial_path_remap(path, buf, sizeof buf), fb, mode));
+    RET_TRANSLATED(open(intoxicated_path_remap(path, buf, sizeof buf), fb, mode));
 }
 
 // bionic's FORTIFY `open` without a mode: only legal without O_CREAT.
-int cordial_fbsd___open_2(const char* path, int flags) {
+int intoxicated_fbsd___open_2(const char* path, int flags) {
     int fb;
-    if (cordial_fbsd_open_flags(flags, &fb) != 0)
+    if (intoxicated_fbsd_open_flags(flags, &fb) != 0)
         return -1;
     char buf[PATH_MAX];
-    RET_TRANSLATED(open(cordial_path_remap(path, buf, sizeof buf), fb, 0));
+    RET_TRANSLATED(open(intoxicated_path_remap(path, buf, sizeof buf), fb, 0));
 }
 
-int cordial_fbsd_openat(int dirfd, const char* path, int flags, ...) {
+int intoxicated_fbsd_openat(int dirfd, const char* path, int flags, ...) {
     mode_t mode = 0;
-    if (cordial_fbsd_open_takes_mode(flags)) {
+    if (intoxicated_fbsd_open_takes_mode(flags)) {
         va_list ap;
         va_start(ap, flags);
         mode = (mode_t)va_arg(ap, unsigned);
         va_end(ap);
     }
     int fb;
-    if (cordial_fbsd_open_flags(flags, &fb) != 0)
+    if (intoxicated_fbsd_open_flags(flags, &fb) != 0)
         return -1;
     // AT_FDCWD is -100 on both.
     char buf[PATH_MAX];
     // Only absolute paths are remapped; a relative one is the caller's dirfd's.
-    const char* p = (path && path[0] == '/') ? cordial_path_remap(path, buf, sizeof buf) : path;
+    const char* p = (path && path[0] == '/') ? intoxicated_path_remap(path, buf, sizeof buf) : path;
     RET_TRANSLATED(openat(dirfd, p, fb, mode));
 }
 
 // ── pipe2 ───────────────────────────────────────────────────────────────────
 // freebsd_libc_compat.c defines the process's `pipe2` (it records each pair so
 // the GameActivity command pipe's write end can be found) and passes flags to
-// the syscall raw -- correct for Cordial's own callers, which speak FreeBSD. The
+// the syscall raw -- correct for the runtime's own callers, which speak FreeBSD. The
 // engine speaks Linux, so its calls are translated here and then handed to that
 // same function, keeping the bookkeeping.
-int cordial_fbsd_pipe2(int fds[2], int lx) {
+int intoxicated_fbsd_pipe2(int fds[2], int lx) {
     int fb = 0;
     if (lx & LX_O_NONBLOCK)
         fb |= O_NONBLOCK;
@@ -449,7 +449,7 @@ static int fcntl_lock(int fd, int fbcmd, struct lx_flock* lx) {
     fl.l_pid = lx->l_pid;
     int r = fcntl(fd, fbcmd, &fl);
     if (r < 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return r;
     }
     if (fbcmd == F_GETLK) {
@@ -465,7 +465,7 @@ static int fcntl_lock(int fd, int fbcmd, struct lx_flock* lx) {
 // fcntl's third argument is read unconditionally, as glibc and bionic do: on
 // x86-64 it is the third integer register, present in the save area whether or
 // not the caller meant it.
-int cordial_fbsd_fcntl(int fd, int cmd, ...) {
+int intoxicated_fbsd_fcntl(int fd, int cmd, ...) {
     va_list ap;
     va_start(ap, cmd);
     uintptr_t arg = va_arg(ap, uintptr_t);
@@ -479,7 +479,7 @@ int cordial_fbsd_fcntl(int fd, int cmd, ...) {
     case 3: { // F_GETFL
         int r = fcntl(fd, F_GETFL);
         if (r < 0) {
-            cordial_fbsd_errno_to_linux();
+            intoxicated_fbsd_errno_to_linux();
             return r;
         }
         return oflags_to_lx(r);
@@ -490,7 +490,7 @@ int cordial_fbsd_fcntl(int fd, int cmd, ...) {
         int lx = (int)arg & ~(LX_O_ACCMODE | LX_O_CREAT | LX_O_EXCL | LX_O_NOCTTY |
                               LX_O_TRUNC | LX_O_LARGEFILE | LX_O_CLOEXEC);
         int fb;
-        if (cordial_fbsd_open_flags(lx, &fb) != 0)
+        if (intoxicated_fbsd_open_flags(lx, &fb) != 0)
             return -1;
         RET_TRANSLATED(fcntl(fd, F_SETFL, fb));
     }
@@ -547,7 +547,7 @@ static int sock_type_to_fb(int lx, int* fb) {
 // AF_UNIX 1, AF_INET 2 agree. AF_INET6 is 10 on Linux and 28 on FreeBSD; FreeBSD
 // 10 is AF_CCITT, so an untranslated v6 socket asks for X.25. AF_NETLINK is 16
 // against 38 (FreeBSD 14 speaks the Linux rtnetlink protocol over it).
-int cordial_fbsd_af_from_linux(int lx) {
+int intoxicated_fbsd_af_from_linux(int lx) {
     switch (lx) {
     case 0: return AF_UNSPEC;
     case 1: return AF_UNIX;
@@ -558,7 +558,7 @@ int cordial_fbsd_af_from_linux(int lx) {
     }
 }
 
-int cordial_fbsd_af_to_linux(int fb) {
+int intoxicated_fbsd_af_to_linux(int fb) {
     switch (fb) {
     case AF_UNSPEC: return 0;
     case AF_UNIX: return 1;
@@ -569,8 +569,8 @@ int cordial_fbsd_af_to_linux(int fb) {
     }
 }
 
-int cordial_fbsd_socket(int domain, int type, int protocol) {
-    int af = cordial_fbsd_af_from_linux(domain);
+int intoxicated_fbsd_socket(int domain, int type, int protocol) {
+    int af = intoxicated_fbsd_af_from_linux(domain);
     if (af < 0 || af == AF_UNSPEC)
         FAIL_LX(LX_EAFNOSUPPORT);
     int fbtype;
@@ -580,8 +580,8 @@ int cordial_fbsd_socket(int domain, int type, int protocol) {
     RET_TRANSLATED(socket(af, fbtype, protocol));
 }
 
-int cordial_fbsd_socketpair(int domain, int type, int protocol, int sv[2]) {
-    int af = cordial_fbsd_af_from_linux(domain);
+int intoxicated_fbsd_socketpair(int domain, int type, int protocol, int sv[2]) {
+    int af = intoxicated_fbsd_af_from_linux(domain);
     if (af < 0 || af == AF_UNSPEC)
         FAIL_LX(LX_EAFNOSUPPORT);
     int fbtype;
@@ -590,7 +590,7 @@ int cordial_fbsd_socketpair(int domain, int type, int protocol, int sv[2]) {
     RET_TRANSLATED(socketpair(af, fbtype, protocol, sv));
 }
 
-int cordial_fbsd_eventfd(unsigned int initval, int lx) {
+int intoxicated_fbsd_eventfd(unsigned int initval, int lx) {
     int fb = 0;
     if (lx & LX_O_NONBLOCK)
         fb |= EFD_NONBLOCK;
@@ -667,12 +667,12 @@ static int sa_from_linux(const void* lx, socklen_t len, struct sockaddr_storage*
         FAIL_LX(LX_EAFNOSUPPORT);
     }
     o[0] = (unsigned char)want;
-    o[1] = (unsigned char)cordial_fbsd_af_from_linux(fam);
+    o[1] = (unsigned char)intoxicated_fbsd_af_from_linux(fam);
     *outlen = (socklen_t)want;
     return 0;
 }
 
-size_t cordial_fbsd_sockaddr_to_linux(const struct sockaddr* sa, void* out, size_t cap) {
+size_t intoxicated_fbsd_sockaddr_to_linux(const struct sockaddr* sa, void* out, size_t cap) {
     unsigned char tmp[2 + LX_SUN_PATH];
     const unsigned char* in = (const unsigned char*)sa;
     size_t salen = sa->sa_len;
@@ -701,7 +701,7 @@ size_t cordial_fbsd_sockaddr_to_linux(const struct sockaddr* sa, void* out, size
     }
     memset(tmp, 0, sizeof tmp);
     memcpy(tmp + 2, in + 2, n - 2);
-    uint16_t f = (uint16_t)cordial_fbsd_af_to_linux(sa->sa_family);
+    uint16_t f = (uint16_t)intoxicated_fbsd_af_to_linux(sa->sa_family);
     memcpy(tmp, &f, 2);
     memcpy(out, tmp, n < cap ? n : cap);
     return n;
@@ -718,11 +718,11 @@ static void sa_out(const struct sockaddr_storage* ss, socklen_t hostlen, void* l
         *lxlen = 0;
         return;
     }
-    size_t n = cordial_fbsd_sockaddr_to_linux((const struct sockaddr*)ss, lx, *lxlen);
+    size_t n = intoxicated_fbsd_sockaddr_to_linux((const struct sockaddr*)ss, lx, *lxlen);
     *lxlen = (socklen_t)n;
 }
 
-int cordial_fbsd_bind(int fd, const void* addr, socklen_t len) {
+int intoxicated_fbsd_bind(int fd, const void* addr, socklen_t len) {
     struct sockaddr_storage ss;
     socklen_t sl;
     if (sa_from_linux(addr, len, &ss, &sl) != 0)
@@ -730,7 +730,7 @@ int cordial_fbsd_bind(int fd, const void* addr, socklen_t len) {
     RET_TRANSLATED(bind(fd, (struct sockaddr*)&ss, sl));
 }
 
-int cordial_fbsd_connect(int fd, const void* addr, socklen_t len) {
+int intoxicated_fbsd_connect(int fd, const void* addr, socklen_t len) {
     struct sockaddr_storage ss;
     socklen_t sl;
     if (sa_from_linux(addr, len, &ss, &sl) != 0)
@@ -738,7 +738,7 @@ int cordial_fbsd_connect(int fd, const void* addr, socklen_t len) {
     RET_TRANSLATED(connect(fd, (struct sockaddr*)&ss, sl));
 }
 
-int cordial_fbsd_accept4(int fd, void* addr, socklen_t* len, int lxflags) {
+int intoxicated_fbsd_accept4(int fd, void* addr, socklen_t* len, int lxflags) {
     int fl;
     if (sock_flags_to_fb(lxflags, &fl) != 0)
         return -1;
@@ -746,15 +746,15 @@ int cordial_fbsd_accept4(int fd, void* addr, socklen_t* len, int lxflags) {
     socklen_t sl = sizeof ss;
     int r = accept4(fd, addr ? (struct sockaddr*)&ss : NULL, addr ? &sl : NULL, fl);
     if (r < 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return r;
     }
     sa_out(&ss, sl, addr, len);
     return r;
 }
 
-int cordial_fbsd_accept(int fd, void* addr, socklen_t* len) {
-    return cordial_fbsd_accept4(fd, addr, len, 0);
+int intoxicated_fbsd_accept(int fd, void* addr, socklen_t* len) {
+    return intoxicated_fbsd_accept4(fd, addr, len, 0);
 }
 
 static int name_call(int (*fn)(int, struct sockaddr*, socklen_t*), int fd, void* addr,
@@ -762,18 +762,18 @@ static int name_call(int (*fn)(int, struct sockaddr*, socklen_t*), int fd, void*
     struct sockaddr_storage ss;
     socklen_t sl = sizeof ss;
     if (fn(fd, (struct sockaddr*)&ss, &sl) < 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return -1;
     }
     sa_out(&ss, sl, addr, len);
     return 0;
 }
 
-int cordial_fbsd_getsockname(int fd, void* addr, socklen_t* len) {
+int intoxicated_fbsd_getsockname(int fd, void* addr, socklen_t* len) {
     return name_call(getsockname, fd, addr, len);
 }
 
-int cordial_fbsd_getpeername(int fd, void* addr, socklen_t* len) {
+int intoxicated_fbsd_getpeername(int fd, void* addr, socklen_t* len) {
     return name_call(getpeername, fd, addr, len);
 }
 
@@ -861,7 +861,7 @@ static const struct optmap* find_opt(int level, int opt) {
     return NULL;
 }
 
-int cordial_fbsd_setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
+int intoxicated_fbsd_setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
     if (level == LX_SOL_UDP && (opt == LX_UDP_SEGMENT || opt == LX_UDP_GRO)) {
         if (!val || len < sizeof(int)) FAIL_LX(LX_EINVAL);
         if (opt == LX_UDP_SEGMENT) {
@@ -873,7 +873,7 @@ int cordial_fbsd_setsockopt(int fd, int level, int opt, const void* val, socklen
     }
     const struct optmap* m = find_opt(level, opt);
     if (!m) {
-        if (getenv("CORDIAL_TRACE_ABI"))
+        if (getenv("INTOXICATED_TRACE_ABI"))
             fprintf(stderr, "[abi] setsockopt level %d opt %d has no translation\n", level, opt);
         FAIL_LX(LX_ENOPROTOOPT);
     }
@@ -889,7 +889,7 @@ int cordial_fbsd_setsockopt(int fd, int level, int opt, const void* val, socklen
     RET_TRANSLATED(setsockopt(fd, m->fb_level, m->fb_opt, val, len));
 }
 
-int cordial_fbsd_getsockopt(int fd, int level, int opt, void* val, socklen_t* len) {
+int intoxicated_fbsd_getsockopt(int fd, int level, int opt, void* val, socklen_t* len) {
     if (level == LX_SOL_UDP && (opt == LX_UDP_SEGMENT || opt == LX_UDP_GRO)) {
         if (!val || !len || *len < sizeof(int)) FAIL_LX(LX_EINVAL);
         *(int*)val = (opt == LX_UDP_SEGMENT && fd >= 0 && fd < GSO_FDS) ? g_gso[fd] : 0;
@@ -901,7 +901,7 @@ int cordial_fbsd_getsockopt(int fd, int level, int opt, void* val, socklen_t* le
         FAIL_LX(LX_ENOPROTOOPT);
     int r = getsockopt(fd, m->fb_level, m->fb_opt, val, len);
     if (r < 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return r;
     }
     if (val && len && *len >= sizeof(int)) {
@@ -911,7 +911,7 @@ int cordial_fbsd_getsockopt(int fd, int level, int opt, void* val, socklen_t* le
         // connect. Left alone, a refused connection reports 61, which Linux
         // calls ENODATA.
         case V_ERRNO: *v = errno_fb_to_lx(*v); break;
-        case V_AF: *v = cordial_fbsd_af_to_linux(*v); break;
+        case V_AF: *v = intoxicated_fbsd_af_to_linux(*v); break;
         case V_PMTU: *v = *v ? 2 : 0; break;
         default: break;
         }
@@ -974,7 +974,7 @@ static int msg_flags_to_lx(int fb) {
     return lx;
 }
 
-ssize_t cordial_fbsd_sendto(int fd, const void* buf, size_t n, int lxflags, const void* to,
+ssize_t intoxicated_fbsd_sendto(int fd, const void* buf, size_t n, int lxflags, const void* to,
                             socklen_t tolen) {
     int fl;
     if (msg_flags_to_fb(lxflags, &fl) != 0)
@@ -986,17 +986,17 @@ ssize_t cordial_fbsd_sendto(int fd, const void* buf, size_t n, int lxflags, cons
     RET_TRANSLATED(sendto(fd, buf, n, fl, to ? (struct sockaddr*)&ss : NULL, sl));
 }
 
-ssize_t cordial_fbsd___sendto_chk(int fd, const void* buf, size_t n, size_t blen, int fl,
+ssize_t intoxicated_fbsd___sendto_chk(int fd, const void* buf, size_t n, size_t blen, int fl,
                                   const void* to, socklen_t tolen) {
     (void)blen;
-    return cordial_fbsd_sendto(fd, buf, n, fl, to, tolen);
+    return intoxicated_fbsd_sendto(fd, buf, n, fl, to, tolen);
 }
 
-ssize_t cordial_fbsd_send(int fd, const void* buf, size_t n, int lxflags) {
-    return cordial_fbsd_sendto(fd, buf, n, lxflags, NULL, 0);
+ssize_t intoxicated_fbsd_send(int fd, const void* buf, size_t n, int lxflags) {
+    return intoxicated_fbsd_sendto(fd, buf, n, lxflags, NULL, 0);
 }
 
-ssize_t cordial_fbsd_recvfrom(int fd, void* buf, size_t n, int lxflags, void* from,
+ssize_t intoxicated_fbsd_recvfrom(int fd, void* buf, size_t n, int lxflags, void* from,
                               socklen_t* fromlen) {
     int fl;
     if (msg_flags_to_fb(lxflags, &fl) != 0)
@@ -1006,7 +1006,7 @@ ssize_t cordial_fbsd_recvfrom(int fd, void* buf, size_t n, int lxflags, void* fr
     ssize_t r = recvfrom(fd, buf, n, fl, from ? (struct sockaddr*)&ss : NULL,
                          from ? &sl : NULL);
     if (r < 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return r;
     }
     if (from)
@@ -1014,8 +1014,8 @@ ssize_t cordial_fbsd_recvfrom(int fd, void* buf, size_t n, int lxflags, void* fr
     return r;
 }
 
-ssize_t cordial_fbsd_recv(int fd, void* buf, size_t n, int lxflags) {
-    return cordial_fbsd_recvfrom(fd, buf, n, lxflags, NULL, NULL);
+ssize_t intoxicated_fbsd_recv(int fd, void* buf, size_t n, int lxflags) {
+    return intoxicated_fbsd_recvfrom(fd, buf, n, lxflags, NULL, NULL);
 }
 
 // ── sendmsg / recvmsg ───────────────────────────────────────────────────────
@@ -1101,7 +1101,7 @@ static int convert_cmsgs(const unsigned char* src, size_t srclen, unsigned char*
             }
         }
         if (ol < 0) {
-            if (to_fb && getenv("CORDIAL_TRACE_ABI"))
+            if (to_fb && getenv("INTOXICATED_TRACE_ABI"))
                 fprintf(stderr, "[abi] cmsg level %d type %d has no translation\n", level, type);
             if (to_fb)
                 FAIL_LX(LX_EINVAL);
@@ -1162,7 +1162,7 @@ static ssize_t send_segments(int fd, const struct msghdr* h, int fl, size_t gso)
     return sent;
 }
 
-ssize_t cordial_fbsd_sendmsg(int fd, const struct lx_msghdr* m, int lxflags) {
+ssize_t intoxicated_fbsd_sendmsg(int fd, const struct lx_msghdr* m, int lxflags) {
     int fl;
     if (msg_flags_to_fb(lxflags, &fl) != 0)
         return -1;
@@ -1225,12 +1225,12 @@ ssize_t cordial_fbsd_sendmsg(int fd, const struct lx_msghdr* m, int lxflags) {
     free(kept);
     ssize_t r = send_segments(fd, &h, fl, gso);
     if (r < 0)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
     free(ctl);
     return r;
 }
 
-ssize_t cordial_fbsd_recvmsg(int fd, struct lx_msghdr* m, int lxflags) {
+ssize_t intoxicated_fbsd_recvmsg(int fd, struct lx_msghdr* m, int lxflags) {
     int fl;
     if (msg_flags_to_fb(lxflags, &fl) != 0)
         return -1;
@@ -1255,7 +1255,7 @@ ssize_t cordial_fbsd_recvmsg(int fd, struct lx_msghdr* m, int lxflags) {
     }
     ssize_t r = recvmsg(fd, &h, fl);
     if (r < 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         free(ctl);
         return r;
     }
@@ -1280,10 +1280,10 @@ ssize_t cordial_fbsd_recvmsg(int fd, struct lx_msghdr* m, int lxflags) {
 // sendmmsg/recvmmsg. The arrays are not even the same stride (Linux mmsghdr is
 // 64 bytes, FreeBSD's 56), so these are built on the single-message calls above:
 // the same loop the kernel runs, one message at a time.
-int cordial_fbsd_sendmmsg(int fd, struct lx_mmsghdr* v, unsigned int n, int lxflags) {
+int intoxicated_fbsd_sendmmsg(int fd, struct lx_mmsghdr* v, unsigned int n, int lxflags) {
     unsigned int i;
     for (i = 0; i < n; i++) {
-        ssize_t r = cordial_fbsd_sendmsg(fd, &v[i].msg_hdr, lxflags);
+        ssize_t r = intoxicated_fbsd_sendmsg(fd, &v[i].msg_hdr, lxflags);
         if (r < 0)
             return i ? (int)i : -1; // Linux reports the partial count
         v[i].msg_len = (unsigned int)r;
@@ -1291,7 +1291,7 @@ int cordial_fbsd_sendmmsg(int fd, struct lx_mmsghdr* v, unsigned int n, int lxfl
     return (int)i;
 }
 
-int cordial_fbsd_recvmmsg(int fd, struct lx_mmsghdr* v, unsigned int n, int lxflags,
+int intoxicated_fbsd_recvmmsg(int fd, struct lx_mmsghdr* v, unsigned int n, int lxflags,
                           struct timespec* timeout) {
     struct timespec deadline;
     if (timeout) {
@@ -1308,7 +1308,7 @@ int cordial_fbsd_recvmmsg(int fd, struct lx_mmsghdr* v, unsigned int n, int lxfl
         int fl = lxflags & ~LX_MSG_WAITFORONE;
         if (i > 0 && (lxflags & LX_MSG_WAITFORONE))
             fl |= LX_MSG_DONTWAIT;
-        ssize_t r = cordial_fbsd_recvmsg(fd, &v[i].msg_hdr, fl);
+        ssize_t r = intoxicated_fbsd_recvmsg(fd, &v[i].msg_hdr, fl);
         if (r < 0)
             return i ? (int)i : -1;
         v[i].msg_len = (unsigned int)r;
@@ -1355,7 +1355,7 @@ static short poll_to_lx(short fb, short asked) {
     return lx;
 }
 
-int cordial_fbsd_poll(struct pollfd* fds, nfds_t n, int timeout) {
+int intoxicated_fbsd_poll(struct pollfd* fds, nfds_t n, int timeout) {
     int odd = 0;
     for (nfds_t i = 0; i < n; i++)
         if (fds[i].events & ~0xff)
@@ -1384,13 +1384,13 @@ int cordial_fbsd_poll(struct pollfd* fds, nfds_t n, int timeout) {
         free(asked);
     errno = saved;
     if (r < 0)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
     return r;
 }
 
-int cordial_fbsd___poll_chk(struct pollfd* fds, nfds_t n, int timeout, size_t fds_len) {
+int intoxicated_fbsd___poll_chk(struct pollfd* fds, nfds_t n, int timeout, size_t fds_len) {
     (void)fds_len;
-    return cordial_fbsd_poll(fds, n, timeout);
+    return intoxicated_fbsd_poll(fds, n, timeout);
 }
 
 // ── ioctl ───────────────────────────────────────────────────────────────────
@@ -1407,16 +1407,16 @@ int cordial_fbsd___poll_chk(struct pollfd* fds, nfds_t n, int timeout, size_t fd
 // the condvar should use, read back by make_cond in bionic/pthread.rs.
 // Handing the uninitialised object to the host's pthread_cond_init instead
 // crashed a game join outright, which is how the stubs were found.
-static int cordial_fbsd_condattr_init(long* a) {
+static int intoxicated_fbsd_condattr_init(long* a) {
     if (!a) return 22;
     *a = CLOCK_REALTIME; // bionic's default, and what libc++ deadlines assume
     return 0;
 }
-static int cordial_fbsd_condattr_destroy(long* a) {
+static int intoxicated_fbsd_condattr_destroy(long* a) {
     (void)a;
     return 0;
 }
-static int cordial_fbsd_condattr_setclock(long* a, int lx) {
+static int intoxicated_fbsd_condattr_setclock(long* a, int lx) {
     if (!a) return 22;
     switch (lx) {
     case 0: case 5: *a = CLOCK_REALTIME; return 0;           // REALTIME(_COARSE)
@@ -1424,22 +1424,22 @@ static int cordial_fbsd_condattr_setclock(long* a, int lx) {
     default: return 22; // Linux EINVAL, returned as pthread functions do
     }
 }
-static int cordial_fbsd_condattr_getclock(const long* a, int* lx) {
+static int intoxicated_fbsd_condattr_getclock(const long* a, int* lx) {
     if (!a || !lx) return 22;
     *lx = *a == CLOCK_MONOTONIC ? 1 : 0;
     return 0;
 }
 
 // Linux SIOCGIFCONF, answered from getifaddrs. See the call site in
-// cordial_fbsd_ioctl for why FreeBSD's own ioctl cannot be passed through.
-static int cordial_fbsd_siocgifconf(void* arg) {
+// intoxicated_fbsd_ioctl for why FreeBSD's own ioctl cannot be passed through.
+static int intoxicated_fbsd_siocgifconf(void* arg) {
     enum { LX_IFREQ = 40, LX_IFNAMSIZ = 16 };
     struct lx_ifconf { int len; int pad; char* buf; };
     struct lx_ifconf* ifc = (struct lx_ifconf*)arg;
     if (!ifc) FAIL_LX(LX_EINVAL);
     struct ifaddrs* all = NULL;
     if (getifaddrs(&all) != 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return -1;
     }
     int n = 0, cap = ifc->buf ? ifc->len / LX_IFREQ : 0;
@@ -1467,14 +1467,14 @@ static int cordial_fbsd_siocgifconf(void* arg) {
 // 40-byte struct ifreq named by its first 16 bytes. RakNet asks for each
 // address after SIOCGIFCONF; refused, a join sat at stage UGCGame presenting
 // nothing. Answered from getifaddrs for AF_INET, in Linux layout.
-static int cordial_fbsd_siocgif(unsigned req, void* arg) {
+static int intoxicated_fbsd_siocgif(unsigned req, void* arg) {
     unsigned char* r = (unsigned char*)arg;
     if (!r) FAIL_LX(LX_EINVAL);
     char name[17] = {0};
     memcpy(name, r, 16);
     struct ifaddrs* all = NULL;
     if (getifaddrs(&all) != 0) {
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
         return -1;
     }
     int found = 0;
@@ -1522,40 +1522,40 @@ static void* epoll_sym(const char* name) {
         tried = 1;
         lib = dlopen("libepoll-shim.so.0", RTLD_NOW | RTLD_LOCAL);
         if (!lib) lib = dlopen("/usr/local/lib/libepoll-shim.so.0", RTLD_NOW | RTLD_LOCAL);
-        if (!lib && getenv("CORDIAL_TRACE_ABI"))
+        if (!lib && getenv("INTOXICATED_TRACE_ABI"))
             fprintf(stderr, "[abi] epoll-shim not found: %s\n", dlerror());
     }
     return lib ? dlsym(lib, name) : NULL;
 }
 #define LX_EPOLL_CLOEXEC 0x80000
-static int cordial_fbsd_epoll_create1(int lxflags) {
+static int intoxicated_fbsd_epoll_create1(int lxflags) {
     int (*f)(int) = (int (*)(int))epoll_sym("epoll_create1");
     if (!f) FAIL_LX(38 /* ENOSYS */);
     if (lxflags & ~LX_EPOLL_CLOEXEC) FAIL_LX(LX_EINVAL);
     int r = f((lxflags & LX_EPOLL_CLOEXEC) ? O_CLOEXEC : 0);
-    if (r < 0) cordial_fbsd_errno_to_linux();
+    if (r < 0) intoxicated_fbsd_errno_to_linux();
     return r;
 }
-static int cordial_fbsd_epoll_create(int size) {
+static int intoxicated_fbsd_epoll_create(int size) {
     if (size <= 0) FAIL_LX(LX_EINVAL);
-    return cordial_fbsd_epoll_create1(0);
+    return intoxicated_fbsd_epoll_create1(0);
 }
-static int cordial_fbsd_epoll_ctl(int epfd, int op, int fd, void* ev) {
+static int intoxicated_fbsd_epoll_ctl(int epfd, int op, int fd, void* ev) {
     int (*f)(int, int, int, void*) = (int (*)(int, int, int, void*))epoll_sym("epoll_ctl");
     if (!f) FAIL_LX(38);
     int r = f(epfd, op, fd, ev); // EPOLL_CTL_ADD/DEL/MOD are 1/2/3 on both
-    if (r < 0) cordial_fbsd_errno_to_linux();
+    if (r < 0) intoxicated_fbsd_errno_to_linux();
     return r;
 }
-static int cordial_fbsd_epoll_wait(int epfd, void* evs, int max, int timeout) {
+static int intoxicated_fbsd_epoll_wait(int epfd, void* evs, int max, int timeout) {
     int (*f)(int, void*, int, int) = (int (*)(int, void*, int, int))epoll_sym("epoll_wait");
     if (!f) FAIL_LX(38);
     int r = f(epfd, evs, max, timeout);
-    if (r < 0) cordial_fbsd_errno_to_linux();
+    if (r < 0) intoxicated_fbsd_errno_to_linux();
     return r;
 }
 
-int cordial_fbsd_ioctl(int fd, int req, ...) {
+int intoxicated_fbsd_ioctl(int fd, int req, ...) {
     va_list ap;
     va_start(ap, req);
     void* arg = va_arg(ap, void*);
@@ -1578,11 +1578,11 @@ int cordial_fbsd_ioctl(int fd, int req, ...) {
         // struct ifconf { int len; void* buf } (buf at offset 8), and 40-byte
         // struct ifreq { char name[16]; sockaddr_in addr; pad }, with a
         // two-byte family and no sa_len.
-        return cordial_fbsd_siocgifconf(arg);
+        return intoxicated_fbsd_siocgifconf(arg);
     case 0x8913: case 0x8915: case 0x8919: case 0x891b:
-        return cordial_fbsd_siocgif((unsigned)req, arg);
+        return intoxicated_fbsd_siocgif((unsigned)req, arg);
     default:
-        if (getenv("CORDIAL_TRACE_ABI"))
+        if (getenv("INTOXICATED_TRACE_ABI"))
             fprintf(stderr, "[abi] ioctl request %#x on fd %d has no translation\n", (unsigned)req, fd);
         FAIL_LX(LX_ENOTTY);
     }
@@ -1590,55 +1590,55 @@ int cordial_fbsd_ioctl(int fd, int req, ...) {
 }
 
 // ── calls whose only divergence is errno ────────────────────────────────────
-ssize_t cordial_fbsd_read(int fd, void* b, size_t n) { RET_TRANSLATED(read(fd, b, n)); }
-ssize_t cordial_fbsd_write(int fd, const void* b, size_t n) { RET_TRANSLATED(write(fd, b, n)); }
-ssize_t cordial_fbsd___read_chk(int fd, void* b, size_t n, size_t blen) {
+ssize_t intoxicated_fbsd_read(int fd, void* b, size_t n) { RET_TRANSLATED(read(fd, b, n)); }
+ssize_t intoxicated_fbsd_write(int fd, const void* b, size_t n) { RET_TRANSLATED(write(fd, b, n)); }
+ssize_t intoxicated_fbsd___read_chk(int fd, void* b, size_t n, size_t blen) {
     (void)blen;
     RET_TRANSLATED(read(fd, b, n));
 }
-ssize_t cordial_fbsd___write_chk(int fd, const void* b, size_t n, size_t blen) {
+ssize_t intoxicated_fbsd___write_chk(int fd, const void* b, size_t n, size_t blen) {
     (void)blen;
     RET_TRANSLATED(write(fd, b, n));
 }
-ssize_t cordial_fbsd_readv(int fd, const struct iovec* v, int n) { RET_TRANSLATED(readv(fd, v, n)); }
-ssize_t cordial_fbsd_writev(int fd, const struct iovec* v, int n) { RET_TRANSLATED(writev(fd, v, n)); }
-ssize_t cordial_fbsd_pread(int fd, void* b, size_t n, off_t o) { RET_TRANSLATED(pread(fd, b, n, o)); }
-ssize_t cordial_fbsd_pwrite(int fd, const void* b, size_t n, off_t o) {
+ssize_t intoxicated_fbsd_readv(int fd, const struct iovec* v, int n) { RET_TRANSLATED(readv(fd, v, n)); }
+ssize_t intoxicated_fbsd_writev(int fd, const struct iovec* v, int n) { RET_TRANSLATED(writev(fd, v, n)); }
+ssize_t intoxicated_fbsd_pread(int fd, void* b, size_t n, off_t o) { RET_TRANSLATED(pread(fd, b, n, o)); }
+ssize_t intoxicated_fbsd_pwrite(int fd, const void* b, size_t n, off_t o) {
     RET_TRANSLATED(pwrite(fd, b, n, o));
 }
-int cordial_fbsd_close(int fd) { RET_TRANSLATED(close(fd)); }
-int cordial_fbsd_listen(int fd, int backlog) { RET_TRANSLATED(listen(fd, backlog)); }
-int cordial_fbsd_shutdown(int fd, int how) { RET_TRANSLATED(shutdown(fd, how)); } // SHUT_* agree
-int cordial_fbsd_dup2(int a, int b) { RET_TRANSLATED(dup2(a, b)); }
-off_t cordial_fbsd_lseek(int fd, off_t o, int w) { RET_TRANSLATED(lseek(fd, o, w)); } // SEEK_* agree
+int intoxicated_fbsd_close(int fd) { RET_TRANSLATED(close(fd)); }
+int intoxicated_fbsd_listen(int fd, int backlog) { RET_TRANSLATED(listen(fd, backlog)); }
+int intoxicated_fbsd_shutdown(int fd, int how) { RET_TRANSLATED(shutdown(fd, how)); } // SHUT_* agree
+int intoxicated_fbsd_dup2(int a, int b) { RET_TRANSLATED(dup2(a, b)); }
+off_t intoxicated_fbsd_lseek(int fd, off_t o, int w) { RET_TRANSLATED(lseek(fd, o, w)); } // SEEK_* agree
 // fd_set is 1024 bits of unsigned long on both; struct timeval agrees.
-int cordial_fbsd_select(int n, fd_set* r, fd_set* w, fd_set* e, struct timeval* t) {
+int intoxicated_fbsd_select(int n, fd_set* r, fd_set* w, fd_set* e, struct timeval* t) {
     RET_TRANSLATED(select(n, r, w, e, t));
 }
 
 // ── address-family arguments outside the socket calls ───────────────────────
-int cordial_fbsd_inet_pton(int af, const char* src, void* dst) {
-    int fb = cordial_fbsd_af_from_linux(af);
+int intoxicated_fbsd_inet_pton(int af, const char* src, void* dst) {
+    int fb = intoxicated_fbsd_af_from_linux(af);
     if (fb != AF_INET && fb != AF_INET6)
         FAIL_LX(LX_EAFNOSUPPORT);
     RET_TRANSLATED(inet_pton(fb, src, dst));
 }
 
-const char* cordial_fbsd_inet_ntop(int af, const void* src, char* dst, socklen_t len) {
-    int fb = cordial_fbsd_af_from_linux(af);
+const char* intoxicated_fbsd_inet_ntop(int af, const void* src, char* dst, socklen_t len) {
+    int fb = intoxicated_fbsd_af_from_linux(af);
     if (fb != AF_INET && fb != AF_INET6) {
         set_lx_errno(LX_EAFNOSUPPORT);
         return NULL;
     }
     const char* r = inet_ntop(fb, src, dst, len);
     if (!r)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
     return r;
 }
 
 // NI_* and EAI_* are the BSD numbers in bionic too (checked: netdb.h in both),
 // so only the sockaddr needs translating.
-int cordial_fbsd_getnameinfo(const void* sa, socklen_t salen, char* host, socklen_t hostlen,
+int intoxicated_fbsd_getnameinfo(const void* sa, socklen_t salen, char* host, socklen_t hostlen,
                              char* serv, socklen_t servlen, int flags) {
     struct sockaddr_storage ss;
     socklen_t sl;
@@ -1646,91 +1646,91 @@ int cordial_fbsd_getnameinfo(const void* sa, socklen_t salen, char* host, sockle
         return EAI_FAMILY;
     int r = getnameinfo((struct sockaddr*)&ss, sl, host, hostlen, serv, servlen, flags);
     if (r == EAI_SYSTEM)
-        cordial_fbsd_errno_to_linux();
+        intoxicated_fbsd_errno_to_linux();
     return r;
 }
 
 // ── strerror ────────────────────────────────────────────────────────────────
 // The engine hands these a Linux errno. FreeBSD would describe Linux EAGAIN (11)
 // as "Resource deadlock avoided".
-char* cordial_fbsd_strerror(int lx) { return strerror(errno_lx_to_fb(lx)); }
+char* intoxicated_fbsd_strerror(int lx) { return strerror(errno_lx_to_fb(lx)); }
 
-int cordial_fbsd_strerror_r(int lx, char* buf, size_t n) {
+int intoxicated_fbsd_strerror_r(int lx, char* buf, size_t n) {
     int r = strerror_r(errno_lx_to_fb(lx), buf, n);
     return r ? errno_fb_to_lx(r) : 0;
 }
 
-char* cordial_fbsd___gnu_strerror_r(int lx, char* buf, size_t n) {
+char* intoxicated_fbsd___gnu_strerror_r(int lx, char* buf, size_t n) {
     strerror_r(errno_lx_to_fb(lx), buf, n);
     return buf;
 }
 
 // ── registration ────────────────────────────────────────────────────────────
-struct CordialFbsdAbiSymbol {
+struct IntoxicatedFbsdAbiSymbol {
     const char* name;
     void* addr;
 };
 
-const struct CordialFbsdAbiSymbol* cordial_fbsd_abi_symbols(size_t* count) {
-    static const struct CordialFbsdAbiSymbol table[] = {
-        {"__errno", (void*)&cordial_fbsd_bionic_errno},
-        {"epoll_create", (void*)&cordial_fbsd_epoll_create},
-        {"epoll_create1", (void*)&cordial_fbsd_epoll_create1},
-        {"epoll_ctl", (void*)&cordial_fbsd_epoll_ctl},
-        {"epoll_wait", (void*)&cordial_fbsd_epoll_wait},
-        {"pthread_condattr_init", (void*)&cordial_fbsd_condattr_init},
-        {"pthread_condattr_destroy", (void*)&cordial_fbsd_condattr_destroy},
-        {"pthread_condattr_setclock", (void*)&cordial_fbsd_condattr_setclock},
-        {"pthread_condattr_getclock", (void*)&cordial_fbsd_condattr_getclock},
-        {"__open_2", (void*)&cordial_fbsd___open_2},
-        {"openat", (void*)&cordial_fbsd_openat},
-        {"pipe2", (void*)&cordial_fbsd_pipe2},
-        {"fcntl", (void*)&cordial_fbsd_fcntl},
-        {"socket", (void*)&cordial_fbsd_socket},
-        {"socketpair", (void*)&cordial_fbsd_socketpair},
-        {"eventfd", (void*)&cordial_fbsd_eventfd},
-        {"bind", (void*)&cordial_fbsd_bind},
-        {"connect", (void*)&cordial_fbsd_connect},
-        {"accept", (void*)&cordial_fbsd_accept},
-        {"accept4", (void*)&cordial_fbsd_accept4},
-        {"getsockname", (void*)&cordial_fbsd_getsockname},
-        {"getpeername", (void*)&cordial_fbsd_getpeername},
-        {"setsockopt", (void*)&cordial_fbsd_setsockopt},
-        {"getsockopt", (void*)&cordial_fbsd_getsockopt},
-        {"send", (void*)&cordial_fbsd_send},
-        {"sendto", (void*)&cordial_fbsd_sendto},
-        {"__sendto_chk", (void*)&cordial_fbsd___sendto_chk},
-        {"recv", (void*)&cordial_fbsd_recv},
-        {"recvfrom", (void*)&cordial_fbsd_recvfrom},
-        {"sendmsg", (void*)&cordial_fbsd_sendmsg},
-        {"recvmsg", (void*)&cordial_fbsd_recvmsg},
-        {"sendmmsg", (void*)&cordial_fbsd_sendmmsg},
-        {"recvmmsg", (void*)&cordial_fbsd_recvmmsg},
-        {"poll", (void*)&cordial_fbsd_poll},
-        {"__poll_chk", (void*)&cordial_fbsd___poll_chk},
-        {"ioctl", (void*)&cordial_fbsd_ioctl},
-        {"read", (void*)&cordial_fbsd_read},
-        {"write", (void*)&cordial_fbsd_write},
-        {"__read_chk", (void*)&cordial_fbsd___read_chk},
-        {"__write_chk", (void*)&cordial_fbsd___write_chk},
-        {"readv", (void*)&cordial_fbsd_readv},
-        {"writev", (void*)&cordial_fbsd_writev},
-        {"pread", (void*)&cordial_fbsd_pread},
-        {"pread64", (void*)&cordial_fbsd_pread},
-        {"pwrite", (void*)&cordial_fbsd_pwrite},
-        {"pwrite64", (void*)&cordial_fbsd_pwrite},
-        {"close", (void*)&cordial_fbsd_close},
-        {"listen", (void*)&cordial_fbsd_listen},
-        {"shutdown", (void*)&cordial_fbsd_shutdown},
-        {"dup2", (void*)&cordial_fbsd_dup2},
-        {"lseek", (void*)&cordial_fbsd_lseek},
-        {"select", (void*)&cordial_fbsd_select},
-        {"inet_pton", (void*)&cordial_fbsd_inet_pton},
-        {"inet_ntop", (void*)&cordial_fbsd_inet_ntop},
-        {"getnameinfo", (void*)&cordial_fbsd_getnameinfo},
-        {"strerror", (void*)&cordial_fbsd_strerror},
-        {"strerror_r", (void*)&cordial_fbsd_strerror_r},
-        {"__gnu_strerror_r", (void*)&cordial_fbsd___gnu_strerror_r},
+const struct IntoxicatedFbsdAbiSymbol* intoxicated_fbsd_abi_symbols(size_t* count) {
+    static const struct IntoxicatedFbsdAbiSymbol table[] = {
+        {"__errno", (void*)&intoxicated_fbsd_bionic_errno},
+        {"epoll_create", (void*)&intoxicated_fbsd_epoll_create},
+        {"epoll_create1", (void*)&intoxicated_fbsd_epoll_create1},
+        {"epoll_ctl", (void*)&intoxicated_fbsd_epoll_ctl},
+        {"epoll_wait", (void*)&intoxicated_fbsd_epoll_wait},
+        {"pthread_condattr_init", (void*)&intoxicated_fbsd_condattr_init},
+        {"pthread_condattr_destroy", (void*)&intoxicated_fbsd_condattr_destroy},
+        {"pthread_condattr_setclock", (void*)&intoxicated_fbsd_condattr_setclock},
+        {"pthread_condattr_getclock", (void*)&intoxicated_fbsd_condattr_getclock},
+        {"__open_2", (void*)&intoxicated_fbsd___open_2},
+        {"openat", (void*)&intoxicated_fbsd_openat},
+        {"pipe2", (void*)&intoxicated_fbsd_pipe2},
+        {"fcntl", (void*)&intoxicated_fbsd_fcntl},
+        {"socket", (void*)&intoxicated_fbsd_socket},
+        {"socketpair", (void*)&intoxicated_fbsd_socketpair},
+        {"eventfd", (void*)&intoxicated_fbsd_eventfd},
+        {"bind", (void*)&intoxicated_fbsd_bind},
+        {"connect", (void*)&intoxicated_fbsd_connect},
+        {"accept", (void*)&intoxicated_fbsd_accept},
+        {"accept4", (void*)&intoxicated_fbsd_accept4},
+        {"getsockname", (void*)&intoxicated_fbsd_getsockname},
+        {"getpeername", (void*)&intoxicated_fbsd_getpeername},
+        {"setsockopt", (void*)&intoxicated_fbsd_setsockopt},
+        {"getsockopt", (void*)&intoxicated_fbsd_getsockopt},
+        {"send", (void*)&intoxicated_fbsd_send},
+        {"sendto", (void*)&intoxicated_fbsd_sendto},
+        {"__sendto_chk", (void*)&intoxicated_fbsd___sendto_chk},
+        {"recv", (void*)&intoxicated_fbsd_recv},
+        {"recvfrom", (void*)&intoxicated_fbsd_recvfrom},
+        {"sendmsg", (void*)&intoxicated_fbsd_sendmsg},
+        {"recvmsg", (void*)&intoxicated_fbsd_recvmsg},
+        {"sendmmsg", (void*)&intoxicated_fbsd_sendmmsg},
+        {"recvmmsg", (void*)&intoxicated_fbsd_recvmmsg},
+        {"poll", (void*)&intoxicated_fbsd_poll},
+        {"__poll_chk", (void*)&intoxicated_fbsd___poll_chk},
+        {"ioctl", (void*)&intoxicated_fbsd_ioctl},
+        {"read", (void*)&intoxicated_fbsd_read},
+        {"write", (void*)&intoxicated_fbsd_write},
+        {"__read_chk", (void*)&intoxicated_fbsd___read_chk},
+        {"__write_chk", (void*)&intoxicated_fbsd___write_chk},
+        {"readv", (void*)&intoxicated_fbsd_readv},
+        {"writev", (void*)&intoxicated_fbsd_writev},
+        {"pread", (void*)&intoxicated_fbsd_pread},
+        {"pread64", (void*)&intoxicated_fbsd_pread},
+        {"pwrite", (void*)&intoxicated_fbsd_pwrite},
+        {"pwrite64", (void*)&intoxicated_fbsd_pwrite},
+        {"close", (void*)&intoxicated_fbsd_close},
+        {"listen", (void*)&intoxicated_fbsd_listen},
+        {"shutdown", (void*)&intoxicated_fbsd_shutdown},
+        {"dup2", (void*)&intoxicated_fbsd_dup2},
+        {"lseek", (void*)&intoxicated_fbsd_lseek},
+        {"select", (void*)&intoxicated_fbsd_select},
+        {"inet_pton", (void*)&intoxicated_fbsd_inet_pton},
+        {"inet_ntop", (void*)&intoxicated_fbsd_inet_ntop},
+        {"getnameinfo", (void*)&intoxicated_fbsd_getnameinfo},
+        {"strerror", (void*)&intoxicated_fbsd_strerror},
+        {"strerror_r", (void*)&intoxicated_fbsd_strerror_r},
+        {"__gnu_strerror_r", (void*)&intoxicated_fbsd___gnu_strerror_r},
     };
     *count = sizeof table / sizeof table[0];
     return table;

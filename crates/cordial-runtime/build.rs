@@ -52,14 +52,14 @@ fn main() {
     stamp_commit();
 }
 
-/// `CORDIAL_GIT_SHA` for `desktop::title`: the short commit, with `-dirty`
+/// `INTOXICATED_GIT_SHA` for `desktop::title`: the short commit, with `-dirty`
 /// when tracked files have uncommitted changes. A packager building without a
-/// `.git` can set `CORDIAL_GIT_SHA` itself. Neither leaves it unset.
+/// `.git` can set `INTOXICATED_GIT_SHA` itself. Neither leaves it unset.
 fn stamp_commit() {
-    println!("cargo:rerun-if-env-changed=CORDIAL_GIT_SHA");
-    if let Ok(sha) = std::env::var("CORDIAL_GIT_SHA") {
+    println!("cargo:rerun-if-env-changed=INTOXICATED_GIT_SHA");
+    if let Ok(sha) = std::env::var("INTOXICATED_GIT_SHA") {
         if !sha.trim().is_empty() {
-            println!("cargo:rustc-env=CORDIAL_GIT_SHA={}", sha.trim());
+            println!("cargo:rustc-env=INTOXICATED_GIT_SHA={}", sha.trim());
             return;
         }
     }
@@ -87,5 +87,5 @@ fn stamp_commit() {
         return;
     };
     let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
-    println!("cargo:rustc-env=CORDIAL_GIT_SHA={sha}{}", if dirty { "-dirty" } else { "" });
+    println!("cargo:rustc-env=INTOXICATED_GIT_SHA={sha}{}", if dirty { "-dirty" } else { "" });
 }

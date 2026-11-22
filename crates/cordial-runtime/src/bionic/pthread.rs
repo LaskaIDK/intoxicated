@@ -118,7 +118,7 @@ unsafe fn make_cond(p: *mut c_void, attr: *const c_void) {
     // game join's RakNet update thread entered such a wait and never came back,
     // so no handshake was ever sent. The attribute now decides; its clock id is
     // translated in `pthread_condattr_setclock` (freebsd_abi.c).
-    // `CORDIAL_COND_FORCE_MONOTONIC=1` restores the old behaviour as a control.
+    // `INTOXICATED_COND_FORCE_MONOTONIC=1` restores the old behaviour as a control.
     #[cfg(target_os = "freebsd")]
     {
         extern "C" {
@@ -126,7 +126,7 @@ unsafe fn make_cond(p: *mut c_void, attr: *const c_void) {
         }
         // The attribute is a bionic `long` holding a FreeBSD clock id, owned
         // by freebsd_abi.c's condattr functions; 4 is CLOCK_MONOTONIC.
-        let monotonic = std::env::var_os("CORDIAL_COND_FORCE_MONOTONIC").is_some()
+        let monotonic = std::env::var_os("INTOXICATED_COND_FORCE_MONOTONIC").is_some()
             || (!attr.is_null() && *(attr as *const i64) == 4);
         if monotonic {
             bionic_cond_init_monotonic(p);
@@ -292,8 +292,8 @@ pub extern "C" fn cond_timedwait(
 /// `condition_variable timed_wait failed`, so every *genuine* timeout on
 /// FreeBSD became an exception in whatever engine task was waiting. EINVAL,
 /// EPERM and EBUSY share values between the two, so only the timeout needs
-/// mapping. `CORDIAL_COND_ERRNO_RAW=1` restores the old passthrough as a
-/// control; `CORDIAL_TRACE_COND=1` reports how many timeouts were translated.
+/// mapping. `INTOXICATED_COND_ERRNO_RAW=1` restores the old passthrough as a
+/// control; `INTOXICATED_TRACE_COND=1` reports how many timeouts were translated.
 #[cfg(target_os = "freebsd")]
 fn cond_timedwait_result_to_linux(r: c_int) -> c_int {
     const HOST_ETIMEDOUT: c_int = 60;
@@ -305,10 +305,10 @@ fn cond_timedwait_result_to_linux(r: c_int) -> c_int {
         return r;
     }
     let n = TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
-    if *TRACE.get_or_init(|| std::env::var_os("CORDIAL_TRACE_COND").is_some()) && n.is_power_of_two() {
+    if *TRACE.get_or_init(|| std::env::var_os("INTOXICATED_TRACE_COND").is_some()) && n.is_power_of_two() {
         eprintln!("[cond] pthread_cond_timedwait timeouts so far: {n}");
     }
-    if *RAW.get_or_init(|| std::env::var_os("CORDIAL_COND_ERRNO_RAW").is_some()) {
+    if *RAW.get_or_init(|| std::env::var_os("INTOXICATED_COND_ERRNO_RAW").is_some()) {
         r
     } else {
         LINUX_ETIMEDOUT

@@ -1,14 +1,16 @@
 //! Where a session is kept: a `0600` file in the profile.
 //!
-//! [`crate::cookies`] made Cordial the custodian of a live `.ROBLOSECURITY`,
+//! [`crate::cookies`] made the client the custodian of a live `.ROBLOSECURITY`,
 //! a bearer token that is whole-account access, and [`crate::identity`] added
 //! the username and user id beside it. Both are kept as plaintext files in the
 //! profile directory, which is itself `0700`.
 //!
 //! The desktop Secret Service backend that used to sit in front of this went
-//! with zbus. `CORDIAL_SECRET_STORE` is still read, and the only value it may
-//! hold is `file` (or nothing): anything else stops the client with a message
-//! rather than quietly keeping a session somewhere the user did not ask for.
+//! with zbus. `CORDIAL_SECRET_STORE`, the name that backend was chosen by, is
+//! still read, and the only value it may hold is `file` (or nothing): anything
+//! else stops the client with a message rather than quietly keeping a session
+//! somewhere the user did not ask for. The name stays because the check is for
+//! somebody who set it under that name.
 //!
 //! **Nothing in this module prints a secret at any verbosity.** Bodies are
 //! passed as strings and never formatted into a message; where a length is
@@ -149,7 +151,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("cordial-secrets-test-{tag}"));
+        let p = std::env::temp_dir().join(format!("intoxicated-secrets-test-{tag}"));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p

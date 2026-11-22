@@ -377,8 +377,8 @@ static std::string build_user_agent() {
     // three shapes below are all app-token (`RobloxApp/...`) strings, which the
     // service reads as the mobile app; this override exists to present the
     // desktop string the surviving client uses instead, without guessing its
-    // syntax. Set `CORDIAL_UA='Roblox/WinInet'` to use it.
-    if (const char* ua = getenv("CORDIAL_UA")) {
+    // syntax. Set `INTOXICATED_UA='Roblox/WinInet'` to use it.
+    if (const char* ua = getenv("INTOXICATED_UA")) {
         if (*ua) {
             return std::string(ua);
         }
@@ -1579,16 +1579,17 @@ public:
         p->appBuildVariant = S("release");
         p->appVersion = S("");
         p->country = S("US");
-        // EXPERIMENT (CORDIAL_DEVICE_STRINGS): the surviving client (mocktail)
+        // EXPERIMENT (INTOXICATED_DEVICE_NAME, _MANUFACTURER, _SOC_MODEL and
+        // _DEVICE_SKU): the surviving client (mocktail)
         // reports deviceName "Windows 11 PC"; Cordial reported "Cordial". The
         // pc-windows-11 profile never changed these (they were hardcoded). Testing
         // whether the server allowlists/validates the device strings by matching
         // mocktail's exactly. Default keeps the honest Cordial names.
         {
-            const char* dn = getenv("CORDIAL_DEVICE_NAME");
-            const char* mf = getenv("CORDIAL_MANUFACTURER");
-            const char* sm = getenv("CORDIAL_SOC_MODEL");
-            const char* sk = getenv("CORDIAL_DEVICE_SKU");
+            const char* dn = getenv("INTOXICATED_DEVICE_NAME");
+            const char* mf = getenv("INTOXICATED_MANUFACTURER");
+            const char* sm = getenv("INTOXICATED_SOC_MODEL");
+            const char* sk = getenv("INTOXICATED_DEVICE_SKU");
             p->deviceName = S(dn && *dn ? dn : "Cordial");
             p->deviceSku = S(sk && *sk ? sk : "cordial");
             p->manufacturer = S(mf && *mf ? mf : "Cordial");
@@ -1629,10 +1630,10 @@ public:
         // mid-range phone's 8 GB, so the engine was told two different sizes for
         // the same machine. A current flagship (e.g. ROG Phone 8 Pro, 16-24 GB),
         // on which the same places render with full meshes, reports its own.
-        // INFERRED that the engine tiers on it; CORDIAL_DEVICE_RAM_MB sets a
+        // INFERRED that the engine tiers on it; INTOXICATED_DEVICE_RAM_MB sets a
         // value and `off` restores 8192 as the control.
         {
-            const char* forced = getenv("CORDIAL_DEVICE_RAM_MB");
+            const char* forced = getenv("INTOXICATED_DEVICE_RAM_MB");
             if (forced && strcmp(forced, "off") == 0) {
                 // keep the default
             } else if (forced && atoi(forced) > 0) {
@@ -1810,7 +1811,7 @@ public:
     // methods; the field hooks above stay for anything that does read directly.
     std::shared_ptr<DeviceParams> get_deviceParams(ENV*) { return deviceParams; }
     std::shared_ptr<PlatformParams> get_platformParams(ENV*) { return platformParams; }
-    std::shared_ptr<String> get_baseURL(ENV*) { if (getenv("CORDIAL_TRACE_BASEURL")) fprintf(stderr, "[baseurl] engine read InitParams.baseURL() = %s\n", baseURL ? baseURL->c_str() : "(null)"); return baseURL; }
+    std::shared_ptr<String> get_baseURL(ENV*) { if (getenv("INTOXICATED_TRACE_BASEURL")) fprintf(stderr, "[baseurl] engine read InitParams.baseURL() = %s\n", baseURL ? baseURL->c_str() : "(null)"); return baseURL; }
     std::shared_ptr<String> get_buildVariant(ENV*) { return buildVariant; }
     std::shared_ptr<String> get_userAgent(ENV*) { return userAgent; }
     jboolean get_isPotato(ENV*) { return isPotato; }
@@ -1820,7 +1821,7 @@ public:
 
     static std::shared_ptr<InitParams> Create(ENV* env, const char* assets, int width, int height) {
         auto p = std::make_shared<InitParams>();
-        p->baseURL = S(getenv("CORDIAL_BASE_URL") ? getenv("CORDIAL_BASE_URL") : "https://www.roblox.com");
+        p->baseURL = S(getenv("INTOXICATED_BASE_URL") ? getenv("INTOXICATED_BASE_URL") : "https://www.roblox.com");
         p->buildVariant = S("release");
         // See `build_user_agent`. The literal that used to be here was
         // invented, and the comment beside it claimed the opposite.

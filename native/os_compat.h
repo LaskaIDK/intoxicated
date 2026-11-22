@@ -11,7 +11,7 @@
 #  include <pthread_np.h>
 // Linux's gettid(2) has no FreeBSD syscall; pthread_getthreadid_np() is the
 // documented equivalent and returns the same small integer tid.
-static inline long cordial_gettid(void) { return (long)pthread_getthreadid_np(); }
+static inline long intoxicated_gettid(void) { return (long)pthread_getthreadid_np(); }
 // FreeBSD has no O_TMPFILE. Callers only test `flags & O_TMPFILE`; defining it
 // to 0 makes that test always false, which is the correct behaviour when the
 // kernel cannot create an unnamed temp file this way.
@@ -21,12 +21,12 @@ static inline long cordial_gettid(void) { return (long)pthread_getthreadid_np();
 #else
 #  include <unistd.h>
 #  include <sys/syscall.h>
-static inline long cordial_gettid(void) { return (long)::syscall(SYS_gettid); }
+static inline long intoxicated_gettid(void) { return (long)::syscall(SYS_gettid); }
 #endif
 
 // A numeric identity for a pthread_t. On Linux pthread_t is an integer; on
 // FreeBSD it is a pointer. Routing through uintptr_t yields a stable unsigned
 // value on both without tripping C++'s static_cast rules.
-static inline unsigned long cordial_pthread_id(pthread_t t) {
+static inline unsigned long intoxicated_pthread_id(pthread_t t) {
     return (unsigned long)(uintptr_t)t;
 }

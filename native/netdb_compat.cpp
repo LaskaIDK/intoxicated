@@ -139,7 +139,7 @@ int cordial_getaddrinfo(const char* node, const char* service,
         // glibc, but not with FreeBSD: bionic's AF_INET6 is 10, FreeBSD's 28, and
         // FreeBSD 10 is AF_CCITT -- a v6-only lookup came back EAI_FAMILY.
 #if defined(__FreeBSD__)
-        host_hints.ai_family = cordial_fbsd_af_from_linux(hints->ai_family);
+        host_hints.ai_family = intoxicated_fbsd_af_from_linux(hints->ai_family);
         if (host_hints.ai_family < 0) {
             if (res) *res = nullptr;
             return 5; // bionic EAI_FAMILY
@@ -193,11 +193,11 @@ int cordial_getaddrinfo(const char* node, const char* service,
         // result's family as 0x0210 and a v6 one as a family it has no name
         // for -- every address it was handed was unusable. Translate to the
         // Linux layout the engine was compiled against.
-        b->ai_family = cordial_fbsd_af_to_linux(g->ai_family);
+        b->ai_family = intoxicated_fbsd_af_to_linux(g->ai_family);
         b->ai_addrlen = 0;
         if (g->ai_addr && g->ai_addrlen > 0) {
             unsigned char tmp[sizeof(struct sockaddr_storage)];
-            size_t n = cordial_fbsd_sockaddr_to_linux(g->ai_addr, tmp, sizeof tmp);
+            size_t n = intoxicated_fbsd_sockaddr_to_linux(g->ai_addr, tmp, sizeof tmp);
             if (n > 0) {
                 b->ai_addr = static_cast<struct sockaddr*>(std::malloc(n));
                 if (b->ai_addr) {

@@ -17,20 +17,20 @@ extern "C" {
 // Linux open(2) flags -> FreeBSD. Returns 0 and stores the host word, or -1 with
 // the engine's errno already set (Linux-numbered) for a bit that has no honest
 // FreeBSD equivalent.
-int cordial_fbsd_open_flags(int lx_flags, int* host_flags);
+int intoxicated_fbsd_open_flags(int lx_flags, int* host_flags);
 // Whether a Linux open(2) flag word carries a mode argument (O_CREAT/O_TMPFILE).
-int cordial_fbsd_open_takes_mode(int lx_flags);
+int intoxicated_fbsd_open_takes_mode(int lx_flags);
 // After a failed host call: rewrite the thread's errno from FreeBSD numbering to
 // Linux numbering, and remember that it has been, so `__errno` does not
 // translate it a second time.
-void cordial_fbsd_errno_to_linux(void);
+void intoxicated_fbsd_errno_to_linux(void);
 // FreeBSD sockaddr -> Linux layout into `out` (at most `cap` bytes; truncated
 // like the kernel truncates). Returns the full Linux length, or 0 if the family
 // has no translation.
-size_t cordial_fbsd_sockaddr_to_linux(const struct sockaddr* in, void* out, size_t cap);
+size_t intoxicated_fbsd_sockaddr_to_linux(const struct sockaddr* in, void* out, size_t cap);
 // Address family numbering, both directions. -1 for a family with no match.
-int cordial_fbsd_af_to_linux(int host_af);
-int cordial_fbsd_af_from_linux(int lx_af);
+int intoxicated_fbsd_af_to_linux(int host_af);
+int intoxicated_fbsd_af_from_linux(int lx_af);
 
 #ifdef __cplusplus
 }

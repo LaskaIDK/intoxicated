@@ -2,8 +2,8 @@
 //!
 //! **Why this exists rather than GDK.** `clipboard.rs` reached the host
 //! clipboard through `gdk::Display::default()`, and on the X11 backend GTK is
-//! never initialised -- `window.rs` opens a raw Xlib toplevel and nothing else
-//! (ADR-024). So every paste and every copy failed with "GTK has no display
+//! never initialised -- `window.rs` opens a raw Xlib toplevel and nothing
+//! else. So every paste and every copy failed with "GTK has no display
 //! open", and on X11 that error went to a trace that is off by default: Ctrl+V
 //! did nothing and said nothing, and text the engine asked to copy never left
 //! the process. Opening GTK on X11 just for its clipboard would be a second
@@ -21,12 +21,12 @@
 //! 256 KiB), so `INCR` is never needed on the sending side.
 //!
 //! **The copy dies with the process.** X has no clipboard storage of its own:
-//! the text lives in whichever client owns the selection, and when Cordial
+//! the text lives in whichever client owns the selection, and when Intoxicated
 //! exits the clipboard is empty unless a clipboard manager took a copy. That is
 //! how every X11 client behaves, and an i3 session usually runs no manager.
 //!
 //! **Reading.** `XConvertSelection(CLIPBOARD, UTF8_STRING)` onto a property on
-//! Cordial's own window, then a bounded wait for the `SelectionNotify`, falling
+//! Intoxicated's own window, then a bounded wait for the `SelectionNotify`, falling
 //! back to `STRING` once if the owner refuses UTF-8. The wait is the same 400 ms
 //! the GDK path uses and has the same shape: non-blocking checks
 //! (`XCheckTypedWindowEvent`, which removes only the one event and leaves every
@@ -74,7 +74,7 @@ pub struct Atoms {
     pub utf8_string: Atom,
     pub text: Atom,
     pub incr: Atom,
-    /// The property on Cordial's own window that a conversion is delivered
+    /// The property on Intoxicated's own window that a conversion is delivered
     /// into. Any name works; ICCCM asks only that it be one the requestor owns.
     pub transfer: Atom,
 }
@@ -303,7 +303,7 @@ unsafe impl Sync for X11Clipboard {}
 
 static CLIPBOARD: OnceLock<Result<X11Clipboard, String>> = OnceLock::new();
 
-/// The X server time of the last key press Cordial saw.
+/// The X server time of the last key press Intoxicated saw.
 ///
 /// ICCCM asks for a real timestamp on `SetSelectionOwner` and
 /// `ConvertSelection` rather than `CurrentTime`, so that a slow request cannot
@@ -346,7 +346,7 @@ pub fn current() -> Option<Result<&'static X11Clipboard, String>> {
             utf8_string: intern("UTF8_STRING"),
             text: intern("TEXT"),
             incr: intern("INCR"),
-            transfer: intern("CORDIAL_CLIPBOARD"),
+            transfer: intern("INTOXICATED_CLIPBOARD"),
         };
         if atoms.clipboard == NONE || atoms.utf8_string == NONE || atoms.transfer == NONE {
             return Err("the X server would not intern the clipboard atoms".into());
@@ -396,7 +396,7 @@ fn trace() -> bool {
 
 impl X11Clipboard {
     /// Claim `CLIPBOARD` with `text`. Fails, rather than reporting success,
-    /// when the server did not make Cordial the owner.
+    /// when the server did not make Intoxicated the owner.
     pub fn set_text(&self, text: &str) -> Result<(), String> {
         let dated = user_time();
         let times: &[c_ulong] = if dated != 0 { &[dated, CURRENT_TIME] } else { &[CURRENT_TIME] };
@@ -414,7 +414,7 @@ impl X11Clipboard {
             }
         }
         *self.owned.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Err("the X server did not make Cordial the CLIPBOARD owner".into())
+        Err("the X server did not make Intoxicated the CLIPBOARD owner".into())
     }
 
     /// Read `CLIPBOARD` as text, waiting at most `timeout` in total.
@@ -429,11 +429,11 @@ impl X11Clipboard {
             );
         }
         if owner == self.window {
-            // Cordial's own copy. A conversion would be a request to itself,
+            // Intoxicated's own copy. A conversion would be a request to itself,
             // which this thread could only answer by returning to the pump.
             return match &*self.owned.lock().unwrap_or_else(|e| e.into_inner()) {
                 Some(o) => Ok(o.text.clone()),
-                None => Err("Cordial owns the CLIPBOARD but holds no text".into()),
+                None => Err("Intoxicated owns the CLIPBOARD but holds no text".into()),
             };
         }
 
@@ -555,7 +555,7 @@ impl X11Clipboard {
         } else {
             match &*self.owned.lock().unwrap_or_else(|e| e.into_inner()) {
                 Some(o) => answer_request(req.target, &self.atoms, &o.text, o.time),
-                None => Answer::Refuse("Cordial holds no text"),
+                None => Answer::Refuse("Intoxicated holds no text"),
             }
         };
         // SAFETY: the requestor's window id and atoms came from the server;
@@ -733,14 +733,14 @@ mod tests {
 
     /// Both directions against a real X server and a real other client.
     ///
-    /// Ignored, and refuses to run unless `CORDIAL_CLIPBOARD_LIVE_TEST=1` is set
+    /// Ignored, and refuses to run unless `INTOXICATED_CLIPBOARD_LIVE_TEST=1` is set
     /// and `DISPLAY` is not `:0`, because it takes the display's clipboard and
     /// would throw away whatever the person at that desk had copied. Point it
     /// at a private server:
     ///
     /// ```text
     /// Xvfb :97 -nolisten tcp &
-    /// DISPLAY=:97 CORDIAL_CLIPBOARD_LIVE_TEST=1 cargo test -p cordial-runtime \
+    /// DISPLAY=:97 INTOXICATED_CLIPBOARD_LIVE_TEST=1 cargo test -p cordial-runtime \
     ///   --release -- --ignored --test-threads=1 x11_clipboard_round_trips
     /// ```
     ///
@@ -751,8 +751,8 @@ mod tests {
     fn x11_clipboard_round_trips_with_another_client() {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        if std::env::var_os("CORDIAL_CLIPBOARD_LIVE_TEST").is_none() {
-            panic!("refusing to take a clipboard without CORDIAL_CLIPBOARD_LIVE_TEST=1");
+        if std::env::var_os("INTOXICATED_CLIPBOARD_LIVE_TEST").is_none() {
+            panic!("refusing to take a clipboard without INTOXICATED_CLIPBOARD_LIVE_TEST=1");
         }
         let display = std::env::var("DISPLAY").unwrap_or_default();
         assert!(display != ":0" && !display.is_empty(), "refusing DISPLAY={display:?}");
@@ -760,8 +760,8 @@ mod tests {
         super::super::window::open(64, 64, "clipboard probe").expect("an X display");
         let cb = current().expect("the X11 backend").expect("a clipboard");
 
-        // Cordial -> another client, as UTF8_STRING.
-        let sent = "cordial→xclip ✓ naïve";
+        // Intoxicated -> another client, as UTF8_STRING.
+        let sent = "intoxicated→xclip ü naïve";
         cb.set_text(sent).expect("ownership");
         let read = |target: &str| {
             let mut child = Command::new("xclip")
@@ -791,7 +791,7 @@ mod tests {
         println!("xclip read STRING of non-Latin-1 text: ok={ok} {} bytes", got.len());
         assert!(!ok || got.is_empty(), "a lossy STRING was served: {got:?}");
 
-        // Another client -> Cordial. `xclip -i` forks and owns the selection
+        // Another client -> Intoxicated. `xclip -i` forks and owns the selection
         // until somebody else takes it, which the last step does.
         let pasted = "from xclip: Grüße ✓";
         let mut child = Command::new("xclip")
@@ -803,7 +803,7 @@ mod tests {
         child.wait().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
         cb.serve_queued();
-        assert!(!cb.holds_text(), "SelectionClear did not drop Cordial's copy");
+        assert!(!cb.holds_text(), "SelectionClear did not drop Intoxicated's copy");
         let t0 = std::time::Instant::now();
         let got = cb
             .read_text(std::time::Duration::from_millis(400), 64 * 1024)

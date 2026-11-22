@@ -1384,7 +1384,7 @@ extern "C" fn vk_create_swapchain_khr(
     // Diagnostic: log the engine function that creates the swapchain (the render
     // thread's render path), so it can be decompiled. Reads the saved return
     // address at [rbp+8]; subtract the run's libroblox base for the VA.
-    if std::env::var_os("CORDIAL_LOG_SWC_CALLER").is_some() {
+    if std::env::var_os("INTOXICATED_LOG_SWC_CALLER").is_some() {
         let ra: usize;
         // SAFETY: reading the caller's return address from the standard frame.
         unsafe { std::arch::asm!("mov {}, [rbp+8]", out(reg) ra, options(nostack, preserves_flags)); }

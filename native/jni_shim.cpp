@@ -55,7 +55,7 @@ void dump_classes_now() {
 }
 
 [[noreturn]] void report_terminate() {
-    fprintf(stderr, "\n*** uncaught C++ exception on thread %ld ***\n", cordial_gettid());
+    fprintf(stderr, "\n*** uncaught C++ exception on thread %ld ***\n", intoxicated_gettid());
     if (auto e = std::current_exception()) {
         try {
             std::rethrow_exception(e);

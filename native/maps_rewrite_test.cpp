@@ -4,11 +4,12 @@
 // The rewrite matched `/home/pascal/...` literally until it was derived from
 // the process. Two things have to stay true across that change and both are
 // easy to break silently, because a wrong rewrite produces a perfectly
-// plausible map: the output for the layout the literals spelled must not move
-// by a byte (the expected text below is what the literal version produced from
-// the same input), and the same layout under another HOME, another APK and
-// another executable must come out identical to it rather than with its
-// engine, APK and executable lines blanked.
+// plausible map: the output for the launcher's layout must not move by a byte
+// (the engine, APK and executable lines below are what the literal version
+// produced), and the same layout under another HOME, another APK and another
+// executable must come out identical to it rather than with its engine, APK
+// and executable lines blanked. Paths in the profile and in the inherited
+// runtime's own data directory carry the client's name, so they are blanked.
 
 #include "maps_rewrite.h"
 
@@ -19,9 +20,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-using cordial::maps::make_sources;
-using cordial::maps::rewrite_line;
-using cordial::maps::Sources;
+using intoxicated::maps::make_sources;
+using intoxicated::maps::rewrite_line;
+using intoxicated::maps::Sources;
 
 namespace {
 
@@ -61,17 +62,17 @@ const std::string k_pascal =
     "800300000-800400000 r--p 00000000 00:00 79 /compat/linux/usr/lib64/libc.so.6\n"
     "800400000-800500000 r--p 00000000 00:00 80 /compat/linux/lib/libz.so.1\n"
     "800500000-800600000 r--p 00000000 00:00 81 /compat/linux/etc/ld.so.cache\n"
-    "900000000-904000000 r-xp 00000000 00:00 5555 /home/pascal/.cache/cordial-apk-new/lib/x86_64/libroblox.so\n"
-    "904000000-905000000 r--p 00000000 00:00 5556 /home/pascal/.cache/cordial-apk-new/candidate-0.apk\n"
-    "905000000-905100000 rw-p 00000000 00:00 5557 /home/pascal/.cache/cordial-agent-play/cordial/profiles/default/appData/x.db\n"
-    "905100000-905200000 rw-p 00000000 00:00 5558 /home/pascal/.cache/cordial-agent-play/files/rbx-storage.db\n"
+    "900000000-904000000 r-xp 00000000 00:00 5555 /home/pascal/.cache/intoxicated/apk/lib/x86_64/libroblox.so\n"
+    "904000000-905000000 r--p 00000000 00:00 5556 /home/pascal/.cache/intoxicated/apk/candidate-0.apk\n"
+    "905000000-905100000 rw-p 00000000 00:00 5557 /home/pascal/.local/share/intoxicated/profiles/default/data/x.db\n"
+    "905100000-905200000 rw-p 00000000 00:00 5558 /home/pascal/.local/share/cordial/asset-trace.log\n"
     "905200000-905300000 r--p 00000000 00:00 5559 /home/pascal/.local/share/fonts/font.ttf\n"
     "905300000-905400000 r--p 00000000 00:00 5560 /home/pascal/Downloads/blob.bin\n"
     "906000000-906100000 r--p 00000000 00:00 90 /usr/local/lib/libX11.so.6\n"
     "907000000-907100000 rw-p 00000000 00:00 0 [heap]\n"
     "7fffffde0000-7ffffffff000 rw-p 00000000 00:00 0 [stack]\n";
 
-// What the literal `/home/pascal` rules produced from `k_pascal`.
+// What the rules produce from `k_pascal`.
 const std::string k_expected =
     "00200000-00243000 r--p 00000000 00:00 1234 /apex/com.android.runtime/lib64/bionic/libc.so\n"
     "00243000-00500000 r-xp 00043000 00:00 1234 /apex/com.android.runtime/lib64/bionic/libc.so\n"
@@ -83,7 +84,7 @@ const std::string k_expected =
     "900000000-904000000 r-xp 00000000 00:00 5555 /data/app/~~kQ8fN2pLx==/com.roblox.client-Rz9mAoY7w==/lib/arm64/libroblox.so\n"
     "904000000-905000000 r--p 00000000 00:00 5556 /data/app/~~kQ8fN2pLx==/com.roblox.client-Rz9mAoY7w==/base.apk\n"
     "905000000-905100000 rw-p 00000000 00:00 5557\n"
-    "905100000-905200000 rw-p 00000000 00:00 5558 /data/user/0/com.roblox.client/files/rbx-storage.db\n"
+    "905100000-905200000 rw-p 00000000 00:00 5558\n"
     "905200000-905300000 r--p 00000000 00:00 5559 /data/data/com.roblox.client/.local/share/fonts/font.ttf\n"
     "905300000-905400000 r--p 00000000 00:00 5560 /data/data/com.roblox.client/Downloads/blob.bin\n"
     "906000000-906100000 r--p 00000000 00:00 90\n"
@@ -96,8 +97,8 @@ void the_launcher_layout_is_unchanged() {
            "fallback layout under /home/pascal differs from the literal rules");
     // The same layout, named explicitly the way cordial-run names it.
     const Sources explicit_src = make_sources(
-        "/home/pascal", "/home/pascal/.cache/cordial-apk-new/lib/x86_64",
-        "/home/pascal/.cache/cordial-apk-new/candidate-0.apk",
+        "/home/pascal", "/home/pascal/.cache/intoxicated/apk/lib/x86_64",
+        "/home/pascal/.cache/intoxicated/apk/candidate-0.apk",
         "/home/pascal/intoxicated/target/release/cordial-run", false);
     expect(rewrite(k_pascal, explicit_src) == k_expected,
            "explicit launcher layout differs from the literal rules");
@@ -108,9 +109,9 @@ void another_user_gets_the_same_map() {
         replaced(replaced(replaced(replaced(k_pascal,
                                             "/home/pascal/intoxicated/target/release/cordial-run",
                                             "/opt/intox/bin/cordial-run"),
-                                   "/home/pascal/.cache/cordial-apk-new/lib/x86_64",
+                                   "/home/pascal/.cache/intoxicated/apk/lib/x86_64",
                                    "/home/alice/roblox/lib/x86_64"),
-                          "/home/pascal/.cache/cordial-apk-new/candidate-0.apk",
+                          "/home/pascal/.cache/intoxicated/apk/candidate-0.apk",
                           "/home/alice/roblox/base.apk"),
                  "/home/pascal", "/home/alice");
     const Sources src = make_sources("/home/alice", "/home/alice/roblox/lib/x86_64",

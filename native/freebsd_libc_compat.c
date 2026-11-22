@@ -77,7 +77,7 @@ long long bionic_llroundl(__float128 x) {
 // returned unchanged so the engine still sees true failures. posix_fallocate
 // reports through its return value, never errno, so the engine's logged
 // "errno (...)" for these was always a stale value from an unrelated call.
-int cordial_posix_fallocate(int fd, off_t offset, off_t len) {
+int intoxicated_posix_fallocate(int fd, off_t offset, off_t len) {
     int rc = posix_fallocate(fd, offset, len);
     if (rc == 0)
         return 0;
@@ -210,13 +210,13 @@ int bionic_pthread_rwlock_destroy(void *l) { (void)l; return 0; }
 
 // FORTIFY open with no mode arg, and a registered prctl (unsupported).
 // The engine's Android anti-cheat root check reaches the filesystem through this
-// shim (confirmed by a live backtrace: libroblox -> cordial_fbsd___open_2 ->
+// shim (confirmed by a live backtrace: libroblox -> intoxicated_fbsd___open_2 ->
 // open), which calls the host open() directly and so bypasses s_open's hiding of
 // host-only root binaries. Without this, the check open()s FreeBSD's /usr/bin/su
 // and the server disconnects with reason 304. Decline the same paths s_open does.
-extern int cordial_path_is_hidden(const char *path);
+extern int intoxicated_path_is_hidden(const char *path);
 int __open_2(const char *path, int flags) {
-    if (cordial_path_is_hidden(path)) {
+    if (intoxicated_path_is_hidden(path)) {
         errno = ENOENT;
         return -1;
     }
@@ -225,8 +225,8 @@ int __open_2(const char *path, int flags) {
 
 // pipe2 logger + write-end table. The engine's GameActivity app thread makes a
 // command pipe (pipe2), ALooper_addFd's the READ end, and its android_main loop
-// dispatches commands read from it. cordial never feeds that pipe, so the
-// StartupController (created on command 3) never gets made. To fix that cordial
+// dispatches commands read from it. The runtime never fed that pipe, so the
+// StartupController (created on command 3) never got made. To fix that the runtime
 // needs the WRITE end, but only sees the read end (via ALooper_addFd). Record
 // every pipe2 pair here so the read->write mapping can be looked up later.
 #define PIPE_TAB 256
@@ -245,7 +245,7 @@ int pipe2(int fds[2], int flags) {
         g_pipe_wr[i] = fds[1];
         g_pipe_n++;
         pthread_mutex_unlock(&g_pipe_lock);
-        if (getenv("CORDIAL_TRACE_PIPE"))
+        if (getenv("INTOXICATED_TRACE_PIPE"))
             fprintf(stderr, "[pipe2] read=%d write=%d flags=0x%x\n", fds[0], fds[1], flags);
     }
     return r;
@@ -260,14 +260,14 @@ int pipe(int fds[2]) {
         g_pipe_wr[i] = fds[1];
         g_pipe_n++;
         pthread_mutex_unlock(&g_pipe_lock);
-        if (getenv("CORDIAL_TRACE_PIPE"))
+        if (getenv("INTOXICATED_TRACE_PIPE"))
             fprintf(stderr, "[pipe] read=%d write=%d\n", fds[0], fds[1]);
     }
     return r;
 }
 // Look up the write end paired with a given read-end fd (from a pipe/pipe2 call).
-// Returns -1 if unknown. cordial calls this to find the command pipe's write end.
-int cordial_pipe_write_end(int read_fd) {
+// Returns -1 if unknown. The runtime calls this to find the command pipe's write end.
+int intoxicated_pipe_write_end(int read_fd) {
     int w = -1;
     pthread_mutex_lock(&g_pipe_lock);
     for (int i = 0; i < g_pipe_n && i < PIPE_TAB; i++)
@@ -379,7 +379,7 @@ extern int _umtx_op(void *obj, int op, unsigned long val, void *uaddr, void *uad
 // every call. Benign first-call race.
 static int futex_trace_enabled(void) {
     static int v = -1;
-    if (v < 0) v = getenv("CORDIAL_TRACE_FUTEX") ? 1 : 0;
+    if (v < 0) v = getenv("INTOXICATED_TRACE_FUTEX") ? 1 : 0;
     return v;
 }
 
@@ -403,7 +403,7 @@ static long do_futex(void *uaddr, int op, unsigned int val, const struct timespe
                 ut._flags = 0; // plain WAIT is a relative timeout
                 ut._clockid = FBSD_CLOCK_MONOTONIC;
             }
-            // EXPERIMENT (CORDIAL_FUTEX_MINBLOCK=<us>): the TaskScheduler's
+            // EXPERIMENT (INTOXICATED_FUTEX_MINBLOCK=<us>): the TaskScheduler's
             // eventcount (TS::CV) waits with an absolute deadline that is the
             // stale next-frame time (already in the past because TS::Step hasn't
             // advanced the frame clock), so every WAIT_BITSET insta-ETIMEDOUTs and
@@ -414,7 +414,7 @@ static long do_futex(void *uaddr, int op, unsigned int val, const struct timespe
             // concurrent notify a window to land. Off by default.
             if (cmd == LX_FUTEX_WAIT_BITSET) {
                 static int mb = -2;
-                if (mb == -2) { const char *e = getenv("CORDIAL_FUTEX_MINBLOCK"); mb = e ? atoi(e) : -1; }
+                if (mb == -2) { const char *e = getenv("INTOXICATED_FUTEX_MINBLOCK"); mb = e ? atoi(e) : -1; }
                 if (mb > 0) {
                     struct timespec nowm; clock_gettime(4, &nowm);
                     long long now_us = (long long)nowm.tv_sec * 1000000LL + nowm.tv_nsec / 1000;
@@ -515,11 +515,11 @@ static int fbsd_clockid(int lx) {
 // these directly (not only via syscall), so both need an override.
 int bionic_clock_gettime(int lx_clockid, struct timespec *ts) {
     int r = clock_gettime(fbsd_clockid(lx_clockid), ts);
-    // DIAGNOSTIC (CORDIAL_TRACE_CLOCK=1): confirm the engine's clock_gettime is
+    // DIAGNOSTIC (INTOXICATED_TRACE_CLOCK=1): confirm the engine's clock_gettime is
     // actually routed through this shim, and whether the value advances. Prints
     // once per ~200k calls with the raw returned monotonic value.
     static int trace = -1;
-    if (trace < 0) trace = getenv("CORDIAL_TRACE_CLOCK") ? 1 : 0;
+    if (trace < 0) trace = getenv("INTOXICATED_TRACE_CLOCK") ? 1 : 0;
     if (trace && ts) {
         static unsigned long n;
         unsigned long i = __atomic_fetch_add(&n, 1UL, __ATOMIC_RELAXED);
@@ -555,14 +555,14 @@ int bionic_timerfd_create(int lx_clockid, int lx_flags) {
     if (lx_flags & LX_TFD_NONBLOCK) f |= FBSD_O_NONBLOCK;
     if (lx_flags & LX_TFD_CLOEXEC)  f |= FBSD_O_CLOEXEC;
     int fd = timerfd_create(fbsd_clockid(lx_clockid), f);
-    if (getenv("CORDIAL_TRACE_TIMERFD"))
+    if (getenv("INTOXICATED_TRACE_TIMERFD"))
         fprintf(stderr, "[timerfd] create(lx_clk=%d->fbsd=%d, lx_flags=0x%x->0x%x) = %d\n",
                 lx_clockid, fbsd_clockid(lx_clockid), lx_flags, f, fd);
     return fd;
 }
 int bionic_timerfd_settime(int fd, int flags, const void *new_value, void *old_value) {
     int r = timerfd_settime(fd, flags, new_value, old_value);
-    if (getenv("CORDIAL_TRACE_TIMERFD")) {
+    if (getenv("INTOXICATED_TRACE_TIMERFD")) {
         const long long *v = (const long long *)new_value; // {interval.s,interval.ns,value.s,value.ns}
         fprintf(stderr, "[timerfd] settime(fd=%d, flags=0x%x, interval=%lld.%09lld value=%lld.%09lld) = %d\n",
                 fd, flags, v?v[0]:0, v?v[1]:0, v?v[2]:0, v?v[3]:0, r);
@@ -609,15 +609,15 @@ int bionic_timerfd_settime(int fd, int flags, const void *new_value, void *old_v
 #define LX_faccessat       269
 #define LX_getrandom       318
 
-// Reach cordial's registered libc shims (s_openat/s_fstat/... with the /proc
+// Reach the runtime's registered libc shims (s_openat/s_fstat/... with the /proc
 // redirect, root-file hiding and bionic struct translation) so a RAW syscall the
 // anti-cheat issues produces the exact same result the libc path does — the point
 // of the whole raw-syscall trap (native/syscall_trap.c). Linux-convention errno
 // is applied by the caller via the -1 return; the shims set a FreeBSD errno which
-// cordial_fbsd_errno_to_linux maps there.
+// intoxicated_fbsd_errno_to_linux maps there.
 struct CordialSystemSymbolDecl { const char* name; void* addr; };
 extern const struct CordialSystemSymbolDecl* cordial_system_symbols(size_t* count);
-static void* cordial_shim(const char* name) {
+static void* intoxicated_shim(const char* name) {
     size_t n = 0;
     const struct CordialSystemSymbolDecl* t = cordial_system_symbols(&n);
     for (size_t i = 0; i < n; i++) {
@@ -663,66 +663,66 @@ long bionic_syscall(long number, ...) {
             // `== -1 && errno == ETIMEDOUT` reads -60 as success and waits
             // again: three threads were measured doing exactly that at ~90k/s,
             // and the client presented 0 frames/s under driven motion (twice);
-            // with this, 19.1 and 19.2. CORDIAL_SYSCALL_RAW_ERRNO=1 restores
+            // with this, 19.1 and 19.2. INTOXICATED_SYSCALL_RAW_ERRNO=1 restores
             // the raw return as the control.
             static int conv = -1;
-            if (conv < 0) conv = getenv("CORDIAL_SYSCALL_RAW_ERRNO") ? 0 : 1;
+            if (conv < 0) conv = getenv("INTOXICATED_SYSCALL_RAW_ERRNO") ? 0 : 1;
             if (conv && r < 0) {
-                extern void cordial_fbsd_errno_to_linux(void);
+                extern void intoxicated_fbsd_errno_to_linux(void);
                 errno = (int)-r;
-                cordial_fbsd_errno_to_linux();
+                intoxicated_fbsd_errno_to_linux();
                 return -1;
             }
             return r;
         }
-    // ── file / path syscalls: route through cordial's shims so a raw syscall
+    // ── file / path syscalls: route through the runtime's shims so a raw syscall
     // matches the libc path byte-for-byte (same /proc redirect, su-hiding,
     // bionic struct layout). ──────────────────────────────────────────────
     case LX_openat: {
         // s_openat is variadic (mode); keep the pointer variadic so the x86-64
         // call sets AL=0 as the callee expects.
         typedef int (*fn)(int, const char*, int, ...);
-        fn f = (fn)cordial_shim("openat");
+        fn f = (fn)intoxicated_shim("openat");
         return f ? f((int)a0, (const char*)a1, (int)a2, (unsigned)a3) : -1;
     }
     case LX_open: {
         typedef int (*fn)(const char*, int, ...);
-        fn f = (fn)cordial_shim("open");
+        fn f = (fn)intoxicated_shim("open");
         return f ? f((const char*)a0, (int)a1, (unsigned)a2) : -1;
     }
     case LX_stat: {
         typedef int (*fn)(const char*, void*);
-        fn f = (fn)cordial_shim("stat");
+        fn f = (fn)intoxicated_shim("stat");
         return f ? f((const char*)a0, (void*)a1) : -1;
     }
     case LX_lstat: {
         typedef int (*fn)(const char*, void*);
-        fn f = (fn)cordial_shim("lstat");
+        fn f = (fn)intoxicated_shim("lstat");
         return f ? f((const char*)a0, (void*)a1) : -1;
     }
     case LX_fstat: {
         typedef int (*fn)(int, void*);
-        fn f = (fn)cordial_shim("fstat");
+        fn f = (fn)intoxicated_shim("fstat");
         return f ? f((int)a0, (void*)a1) : -1;
     }
     case LX_newfstatat: {
         typedef int (*fn)(int, const char*, void*, int);
-        fn f = (fn)cordial_shim("newfstatat");
+        fn f = (fn)intoxicated_shim("newfstatat");
         return f ? f((int)a0, (const char*)a1, (void*)a2, (int)a3) : -1;
     }
     case LX_access: {
         typedef int (*fn)(const char*, int);
-        fn f = (fn)cordial_shim("access");
+        fn f = (fn)intoxicated_shim("access");
         return f ? f((const char*)a0, (int)a1) : -1;
     }
     case LX_faccessat: {
         typedef int (*fn)(int, const char*, int, int);
-        fn f = (fn)cordial_shim("faccessat");
+        fn f = (fn)intoxicated_shim("faccessat");
         return f ? f((int)a0, (const char*)a1, (int)a2, (int)a3) : -1;
     }
     case LX_readlink: {
         typedef long (*fn)(const char*, char*, size_t);
-        fn f = (fn)cordial_shim("readlink");
+        fn f = (fn)intoxicated_shim("readlink");
         return f ? f((const char*)a0, (char*)a1, (size_t)a2) : -1;
     }
     case LX_readlinkat: {
@@ -730,7 +730,7 @@ long bionic_syscall(long number, ...) {
         // host readlinkat (no path rewrite, but these targets are not hidden).
         if ((int)a0 == -100) {
             typedef long (*fn)(const char*, char*, size_t);
-            fn f = (fn)cordial_shim("readlink");
+            fn f = (fn)intoxicated_shim("readlink");
             if (f) return f((const char*)a1, (char*)a2, (size_t)a3);
         }
         return readlinkat((int)a0, (const char*)a1, (char*)a2, (size_t)a3);
@@ -740,9 +740,9 @@ long bionic_syscall(long number, ...) {
     case LX_read:      return read((int)a0, (void*)a1, (size_t)a2);
     case LX_write:     return write((int)a0, (const void*)a1, (size_t)a2);
     case LX_close: {
-        // Route through cordial's close shim so a synth-fd tag is dropped on close.
+        // Route through the runtime's close shim so a synth-fd tag is dropped on close.
         typedef int (*fn)(int);
-        fn f = (fn)cordial_shim("close");
+        fn f = (fn)intoxicated_shim("close");
         return f ? f((int)a0) : close((int)a0);
     }
     case LX_lseek:     return lseek((int)a0, (off_t)a1, (int)a2);
@@ -753,19 +753,19 @@ long bionic_syscall(long number, ...) {
     case LX_getgid:    return (long)getgid();
     case LX_getegid:   return (long)getegid();
     case LX_getppid:   return (long)getppid();
-    // fstatfs/statfs: route to cordial's shims, which report procfs/sysfs for a
+    // fstatfs/statfs: route to the runtime's shims, which report procfs/sysfs for a
     // synth /proc|/sys fd (the anti-cheat fstatfs()es /proc/self/maps to confirm it
     // is really procfs) and an ext4 magic + real sizes for real files — the Linux
     // `struct statfs` layout the bionic caller expects. Same shim the libc path
     // uses, so raw and libc agree.
     case LX_fstatfs: {
         typedef int (*fn)(int, void*);
-        fn f = (fn)cordial_shim("fstatfs");
+        fn f = (fn)intoxicated_shim("fstatfs");
         return f ? f((int)a0, (void*)a1) : -1;
     }
     case LX_statfs: {
         typedef int (*fn)(const char*, void*);
-        fn f = (fn)cordial_shim("statfs");
+        fn f = (fn)intoxicated_shim("statfs");
         return f ? f((const char*)a0, (void*)a1) : -1;
     }
     case LX_exit_group:
@@ -774,14 +774,14 @@ long bionic_syscall(long number, ...) {
         // request codes / struct layouts / semantics differ between Linux and
         // FreeBSD and the libc path shims them separately, so a naive pass-through
         // would mismatch. They fall through to the logged default; if the raw path
-        // ever issues one, CORDIAL_TRACE_RAWSYS names it and it gets a real
+        // ever issues one, INTOXICATED_TRACE_RAWSYS names it and it gets a real
         // translation then.
 
     default:
         // A refusal here is silent to the engine's caller and to us, which is
-        // the shape of bug that hides for weeks: `CORDIAL_TRACE_SYSCALL=1`
+        // the shape of bug that hides for weeks: `INTOXICATED_TRACE_SYSCALL=1`
         // names each unanswered number once so the gap can be found.
-        if (getenv("CORDIAL_TRACE_SYSCALL")) {
+        if (getenv("INTOXICATED_TRACE_SYSCALL")) {
             static unsigned char seen[512];
             if (number < 0 || number >= 512 || !seen[number]) {
                 if (number >= 0 && number < 512) seen[number] = 1;
@@ -882,13 +882,13 @@ int prctl(int option, ...) {
 // `sysname="FreeBSD" release="14.4-RELEASE..." machine="amd64"` -- a straight
 // "this kernel is not Linux/Android" tell that no Build.* string covers, read
 // through a libc call that never reaches `bionic_syscall` so it is invisible to
-// CORDIAL_TRACE_SYSCALL. Two defects in one, the same shape as the statvfs /
+// INTOXICATED_TRACE_SYSCALL. Two defects in one, the same shape as the statvfs /
 // sigset_t / mallinfo divergences: (1) the VALUES name FreeBSD, and (2) bionic's
 // `struct utsname` is six 65-byte fields (SYS_NMLN=65) while FreeBSD's is six
 // 256-byte fields, so even a corrected passthrough would land every field but
 // the first at the wrong offset. Fill the bionic shape by hand with
 // Android/Linux values, consistent with `os.name="Linux"` (platform_name()).
-struct cordial_bionic_utsname {
+struct intoxicated_bionic_utsname {
     char sysname[65];
     char nodename[65];
     char release[65];
@@ -896,7 +896,7 @@ struct cordial_bionic_utsname {
     char machine[65];
     char domainname[65];
 };
-int uname(struct cordial_bionic_utsname *u) {
+int uname(struct intoxicated_bionic_utsname *u) {
     if (u == NULL) {
         errno = EFAULT;
         return -1;
@@ -906,7 +906,7 @@ int uname(struct cordial_bionic_utsname *u) {
     strlcpy(u->nodename, "localhost", sizeof u->nodename);
     // A plausible Android/Linux kernel release and build string. The exact value
     // is not load-bearing the way `sysname` is; what matters is that it reads as
-    // a Linux kernel, not FreeBSD. x86_64 matches what Cordial runs and what the
+    // a Linux kernel, not FreeBSD. x86_64 matches what the client runs and what the
     // x86_64 Roblox APK targets.
     // The trailing `-g<hash>` must read as a real 12-hex kernel git hash: the old
     // `-gcordial` suffix was a literal "this is Cordial" fingerprint in a string

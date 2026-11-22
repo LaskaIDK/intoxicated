@@ -5,8 +5,7 @@
 //! counters are kept beside it because `vulkan_etc`'s tests read them.
 //!
 //! This module used to wrap the host's EGL and GLES entry points with counting
-//! forwarders, installed only under `CORDIAL_COUNT_GL`; that switch and the
-//! wrappers have been removed.
+//! forwarders behind a switch; the switch and the wrappers have been removed.
 
 use std::sync::atomic::AtomicU64;
 

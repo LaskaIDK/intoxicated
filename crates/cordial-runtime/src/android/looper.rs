@@ -765,7 +765,7 @@ fn no_close_exit() -> bool {
 
 fn pump_main_msgs() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("CORDIAL_PUMP_MAIN_MSGS").is_some())
+    *ON.get_or_init(|| std::env::var_os("INTOXICATED_PUMP_MAIN_MSGS").is_some())
 }
 
 pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
@@ -1416,7 +1416,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
 
         // Drain the engine's main-thread message queue. This is the Java main
         // loop's job on Android; here it must ride the pump. Gated for now so
-        // the effect can be isolated: CORDIAL_PUMP_MAIN_MSGS=1 turns it on.
+        // the effect can be isolated: INTOXICATED_PUMP_MAIN_MSGS=1 turns it on.
         if pump_main_msgs() {
             drain_main_messages();
         }
@@ -1512,7 +1512,7 @@ fn teardown(handle: i64) {
 /// exit of 0 would have claimed it was.
 pub const TEARDOWN_TIMEOUT_EXIT: c_int = 124;
 
-/// How long the engine's shutdown calls get, from `CORDIAL_TEARDOWN_TIMEOUT_S`.
+/// How long the engine's shutdown calls get, from `INTOXICATED_TEARDOWN_TIMEOUT_S`.
 ///
 /// Ten seconds by default: a healthy sequence comes back in a fraction of one,
 /// and somebody who clicked close and is still looking at a dead process after
@@ -1521,7 +1521,7 @@ pub const TEARDOWN_TIMEOUT_EXIT: c_int = 124;
 /// the process thirty seconds into a gdb session destroys the specimen. Anything
 /// unparseable keeps the default rather than silently disarming.
 fn teardown_limit() -> Option<std::time::Duration> {
-    parse_teardown_limit(std::env::var("CORDIAL_TEARDOWN_TIMEOUT_S").ok().as_deref())
+    parse_teardown_limit(std::env::var("INTOXICATED_TEARDOWN_TIMEOUT_S").ok().as_deref())
 }
 
 fn parse_teardown_limit(value: Option<&str>) -> Option<std::time::Duration> {
@@ -1598,7 +1598,7 @@ impl TeardownWatchdog {
                     eprintln!(
                         "[android] the engine's shutdown has not returned after {}s; exiting \
                          without it, status {TEARDOWN_TIMEOUT_EXIT}. Cookies were saved before \
-                         it began. CORDIAL_TEARDOWN_TIMEOUT_S=off disables this.",
+                         it began. INTOXICATED_TEARDOWN_TIMEOUT_S=off disables this.",
                         limit.as_secs_f32()
                     );
                     // SAFETY: `_exit` runs no handlers and frees nothing, so the
@@ -2219,7 +2219,7 @@ mod tests {
 
     /// Set in the child process `teardown_watchdog_exits_124_when_the_engine_hangs`
     /// starts; the hang below only runs there.
-    const WATCHDOG_CHILD: &str = "CORDIAL_TEST_TEARDOWN_WATCHDOG_CHILD";
+    const WATCHDOG_CHILD: &str = "INTOXICATED_TEST_TEARDOWN_WATCHDOG_CHILD";
 
     /// The child half: arm the real watchdog, then never stand it down, the way
     /// a main thread stuck in the engine's `pthread_cond_wait` never would.

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 fn real_apk() -> PathBuf {
     std::env::var_os("INTOXICATED_REAL_APK").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/cordial-apk-new/candidate-0.apk")
+        PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/intoxicated/apk/candidate-0.apk")
     })
 }
 

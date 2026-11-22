@@ -27,7 +27,7 @@
 #include <sys/auxv.h>
 #endif
 
-namespace cordial::maps {
+namespace intoxicated::maps {
 
 /// What to look for, as `{host path, Android path}` pairs applied in order.
 /// The order matters: a longer path has to be rewritten before a prefix of it,
@@ -90,7 +90,7 @@ inline Sources make_sources(const std::string& home_in, const std::string& lib_d
     auto& t = s.host_to_android;
     const std::string home = trimmed(home_in);
     const std::string real_home = home.empty() ? home : resolved(home);
-    const std::string apk_dir = real_home.empty() ? real_home : real_home + "/.cache/cordial-apk-new";
+    const std::string apk_dir = real_home.empty() ? real_home : real_home + "/.cache/intoxicated/apk";
     // Each is empty when neither the process nor a home can name it, and an
     // empty one is skipped below.
     const std::string engine = !lib_dir.empty() ? resolved(trimmed(lib_dir)) + "/libroblox.so"
@@ -129,16 +129,17 @@ inline Sources make_sources(const std::string& home_in, const std::string& lib_d
     // imports land in a libc mapping would flag that. So label the cordial-run
     // region as the Android libc.so, so a GOT entry pointing into it reads as
     // "points into libc" rather than "points into the main executable".
-    // CORDIAL_MAPS_CORDIALRUN=appproc restores the old /system/bin/app_process64
+    // INTOXICATED_MAPS_EXE=appproc restores the old /system/bin/app_process64
     // as the control.
     add(exe_p, label_exe_as_app_process ? "/system/bin/app_process64"
                                         : "/apex/com.android.runtime/lib64/bionic/libc.so");
     add(apk_path, "/data/app/~~kQ8fN2pLx==/com.roblox.client-Rz9mAoY7w==/base.apk");
+    // The profiles live under the data home, by default inside HOME, and every
+    // path in them names `intoxicated/profiles`, so the pass below blanks them
+    // whichever prefix rule rewrote the start of the line.
     if (!real_home.empty()) {
-        add(real_home + "/.cache/cordial-agent-play", "/data/user/0/com.roblox.client");
         add(real_home, "/data/data/com.roblox.client");
         // The spelling HOME itself uses, when the kernel's differs from it.
-        add(home + "/.cache/cordial-agent-play", "/data/user/0/com.roblox.client");
         add(home, "/data/data/com.roblox.client");
     }
     return s;
@@ -146,7 +147,7 @@ inline Sources make_sources(const std::string& home_in, const std::string& lib_d
 
 /// The table for this process, from its environment.
 inline Sources sources_for_this_process(const char* lib_dir, const char* apk) {
-    const char* label = std::getenv("CORDIAL_MAPS_CORDIALRUN");
+    const char* label = std::getenv("INTOXICATED_MAPS_EXE");
     return make_sources(home_dir(), lib_dir ? lib_dir : "", apk ? apk : "", exe_path(),
                         label && std::strcmp(label, "appproc") == 0);
 }
@@ -160,7 +161,7 @@ inline std::string rewrite_line(std::string s, const Sources& src) {
     }
     // Strip any path the rewrites above did not Android-ise. Roblox's Android
     // anti-cheat scans /proc/self/maps for substrings and reports a finding
-    // (304) on a match; cordial's real map still names the FreeBSD runtime
+    // (304) on a match; the client's real map still names the FreeBSD runtime
     // loader and libc (`/libexec/ld-elf.so.1`, `/lib/libc.so.7`, `/usr/lib`)
     // and the whole desktop windowing stack (`/usr/local/lib/libX11*`,
     // `libGLX_nvidia`, `libadwaita`, gio modules) -- none of which exists on a
@@ -187,11 +188,11 @@ inline std::string rewrite_line(std::string s, const Sources& src) {
                        std::strncmp(p, "/dev", 4) == 0 ||
                        std::strncmp(p, "/proc", 5) == 0;
         // A path can start with an Android root yet still carry a tell in
-        // a later component -- the rewrites above map the data-home prefix
-        // but leave cordial's own `.../cordial/profiles/default/...`,
+        // a later component -- the rewrites above map the HOME prefix but
+        // leave the client's own `.../intoxicated/profiles/default/...`,
         // `.config/dconf`, etc. intact inside it. Treat any such line as a
-        // tell and blank its path too, so no "cordial"/"dconf"/host string
-        // survives anywhere in the map the scanner reads.
+        // tell and blank its path too, so no client name, "dconf" or host
+        // string survives anywhere in the map the scanner reads.
         std::string pathstr(p);
         for (const char* tell : {"cordial", "dconf", "intoxicated", "jnivm",
                                  "freebsd", "FreeBSD", ".cache", "/home/",
@@ -216,4 +217,4 @@ inline std::string rewrite_line(std::string s, const Sources& src) {
     return s;
 }
 
-} // namespace cordial::maps
+} // namespace intoxicated::maps

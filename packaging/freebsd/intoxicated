@@ -1,5 +1,5 @@
 #!/bin/sh
-# Intoxicated: native FreeBSD Roblox client, based on cordial.
+# Intoxicated: native FreeBSD Roblox client.
 # Usage:
 #   intoxicated                      # launch to the home page
 #   intoxicated 189707               # join a place by id
@@ -12,17 +12,55 @@ FETCH="$REPO/target/release/intoxicated-fetch"
 # Where the Roblox build lives. native/system_paths.cpp derives what it hides in
 # /proc/self/maps from the --lib-dir and --apk actually passed, so this is a
 # convention, not a requirement.
-APKDIR="$HOME/.cache/cordial-apk-new"
+APKDIR="${XDG_CACHE_HOME:-$HOME/.cache}/intoxicated/apk"
 APK="$APKDIR/candidate-0.apk"
 ENGINE="$APKDIR/lib/x86_64/libroblox.so"
+# The client's data. profiles/<name>/ holds the session, flags.json and Roblox's
+# own storage; cordial-run derives the same directory from XDG_DATA_HOME.
+DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/intoxicated"
 
 # DISPLAY/XAUTHORITY are inherited from the terminal's X session, not hard-coded.
-export CORDIAL_SECRET_STORE=file
 export CORDIAL_EARLY_SETTINGS=1
-export CORDIAL_FAKE_PROC=1
+export INTOXICATED_FAKE_PROC=1
 export CORDIAL_THROTTLE=off
-export CORDIAL_SET_BASE_URL='https://www.roblox.com,https://apis.roblox.com'
-export XDG_DATA_HOME="$HOME/.cache/cordial-agent-play"
+export INTOXICATED_SET_BASE_URL='https://www.roblox.com,https://apis.roblox.com'
+
+# Earlier versions kept the build in ~/.cache/cordial-apk-new and the profiles
+# in ~/.cache/cordial-agent-play/cordial. Each moves once, and only while its
+# new place does not exist yet, so nothing is merged or overwritten.
+# migrate OLD NEW
+migrate() {
+  if [ -e "$2" ] || [ ! -d "$1" ]; then
+    return 0
+  fi
+  if mkdir -p "$(dirname "$2")" && mv "$1" "$2"; then
+    echo "intoxicated: moved $1 to $2" >&2
+  else
+    echo "intoxicated: could not move $1 to $2; move it by hand" >&2
+    return 1
+  fi
+}
+
+migrate_data() {
+  old="$HOME/.cache/cordial-agent-play/cordial"
+  if [ -e "$DATADIR" ] || [ ! -d "$old" ]; then
+    return 0
+  fi
+  # A client still running from the old place holds its profile's lock, and
+  # moving the profile out from under it would split its session in two.
+  for lock in "$old"/profiles/*/.lock; do
+    [ -f "$lock" ] || continue
+    if ! lockf -k -n -s -t 0 "$lock" true; then
+      echo "intoxicated: a client is still running from $old; close it first" >&2
+      return 1
+    fi
+  done
+  migrate "$old" "$DATADIR" || return 1
+  rmdir "$HOME/.cache/cordial-agent-play" 2>/dev/null
+  return 0
+}
+
+migrate "$HOME/.cache/cordial-apk-new" "$APKDIR" || exit 1
 
 # Download the newest build from APKPure into a scratch directory next to
 # APKDIR, unpack its x86-64 libraries, then swap it into place. intoxicated-fetch
@@ -69,12 +107,12 @@ fetch_apk() {
   echo "intoxicated: build installed in $APKDIR" >&2
 }
 
-# Flags the launcher keeps in the profile's flags.json. That file lives under
-# XDG_DATA_HOME in ~/.cache, so a cache wipe takes them with it -- put each back
-# on every launch, but only when its key is absent, so a value chosen by hand is
-# left alone. cordial-run re-sends the document every five seconds, so the
-# engine's own flag reloader cannot revert them mid-session.
-FLAGS_FILE="${CORDIAL_FLAGS:-$XDG_DATA_HOME/cordial/profiles/default/flags.json}"
+# Flags the launcher keeps in the profile's flags.json. Each is put back on every
+# launch, but only when its key is absent, so a value chosen by hand is left
+# alone and a new or reset profile gets them too. cordial-run re-sends the
+# document every five seconds, so the engine's own flag reloader cannot revert
+# them mid-session.
+FLAGS_FILE="${CORDIAL_FLAGS:-$DATADIR/profiles/default/flags.json}"
 
 # ensure_flag NAME VALUE WHAT
 ensure_flag() {
@@ -117,6 +155,8 @@ if [ -n "$1" ]; then
   esac
 fi
 
+migrate_data || exit 1
+
 if [ ! -f "$APK" ] || [ ! -f "$ENGINE" ]; then
   echo "intoxicated: no Roblox build in $APKDIR" >&2
   fetch_apk || { echo "intoxicated: could not get a Roblox build" >&2; exit 1; }
@@ -130,7 +170,7 @@ set -- --lib-dir "$APKDIR/lib/x86_64" --apk "$APK" --host-libc --game-activity -
 # and watches the bus for the engine's Game.launch. This adds a bounded retry
 # (once a second, at most 40 tries) for a link that goes unanswered; it only
 # re-publishes while nothing has launched, so a join is never doubled.
-[ -n "$JOIN" ] && export CORDIAL_DEEPLINK_RETRY=1
+[ -n "$JOIN" ] && export INTOXICATED_DEEPLINK_RETRY=1
 
 i=0
 while [ $i -lt 4 ]; do

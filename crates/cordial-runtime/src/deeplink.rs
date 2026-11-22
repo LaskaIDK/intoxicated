@@ -85,10 +85,10 @@
 //! delivery above is still the one that works, but made at cold start it no
 //! longer joins, and a `JNIBaseUrlProtocol.init` call this module used to make
 //! left the engine ignoring every link for the rest of the run. [`deliver`] has
-//! the measurements and `docs/analysis/deep-links.md` §5.1 the whole table. A
-//! join is now verified, signed in, by the engine's own join line: three cold
-//! launches out of three, with `CORDIAL_DEEPLINK_COLD_START=1` (the old path) as
-//! the control that stays on the home page.
+//! the measurements. A join is now verified, signed in, by the engine's own
+//! join line: three cold launches out of three, with
+//! `INTOXICATED_DEEPLINK_COLD_START=1` (the old path) as the control that stays
+//! on the home page.
 //!
 //! **The URL is hostile input.** It arrives from a browser, which got it from a
 //! page, which got it from anywhere. It is length-capped, checked for one of
@@ -627,7 +627,7 @@ pub enum Outcome {
     /// further is published and nothing further is expected.
     Claimed(&'static str),
     /// Waiting for the signed-in home page, or (with
-    /// `CORDIAL_DEEPLINK_COLD_START=1`) already on the engine's message bus.
+    /// `INTOXICATED_DEEPLINK_COLD_START=1`) already on the engine's message bus.
     /// Whether the app shell acts on it is reported later, by [`tick`].
     Published,
     /// The build exports none of it — a Roblox update moved the natives, which
@@ -653,7 +653,7 @@ pub enum Outcome {
 /// publish at the same point answered with nothing at all, in every one of five
 /// runs that had made that call, and the difference is that one call; the loop
 /// below has the bisection. It is also
-/// why `CORDIAL_DEEPLINK_RETRY`'s forty re-publishes after `DID_LOG_IN` never
+/// why `INTOXICATED_DEEPLINK_RETRY`'s forty re-publishes after `DID_LOG_IN` never
 /// produced a launch: nothing was listening any more.
 ///
 /// *The publish waits for `HOME_PAGE_INTERACTIVE`.* It used to be made here, on
@@ -665,7 +665,7 @@ pub enum Outcome {
 /// So the link is held, and [`tick`] publishes it once, when the signed-in home
 /// page says it is interactive.
 ///
-/// `CORDIAL_DEEPLINK_COLD_START=1` is the control: it restores both, the init
+/// `INTOXICATED_DEEPLINK_COLD_START=1` is the control: it restores both, the init
 /// and the cold-start publish, and changes nothing else.
 ///
 /// Everything below [`translate`] works on the translated link rather than the
@@ -753,7 +753,7 @@ pub fn deliver(lib: linker::Library, url: &JoinUrl) -> Outcome {
         if class == BASE_URL && !cold_start {
             println!(
                 "[deeplink] not calling {tag}.init: on this engine it stops every later link \
-                 being acted on (CORDIAL_DEEPLINK_COLD_START=1 calls it)"
+                 being acted on (INTOXICATED_DEEPLINK_COLD_START=1 calls it)"
             );
         } else if let Some(f) = lib.symbol(&sym) {
             match linker::game_activity::protocol_init(f, class) {
@@ -794,7 +794,7 @@ pub fn deliver(lib: linker::Library, url: &JoinUrl) -> Outcome {
     if lib.symbol("Java_com_roblox_universalapp_messagebus_MessageBus_publishRaw").is_some() {
         any_surface = true;
     }
-    if cold_start && publish_url(lib, url, "cold start, CORDIAL_DEEPLINK_COLD_START") {
+    if cold_start && publish_url(lib, url, "cold start, INTOXICATED_DEEPLINK_COLD_START") {
         PUBLISHED.store(1, std::sync::atomic::Ordering::Release);
     }
 
@@ -812,11 +812,11 @@ pub fn deliver(lib: linker::Library, url: &JoinUrl) -> Outcome {
     Outcome::Published
 }
 
-/// `CORDIAL_DEEPLINK_COLD_START=1` -- deliver the way Cordial did before
+/// `INTOXICATED_DEEPLINK_COLD_START=1` -- deliver the way Cordial did before
 /// 2.748: `JNIBaseUrlProtocol.init` called, and the link published at cold
 /// start. The control for both of [`deliver`]'s changes; see its doc.
 fn cold_start_path() -> bool {
-    std::env::var_os("CORDIAL_DEEPLINK_COLD_START").is_some()
+    std::env::var_os("INTOXICATED_DEEPLINK_COLD_START").is_some()
 }
 
 /// The link, waiting to be published and then for something to confirm the
@@ -829,7 +829,7 @@ fn cold_start_path() -> bool {
 static ARMED: std::sync::Mutex<Option<(linker::Library, JoinUrl)>> = std::sync::Mutex::new(None);
 
 /// How many times the link has been put on the bus. One, normally; more only
-/// under `CORDIAL_DEEPLINK_RETRY`, and never once [`LAUNCHED`] is set.
+/// under `INTOXICATED_DEEPLINK_RETRY`, and never once [`LAUNCHED`] is set.
 static PUBLISHED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Set by the engine's own `HOME_PAGE_INTERACTIVE`, read by the looper thread.
@@ -863,7 +863,7 @@ static LAUNCH_TAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// the home page up.
 static VERDICT_FROM: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
-/// Bookkeeping for `CORDIAL_DEEPLINK_RETRY`'s once-a-second re-publish.
+/// Bookkeeping for `INTOXICATED_DEEPLINK_RETRY`'s once-a-second re-publish.
 static DEEPLINK_LAST_RETRY: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
@@ -1053,7 +1053,7 @@ fn dev_answer(lib: linker::Library, verb: &str, arg: &str) -> String {
 /// **One publish per click.** Publishing a second time produces a second
 /// `Game.launch` with a second `joinAttemptId` -- measured -- and two join
 /// attempts for one click is a worse failure than a slow one. The only
-/// re-publish is `CORDIAL_DEEPLINK_RETRY`'s, and it stops the moment a
+/// re-publish is `INTOXICATED_DEEPLINK_RETRY`'s, and it stops the moment a
 /// `Game.launch` is seen and never starts without a live subscription to see
 /// one with.
 pub fn tick() {
@@ -1106,11 +1106,11 @@ pub fn tick() {
         return;
     }
 
-    // Nothing launched. `CORDIAL_DEEPLINK_RETRY` re-publishes once a second,
+    // Nothing launched. `INTOXICATED_DEEPLINK_RETRY` re-publishes once a second,
     // forty times at most, and only while a launch could be seen: with no
     // launch there is no join to duplicate, which is the case the
     // one-publish rule guards.
-    if std::env::var_os("CORDIAL_DEEPLINK_RETRY").is_some() && LAUNCH_TAP.load(Ordering::Acquire) {
+    if std::env::var_os("INTOXICATED_DEEPLINK_RETRY").is_some() && LAUNCH_TAP.load(Ordering::Acquire) {
         const MAX_RETRIES: u32 = 40;
         let n = PUBLISHED.load(Ordering::Acquire).saturating_sub(1);
         if n < MAX_RETRIES {

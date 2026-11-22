@@ -114,7 +114,7 @@ public:
                 ch = '/';
             }
         }
-        if (std::getenv("CORDIAL_TRACE_CLASSLOADER")) {
+        if (std::getenv("INTOXICATED_TRACE_CLASSLOADER")) {
             std::fprintf(stderr, "[intoxicated][classloader] loadClass/findClass: %s\n", path.c_str());
         }
         return env->GetClass(path.c_str());
@@ -136,7 +136,7 @@ public:
     /// closes that gap. Returning a real loader is answering a genuine platform
     /// call, not spoofing a check.
     static std::shared_ptr<ClassLoader> getClassLoader(ENV* env, Object*) {
-        if (std::getenv("CORDIAL_TRACE_CLASSLOADER")) {
+        if (std::getenv("INTOXICATED_TRACE_CLASSLOADER")) {
             std::fprintf(stderr, "[intoxicated][classloader] Class.getClassLoader() -> singleton\n");
         }
         return singleton(env);

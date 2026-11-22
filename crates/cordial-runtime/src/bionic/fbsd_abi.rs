@@ -16,11 +16,11 @@ pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
         addr: *mut c_void,
     }
     extern "C" {
-        fn cordial_fbsd_abi_symbols(count: *mut usize) -> *const Symbol;
+        fn intoxicated_fbsd_abi_symbols(count: *mut usize) -> *const Symbol;
     }
     let mut count = 0usize;
     // SAFETY: the table is a static in freebsd_abi.c and outlives the process.
-    let table = unsafe { cordial_fbsd_abi_symbols(&mut count) };
+    let table = unsafe { intoxicated_fbsd_abi_symbols(&mut count) };
     if table.is_null() {
         return Vec::new();
     }
@@ -172,7 +172,7 @@ mod tests {
         // and the synthetic /proc/self/maps live, and the anticheat reaches
         // both through openat (02a076d); it does the same Linux flag
         // translation as this file's wrapper, through the same
-        // `cordial_fbsd_open_flags`, which the test below checks on the entry
+        // `intoxicated_fbsd_open_flags`, which the test below checks on the entry
         // the engine actually gets. `s_close` drops the synthetic-fd tag, so a
         // reused fd number does not inherit a fake /proc file's statfs magic
         // (d65a4c3). Letting this file's versions win would undo both. Each
@@ -207,7 +207,7 @@ mod tests {
         // SAFETY: the map's `openat` is `int (int, const char*, int, ...)`.
         let engine_openat: unsafe extern "C" fn(c_int, *const i8, c_int, ...) -> c_int =
             unsafe { std::mem::transmute(map["openat"]) };
-        let dir = std::env::temp_dir().join(format!("cordial-fbsd-openat-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("intoxicated-fbsd-openat-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cdir = CString::new(dir.to_str().unwrap()).unwrap();
         // O_RDONLY | O_DIRECTORY, in FreeBSD values: this is the host's own call.
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn open_with_linux_creat_trunc_creates_with_the_requested_mode() {
-        let dir = std::env::temp_dir().join(format!("cordial-fbsd-abi-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("intoxicated-fbsd-abi-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let flags = LX_O_CREAT | LX_O_WRONLY | LX_O_TRUNC;
 
@@ -504,7 +504,7 @@ mod tests {
     fn a_linux_open_flag_with_no_freebsd_meaning_is_refused() {
         let lx_openat =
             wrapper!("openat", unsafe extern "C" fn(c_int, *const i8, c_int, ...) -> c_int);
-        let c = CString::new("/nonexistent-cordial").unwrap();
+        let c = CString::new("/nonexistent-intoxicated").unwrap();
         // __O_TMPFILE: Linux callers fall back on EOPNOTSUPP (95).
         let fd = unsafe { lx_openat(-100, c.as_ptr(), 0x400000 | 0x10000 | 0x2, 0o600u32) };
         assert_eq!(fd, -1);

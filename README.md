@@ -146,7 +146,9 @@ screen. `intoxicated <placeId>` joins the place directly.
 
 Known problems:
 
-- Voice chat is unimplemented, and controllers are untested.
+- Voice chat is unimplemented. Game controllers are not supported yet: the old
+  support read Linux-only joystick paths and never found a device on FreeBSD,
+  so it was removed; native FreeBSD (evdev) support is still to be written.
 
 ## Credit and license
 

@@ -68,7 +68,7 @@ pub enum Cmd {
     Focus(bool),
     /// An X key event built in this process and run through the window's own
     /// key dispatch: X keycode (evdev + 8) and X modifier state. Nothing is
-    /// sent to the X server; see `window::HostWindow::devctl_xkey`.
+    /// sent to the X server; see `x11_window::HostWindow::devctl_xkey`.
     XKey { down: bool, keycode: u32, state: u32 },
 }
 
@@ -185,8 +185,8 @@ fn handle(line: &str) -> String {
         "info" => info_line(),
         "textbox" => textbox_line(),
         // Every input to the pointer-lock decision, including the engine's own
-        // answer. See `window::pointer_lock_report`.
-        "pointerlock" => crate::android::window::pointer_lock_report(),
+        // answer. See `x11_window::pointer_lock_report`.
+        "pointerlock" => crate::android::x11_window::pointer_lock_report(),
         // A test seam for the one input to the lock decision that cannot be
         // produced from outside a game. See `input::FAKE_ENGINE_LOCK` for what
         // a reading taken with it set does and does not establish.
@@ -335,7 +335,7 @@ fn handle(line: &str) -> String {
         },
         // The capture the compositor would not give us. See `android::frame_capture`.
         "screenshot" => match it.next() {
-            Some(path) => match crate::android::vulkan::request_capture(path) {
+            Some(path) => match crate::android::vk_layer::request_capture(path) {
                 Ok(desc) => format!("ok {desc}"),
                 Err(e) => format!("err {e}"),
             },
@@ -354,12 +354,18 @@ fn handle(line: &str) -> String {
 fn info_line() -> String {
     let presents =
         crate::android::glcount::QUEUE_PRESENT.load(Ordering::Relaxed);
-    let (w, h) = crate::android::vulkan::last_extent();
+    let (w, h) = crate::android::vk_layer::last_extent();
+    // Fields are only ever appended here: harnesses parse this line.
+    // `worst30s` is the longest frame since the last health line (which the
+    // summary's 1024-frame window can miss), and `present_mode` the last
+    // swapchain's.
     format!(
-        "ok presents={presents}{} accepted={} extent={w}x{h} pid={}",
-        crate::android::frame_pacing::summary().map(|s| format!(" {s}")).unwrap_or_default(),
+        "ok presents={presents}{} accepted={} extent={w}x{h} pid={} worst30s={:.1}ms present_mode={}",
+        crate::android::present_stats::summary().map(|s| format!(" {s}")).unwrap_or_default(),
         ACCEPTED.load(Ordering::Relaxed),
         std::process::id(),
+        crate::android::present_stats::worst_since_health(),
+        crate::android::vk_layer::last_present_mode(),
     )
 }
 
@@ -508,12 +514,12 @@ pub fn apply_queued(handle: i64) {
             }
             Cmd::Fullscreen(on) => crate::android::backend_set_fullscreen(on),
             Cmd::Focus(focus_in) => {
-                if let Some(w) = crate::android::window::current() {
+                if let Some(w) = crate::android::x11_window::current() {
                     w.devctl_focus(handle, focus_in);
                 }
             }
             Cmd::XKey { down, keycode, state } => {
-                if let Some(w) = crate::android::window::current() {
+                if let Some(w) = crate::android::x11_window::current() {
                     w.devctl_xkey(handle, down, keycode, state);
                 }
             }

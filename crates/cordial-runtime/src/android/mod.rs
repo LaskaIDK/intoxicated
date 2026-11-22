@@ -5,7 +5,7 @@
 //! | Group | Functions | State |
 //! |---|---|---|
 //! | `AAsset*` | 6, and 2 more for `dlsym` | implemented, read from the APK; see [`assets`] |
-//! | `ANativeWindow_*` | 10 | implemented over a host window; see [`window`] |
+//! | `ANativeWindow_*` | 9 | implemented over the X11 window; see [`native_window`] and [`x11_window`] |
 //! | `ALooper_*` | 7, and `ALooper_wake` | implemented over kqueue; see [`looper`] |
 //! | `AConfiguration_*` | 9 | implemented — see [`config`] |
 //!
@@ -17,18 +17,19 @@ pub mod clipboard;
 pub mod config;
 pub mod etc2;
 pub mod frame_capture;
-pub mod frame_pacing;
 pub mod gl;
 pub mod glcount;
 pub mod image_reader;
 pub mod input;
 pub mod looper;
+pub mod native_window;
 pub mod physical_size;
+pub mod present_stats;
 pub mod system;
-pub mod vulkan;
+pub mod vk_layer;
 pub mod vulkan_etc;
-pub mod window;
 pub mod x11_clipboard;
+pub mod x11_window;
 
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,14 +49,22 @@ pub(crate) fn trace(args: std::fmt::Arguments<'_>) {
     }
 }
 
+/// Say that a switch was renamed, when only its old name is set. Called
+/// where the new name is read, once.
+pub(crate) fn warn_if_renamed(old: &str, new: &str) {
+    if std::env::var_os(old).is_some() && std::env::var_os(new).is_none() {
+        eprintln!("[android] {old} is now {new}; the old name is ignored");
+    }
+}
+
 // ------------------------------------------------------------ display window
 //
-// X11 (`window.rs`) is the only display backend. These are the entry points
+// X11 (`x11_window.rs`) is the only display backend. These are the entry points
 // the rest of the crate uses for the one window.
 
 /// Open the host window.
-pub fn open_window(width: u32, height: u32, title: &str) -> Result<&'static window::HostWindow, String> {
-    window::open(width, height, title)
+pub fn open_window(width: u32, height: u32, title: &str) -> Result<&'static x11_window::HostWindow, String> {
+    x11_window::open(width, height, title)
 }
 
 /// The canvas in pixels, and `(0, 0)` before there is a window.
@@ -65,27 +74,27 @@ pub fn open_window(width: u32, height: u32, title: &str) -> Result<&'static wind
 /// window" honestly looks like: it is also a handle of 0, so nothing reaches
 /// the engine on that path anyway and there is no wrong size to be believed.
 pub fn canvas_size() -> (i32, i32) {
-    window::current().map(|w| w.geometry()).map(|(w, h, _)| (w, h)).unwrap_or((0, 0))
+    x11_window::current().map(|w| w.geometry()).map(|(w, h, _)| (w, h)).unwrap_or((0, 0))
 }
 
 /// The window's input connection descriptor, for the looper to watch
 /// alongside the engine's own fds. `None` before a window has been opened.
 pub fn connection_fd() -> Option<c_int> {
-    window::current().map(|w| w.connection_fd())
+    x11_window::current().map(|w| w.connection_fd())
 }
 
 /// TEMPORARY INSTRUMENTATION -- not for commit.
 /// Fullscreen on or off, from a scripted run. See
-/// `window::HostWindow::set_fullscreen`.
+/// `x11_window::HostWindow::set_fullscreen`.
 pub fn backend_set_fullscreen(on: bool) {
-    if let Some(w) = window::current() {
+    if let Some(w) = x11_window::current() {
         w.set_fullscreen(on);
     }
 }
 
 /// Whether the user has closed the engine's window.
 ///
-/// `window.rs` advertises `WM_DELETE_WINDOW` and records the window manager's
+/// `x11_window.rs` advertises `WM_DELETE_WINDOW` and records the window manager's
 /// close request in its own `WINDOW_CLOSED` flag (see its `CLIENT_MESSAGE`
 /// handler); that is what makes the close button end the process.
 ///
@@ -95,18 +104,18 @@ pub fn backend_set_fullscreen(on: bool) {
 /// the process stayed alive with no window -- the reported bug.
 /// `INTOXICATED_NO_CLOSE_EXIT` still gates whether it ends the run.
 pub fn window_closed() -> bool {
-    window::window_closed()
+    x11_window::window_closed()
 }
 
 /// Drain and deliver whatever host input is queued.
 pub fn pump_input_events(handle: i64) {
-    window::pump_input_events(handle)
+    x11_window::pump_input_events(handle)
 }
 
 /// Whether host input is already queued in this process, where the looper's
 /// wait on the display connection cannot see it.
 pub fn input_backlog() -> bool {
-    window::input_backlog()
+    x11_window::input_backlog()
 }
 
 /// Everything the Android layer implements so far.
@@ -115,6 +124,6 @@ pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     v.extend(config::overrides());
     v.extend(looper::overrides());
     v.extend(image_reader::overrides());
-    v.extend(window::overrides());
+    v.extend(native_window::overrides());
     v
 }

@@ -160,7 +160,8 @@ impl Step {
 pub(crate) trait Host {
     /// The process-wide `vkQueuePresentKHR` count.
     fn presents(&self) -> u64;
-    /// The frame-pacing summary, once there is one.
+    /// The frame-pacing summary, once there is one, with the worst frame
+    /// since the previous call (`worst30s=`). Called once per health line.
     fn frame_summary(&self) -> Option<String>;
     /// How many times the engine reported a place finished loading.
     fn places_loaded(&self) -> u32;
@@ -193,7 +194,7 @@ impl Host for Live {
     }
 
     fn frame_summary(&self) -> Option<String> {
-        crate::android::frame_pacing::summary()
+        crate::android::present_stats::health_summary()
     }
 
     fn places_loaded(&self) -> u32 {

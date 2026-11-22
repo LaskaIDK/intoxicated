@@ -1,5 +1,5 @@
 //! The input core's rules, without an X server or an engine. Each test feeds
-//! the core what `window.rs` would and checks the engine calls it decided, in
+//! the core what `x11_window.rs` would and checks the engine calls it decided, in
 //! order.
 
 use super::*;
@@ -106,7 +106,7 @@ fn a_drain_that_moves_out_and_back_sends_nothing() {
 
 #[test]
 fn the_pending_sum_keeps_fractions_and_empties_when_taken() {
-    // The vectors window.rs's accumulator test carried.
+    // The vectors x11_window.rs's accumulator test carried.
     let mut sum = PendingMotion::default();
     assert_eq!(sum.take(), None, "an empty drain wakes nobody");
     sum.add((0.25, 1.0), true);

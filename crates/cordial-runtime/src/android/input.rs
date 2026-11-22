@@ -7,7 +7,7 @@
 //! documentation. The module it replaces was not read.
 //!
 //! **Shape.** The X11 mechanics (reading events, the pointer grab, raw motion,
-//! the gesture rules for buttons, the input method) live in `window.rs`. This
+//! the gesture rules for buttons, the input method) live in `x11_window.rs`. This
 //! module turns what it observed into engine calls, in two halves:
 //!
 //! - [`Core`]: state and rules with no I/O. The held-key table, the locked
@@ -325,7 +325,7 @@ struct HeldKey {
     down_time: i64,
 }
 
-/// One X `KeyPress` or `KeyRelease`, as `window.rs` read it.
+/// One X `KeyPress` or `KeyRelease`, as `x11_window.rs` read it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HostKey {
     pub down: bool,

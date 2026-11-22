@@ -88,14 +88,19 @@ env:
                                      functions with fixed-arity ones, which is
                                      not ABI-safe — it changes behaviour)
   CORDIAL_ANDROID_TRACE=1            log Android API calls (safe; no variadics)
-  CORDIAL_MONITOR=<n>                open the window on the nth monitor (0 is
-                                     the first), instead of the primary one
-  CORDIAL_WINDOW_POS=<x>,<y>         explicit window position; wins over
-                                     CORDIAL_MONITOR
-  CORDIAL_FULLSCREEN=1               cover the chosen monitor and ask the
-                                     window manager for fullscreen
+  INTOXICATED_MONITOR=<n>            open the window centred on the nth
+                                     Xinerama monitor (0 is the first) rather
+                                     than at 0,0
+  INTOXICATED_WINDOW_POS=<x>,<y>     explicit window position; wins over
+                                     INTOXICATED_MONITOR
+  INTOXICATED_FULLSCREEN=1           cover the chosen monitor and ask the
+                                     window manager for fullscreen (F11 and
+                                     devctl's fullscreen/windowed toggle it)
+  INTOXICATED_SHOW_CURSOR=1          keep the host cursor over the window
+                                     (hidden by default; the engine draws its
+                                     own)
   CORDIAL_RESOLUTION=<w>x<h>         render resolution (default 1280x720);
-                                     CORDIAL_FULLSCREEN overrides it
+                                     a fullscreen monitor overrides it
   INTOXICATED_DPI_SCALE=<f>          UI density Roblox lays out against.
                                      1.0 is a low-density phone; try 1.5-2
   INTOXICATED_PLATFORM_NAME=<name>   what Intoxicated answers when the engine asks
@@ -111,13 +116,15 @@ env:
                                      (X event read, devctl line) to its engine
                                      call; summarised on stderr every 10 s and
                                      by devctl's `latency` verb
-  CORDIAL_NO_POINTER_LOCK=1          never capture the pointer, whatever the
+  INTOXICATED_NO_POINTER_LOCK=1      never capture the pointer, whatever the
                                      engine or the mouse asks for. The control
                                      for the capture path; it still polls and
                                      traces the engine's own request, so a
                                      control run says what it would have done
-  CORDIAL_NO_DRAG_LOCK=1             capture only when the engine asks, not
+  INTOXICATED_NO_DRAG_LOCK=1         capture only when the engine asks, not
                                      while a right/middle button is held
+  INTOXICATED_FORCE_POINTER_LOCK=1   hold the capture whenever the window has
+                                     focus
   INTOXICATED_NO_CLOSE_EXIT=1        closing the window does not end the
                                      process, the control for the close path.
                                      SIGTERM, SIGINT and --run are unaffected.
@@ -148,25 +155,26 @@ env:
                                      on the engine's bus once it is subscribed;
                                      a file: URL runs the path without opening
                                      anything
-  CORDIAL_NO_VULKAN=1                make the host look like it has no Vulkan
+  INTOXICATED_NO_VULKAN=1            make the host look like it has no Vulkan
                                      loader, forcing the GLES2/EGL fallback
                                      path Roblox uses when dlopen(libvulkan)
                                      fails
-  CORDIAL_PRESENT_MODE=<m>           swapchain present mode: auto (the default;
-                                     MAILBOX when the driver advertises it --
-                                     responsive, and it costs power; 'fifo'
-                                     saves the power and feels floatier),
-                                     off (forward the engine's own choice, which
-                                     is FIFO — this is the control for a frame
-                                     rate measurement), or one of mailbox,
-                                     immediate, uncapped, fifo, fifo-relaxed.
-                                     'uncapped' means MAILBOX if the driver has
-                                     it and IMMEDIATE otherwise. FIFO is the
-                                     only mode the spec guarantees, so anything
-                                     the driver does not advertise falls back to
-                                     what the engine asked for. A plugin can ask
-                                     for one through the CordialPresentMode flag
-                                     key; this variable overrules it
+  INTOXICATED_PRESENT_MODE=<m>       swapchain present mode: auto (the default:
+                                     keep the engine's own choice, which is
+                                     IMMEDIATE on this build, and replace only
+                                     a vblank-paced FIFO with MAILBOX where the
+                                     driver has it), off (forward the engine's
+                                     choice untouched; the control), or one of
+                                     mailbox, immediate, uncapped, fifo,
+                                     fifo-relaxed. 'uncapped' means MAILBOX if
+                                     the driver has it and IMMEDIATE otherwise.
+                                     A mode the driver does not advertise falls
+                                     back to what the engine asked for. FIFO and
+                                     FIFO_RELAXED ran at about 1 frame per
+                                     second on NVIDIA under Xorg here, vkcube
+                                     included. A plugin can ask for one through
+                                     the CordialPresentMode flag key; this
+                                     variable overrules it
   INTOXICATED_ETC_EMULATION=<m>      auto (the default): on a GPU whose Vulkan
                                      driver lacks ETC2 (NVIDIA's does), report
                                      it and decode ETC2/EAC textures on the CPU,
@@ -429,8 +437,9 @@ fn enter_run_dir(opt: &mut Options) {
 /// pipeline running at 720p. On a 1920x1200 panel that is the difference
 /// between a native image and an upscaled one.
 ///
-/// `CORDIAL_RESOLUTION=<w>x<h>`; defaults to 1280x720, and `CORDIAL_FULLSCREEN`
-/// overrides both with the monitor's own size.
+/// `CORDIAL_RESOLUTION=<w>x<h>`; defaults to 1280x720, and a fullscreen
+/// monitor (`INTOXICATED_FULLSCREEN` with `INTOXICATED_MONITOR`) overrides both
+/// with the monitor's own size.
 /// What `GameActivity.bootstrapTheApp()` runs, and whether it ran.
 ///
 /// On Android this is Kotlin: the app fetches its client settings and its flag

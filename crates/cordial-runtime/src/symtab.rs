@@ -305,12 +305,12 @@ pub fn build(host_libc: bool) -> SymbolTable {
     // `libroblox.so` and so never reaches the per-symbol classification above.
     // Register it as its own virtual library, exporting only
     // `vkGetInstanceProcAddr`; everything else is fetched dynamically through
-    // it. See `android::vulkan`. When the host has no Vulkan at all, both
+    // it. See `android::vk_layer`. When the host has no Vulkan at all, both
     // sonames are left unregistered and Roblox's `dlopen` fails exactly as it
     // does today — a clean fall-through to GLES.
-    match crate::android::vulkan::get_instance_proc_addr_symbol() {
+    match crate::android::vk_layer::get_instance_proc_addr_symbol() {
         Some(addr) => {
-            for name in crate::android::vulkan::LIBRARY_NAMES {
+            for name in crate::android::vk_layer::LIBRARY_NAMES {
                 table.libraries.entry(name).or_default().push(Entry {
                     symbol: "vkGetInstanceProcAddr",
                     address: addr,

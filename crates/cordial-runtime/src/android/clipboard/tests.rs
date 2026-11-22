@@ -388,7 +388,7 @@ fn the_bridge_round_trips_through_a_real_x_clipboard() {
     let display = std::env::var("DISPLAY").unwrap_or_default();
     assert!(display != ":0" && !display.is_empty(), "refusing DISPLAY={display:?}");
 
-    super::super::window::open(64, 64, "clipboard bridge probe").expect("an X display");
+    super::super::x11_window::open(64, 64, "clipboard bridge probe").expect("an X display");
     let cb = host_clipboard().expect("the X11 clipboard");
     TEST_PASTES.lock().unwrap().clear();
     // What the pump does with selection events and the expiry.

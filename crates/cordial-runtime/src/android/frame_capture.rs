@@ -304,7 +304,7 @@ struct DeviceFns {
 /// One device-level command from the host, or the error naming it.
 fn device_fn<F: Copy>(device: Dev, name: &CStr) -> Result<F, String> {
     assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*mut c_void>());
-    let p = super::vulkan::host_device_proc(device, name);
+    let p = super::vk_layer::host_device_proc(device, name);
     if p.is_null() {
         return Err(format!("driver has no {}", name.to_string_lossy()));
     }
@@ -571,7 +571,7 @@ const DEVICE_DESTROY_WAIT: Duration = Duration::from_secs(3);
 /// many times, then the request fails rather than chasing a moving target.
 const MAX_RETRIES: u32 = 3;
 
-// ------------------------------------------------- hooks from vulkan.rs
+// ----------------------------------------------- hooks from vk_layer.rs
 
 /// `vkCreateDevice` succeeded.
 pub(super) fn device_created(physical: *mut c_void, device: *mut c_void, first_family: Option<u32>) {
@@ -1238,7 +1238,7 @@ fn likely_family(ctx: &DeviceCtx) -> u32 {
 
 fn resolve(device: usize, physical: usize) -> Result<Resolved, String> {
     let fns = DeviceFns::resolve(device as Dev)?;
-    let props = super::vulkan::host_instance_proc(c"vkGetPhysicalDeviceMemoryProperties");
+    let props = super::vk_layer::host_instance_proc(c"vkGetPhysicalDeviceMemoryProperties");
     if props.is_null() || physical == 0 {
         return Err("vkGetPhysicalDeviceMemoryProperties is unavailable".into());
     }

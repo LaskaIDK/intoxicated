@@ -9,7 +9,7 @@
 
 use std::sync::atomic::AtomicU64;
 
-/// `eglCreateWindowSurface` calls, bumped by `window.rs`'s own wrapper.
+/// `eglCreateWindowSurface` calls, bumped by `native_window.rs`'s own wrapper.
 pub static CREATE_WINDOW_SURFACE: AtomicU64 = AtomicU64::new(0);
 /// `vkQueuePresentKHR` calls. Without it a Vulkan session has no frame count.
 pub static QUEUE_PRESENT: AtomicU64 = AtomicU64::new(0);

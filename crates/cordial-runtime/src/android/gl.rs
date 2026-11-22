@@ -259,7 +259,7 @@ pub fn probe_window(
     table: &symtab::SymbolTable,
     seconds: u64,
 ) -> Result<Report, String> {
-    use crate::android::window;
+    use crate::android::x11_window as window;
 
     let host = window::open(1280, 720, &crate::window_title("GL probe"))?;
     let (w, h, _) = host.geometry();

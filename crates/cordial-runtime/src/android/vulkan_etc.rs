@@ -46,7 +46,7 @@
 //!
 //! **Not in-process hooking.** Every call here is one the engine makes through a
 //! function pointer this runtime handed it, answered at that boundary -- the
-//! same as the surface translation in `vulkan.rs`. Nothing reads or writes the
+//! same as the surface translation in `vk_layer.rs`. Nothing reads or writes the
 //! engine's code.
 //!
 //! Struct offsets below are the specification's C layout on LP64, which is
@@ -359,7 +359,7 @@ fn physical_device_emulates(pd: *mut c_void) -> bool {
     }
     let native = host_feature_words(pd).map(|w| w[ETC2_FEATURE] != 0);
     let emulate = native.is_some_and(|n| wants_emulation(mode(), n));
-    let name = super::vulkan::device_name(pd);
+    let name = super::vk_layer::device_name(pd);
     match (native, emulate) {
         (None, _) => trace(format_args!("{name}: features could not be read; not emulating")),
         // Per physical device, so a machine with a software rasteriser beside
@@ -385,7 +385,7 @@ fn physical_device_emulates(pd: *mut c_void) -> bool {
 
 fn host_feature_words(pd: *mut c_void) -> Option<[u32; FEATURE_WORDS]> {
     let f: extern "C" fn(*mut c_void, *mut u32) =
-        fn_from(super::vulkan::host_instance_proc(c"vkGetPhysicalDeviceFeatures") as usize)?;
+        fn_from(super::vk_layer::host_instance_proc(c"vkGetPhysicalDeviceFeatures") as usize)?;
     let mut words = [0u32; FEATURE_WORDS];
     f(pd, words.as_mut_ptr());
     Some(words)
@@ -407,7 +407,7 @@ fn instance_may_emulate(instance: *mut c_void) -> bool {
     }
     type Enumerate = extern "C" fn(*mut c_void, *mut u32, *mut *mut c_void) -> i32;
     let any =
-        fn_from::<Enumerate>(super::vulkan::host_proc(instance, c"vkEnumeratePhysicalDevices") as usize)
+        fn_from::<Enumerate>(super::vk_layer::host_proc(instance, c"vkEnumeratePhysicalDevices") as usize)
             .map(|f| {
                 let mut n = 0u32;
                 if f(instance, &mut n, std::ptr::null_mut()) < 0 {
@@ -783,10 +783,10 @@ pub(super) fn device_created(pd: *mut c_void, device: *mut c_void) {
 
 fn build_emu(pd: *mut c_void, device: *mut c_void) -> Option<Emu> {
     let gdpa: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void =
-        fn_from(super::vulkan::host_instance_proc(c"vkGetDeviceProcAddr") as usize)?;
+        fn_from(super::vk_layer::host_instance_proc(c"vkGetDeviceProcAddr") as usize)?;
     let resolve = |name: &CStr| gdpa(device, name.as_ptr()) as usize;
     let memory_properties: extern "C" fn(*mut c_void, *mut c_void) =
-        fn_from(super::vulkan::host_instance_proc(c"vkGetPhysicalDeviceMemoryProperties") as usize)?;
+        fn_from(super::vk_layer::host_instance_proc(c"vkGetPhysicalDeviceMemoryProperties") as usize)?;
     // Read, never altered: only to choose a host-visible type for staging.
     // 520 bytes; `u64`s because the heap sizes in it are, and a driver may
     // store them aligned.
@@ -1977,7 +1977,7 @@ mod tests {
     fn etc2_round_trip_on_this_gpu() {
         type Gpa = extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
         let gipa: Gpa =
-            fn_from(super::super::vulkan::get_instance_proc_addr_symbol().expect("no Vulkan") as usize)
+            fn_from(super::super::vk_layer::get_instance_proc_addr_symbol().expect("no Vulkan") as usize)
                 .unwrap();
         fn call<F: Copy>(p: *mut c_void) -> F {
             fn_from(p as usize).expect("missing entry point")
@@ -2009,10 +2009,10 @@ mod tests {
         let native = |pd| host_feature_words(pd).unwrap()[ETC2_FEATURE] != 0;
         let pd = *pds
             .iter()
-            .find(|&&pd| super::super::vulkan::device_name(pd).contains("NVIDIA") && !native(pd))
+            .find(|&&pd| super::super::vk_layer::device_name(pd).contains("NVIDIA") && !native(pd))
             .or_else(|| pds.iter().find(|&&pd| !native(pd)))
             .expect("every GPU here has ETC2 natively; nothing to test");
-        eprintln!("testing on {}", super::super::vulkan::device_name(pd));
+        eprintln!("testing on {}", super::super::vk_layer::device_name(pd));
 
         let get_features: extern "C" fn(*mut c_void, *mut u32) = call(inst(c"vkGetPhysicalDeviceFeatures"));
         let mut words = [0u32; FEATURE_WORDS];

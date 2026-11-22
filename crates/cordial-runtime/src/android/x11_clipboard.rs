@@ -1,8 +1,8 @@
-//! The X11 CLIPBOARD selection, on the connection `window.rs` already holds.
+//! The X11 CLIPBOARD selection, on the connection `x11_window.rs` already holds.
 //!
 //! **Why this exists rather than GDK.** The inherited clipboard bridge reached
 //! the host clipboard through `gdk::Display::default()`, and on the X11 backend GTK is
-//! never initialised -- `window.rs` opens a raw Xlib toplevel and nothing
+//! never initialised -- `x11_window.rs` opens a raw Xlib toplevel and nothing
 //! else. So every paste and every copy failed with "GTK has no display
 //! open", and on X11 that error went to a trace that is off by default: Ctrl+V
 //! did nothing and said nothing, and text the engine asked to copy never left
@@ -12,7 +12,7 @@
 //!
 //! **Owning.** A copy stores the text here and claims `CLIPBOARD` with
 //! `XSetSelectionOwner`; another client asking for it arrives as a
-//! `SelectionRequest` in `window.rs`'s pump, answered from [`handle_event`].
+//! `SelectionRequest` in `x11_window.rs`'s pump, answered from [`handle_event`].
 //! Targets offered: `TARGETS`, `TIMESTAMP`, `UTF8_STRING`, `TEXT` (answered as
 //! UTF-8) and `STRING` (Latin-1, refused for text that has no Latin-1 form
 //! rather than sent lossy). `MULTIPLE` is not offered. Nothing larger than
@@ -55,7 +55,7 @@ type Window = c_ulong;
 type Atom = c_ulong;
 
 // X11 event `type` values, from X.h. Selection events are sent whatever the
-// window's event mask, so `INPUT_EVENT_MASK` in `window.rs` needs no new bit.
+// window's event mask, so `EVENT_MASK` in `x11_window.rs` needs no new bit.
 pub const SELECTION_CLEAR: c_int = 29;
 pub const SELECTION_REQUEST: c_int = 30;
 pub const SELECTION_NOTIFY: c_int = 31;
@@ -248,7 +248,7 @@ struct Fns {
 extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    // Same signature as `window.rs`'s declaration of the same symbol, which
+    // Same signature as `x11_window/xlib.rs`'s declaration of the same symbol, which
     // `clashing_extern_declarations` requires.
     fn poll(fds: *mut c_void, nfds: c_ulong, timeout_ms: c_int) -> c_int;
 }
@@ -263,7 +263,7 @@ const POLLIN: i16 = 0x001;
 
 impl Fns {
     fn load() -> Result<Self, String> {
-        // The same soname `window.rs` opens; the dynamic loader hands back the
+        // The same soname `x11_window.rs` opens; the dynamic loader hands back the
         // object it already has, so this is not a second copy of Xlib.
         // SAFETY: a literal soname; the handle is never closed.
         let lib = unsafe { dlopen(c"libX11.so.6".as_ptr(), 2 /* RTLD_NOW */) };
@@ -358,7 +358,7 @@ pub struct X11Clipboard {
 }
 
 // Only ever touched from the looper thread, the one that also drains the X
-// connection in `window.rs`; the same contract `HostWindow` states.
+// connection in `x11_window.rs`; the same contract `HostWindow` states.
 unsafe impl Send for X11Clipboard {}
 unsafe impl Sync for X11Clipboard {}
 
@@ -391,13 +391,13 @@ fn user_time() -> c_ulong {
 /// work, which the caller must report rather than fall through to GDK -- GDK
 /// has no display on this backend, and its error would name the wrong cause.
 pub fn current() -> Option<Result<&'static X11Clipboard, String>> {
-    let window = super::window::current()?;
+    let window = super::x11_window::current()?;
     let made = CLIPBOARD.get_or_init(|| {
         let x = Fns::load()?;
         let display = window.egl_native_display();
         let intern = |name: &str| -> Atom {
             let c = CString::new(name).unwrap_or_default();
-            // SAFETY: `display` is the open connection `window.rs` owns.
+            // SAFETY: `display` is the open connection `x11_window.rs` owns.
             unsafe { (x.intern_atom)(display, c.as_ptr(), 0) }
         };
         let atoms = Atoms {
@@ -488,7 +488,7 @@ impl X11Clipboard {
         for &time in times {
             *self.owned.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Owned { text: text.to_owned(), time });
-            // SAFETY: the display and window are the open ones `window.rs`
+            // SAFETY: the display and window are the open ones `x11_window.rs`
             // owns; every call here is on the looper thread.
             let owner = unsafe {
                 (self.x.set_selection_owner)(self.display, self.atoms.clipboard, self.window, time);
@@ -769,7 +769,7 @@ impl X11Clipboard {
 
 #[cfg(test)]
 impl X11Clipboard {
-    /// Answer whatever selection events are queued, the way `window.rs`'s pump
+    /// Answer whatever selection events are queued, the way `x11_window.rs`'s pump
     /// would, for the live tests here and in `clipboard`, which have no engine
     /// and so no pump.
     pub(crate) fn serve_queued(&self) {
@@ -924,7 +924,7 @@ mod tests {
         let display = std::env::var("DISPLAY").unwrap_or_default();
         assert!(display != ":0" && !display.is_empty(), "refusing DISPLAY={display:?}");
 
-        super::super::window::open(64, 64, "clipboard probe").expect("an X display");
+        super::super::x11_window::open(64, 64, "clipboard probe").expect("an X display");
         let cb = current().expect("the X11 backend").expect("a clipboard");
 
         // Intoxicated -> another client, as UTF8_STRING.

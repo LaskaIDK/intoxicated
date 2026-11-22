@@ -1646,15 +1646,12 @@ fn main() -> ExitCode {
                             // shipping an inference as a default is a mistake
                             // this file has made once already.
                             //
-                            // `CORDIAL_EARLY_SETTINGS`, the name before the
-                            // rename, is still honoured so a launcher installed
-                            // before it keeps the early delivery: without it
-                            // the engine can abort on FreeBSD before its flags
-                            // are loaded.
+                            // Without the early delivery the engine can abort on
+                            // FreeBSD before its flags are loaded, which is why
+                            // the launcher always sets INTOXICATED_EARLY_SETTINGS.
                             .filter(|_| {
                                 (std::env::var_os("CORDIAL_NO_BOOTSTRAP").is_some()
-                                    || std::env::var_os("INTOXICATED_EARLY_SETTINGS").is_some()
-                                    || std::env::var_os("CORDIAL_EARLY_SETTINGS").is_some())
+                                    || std::env::var_os("INTOXICATED_EARLY_SETTINGS").is_some())
                                     && std::env::var_os("CORDIAL_LATE_SETTINGS").is_none()
                             })
                         {

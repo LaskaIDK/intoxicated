@@ -1351,86 +1351,173 @@ fn decode_for_submit(cmds: &[usize]) {
     });
     let mut state = emu();
     let Some(e) = state.as_mut() else { return };
+
+    // Gather every upload this submit carries, primaries and the secondaries
+    // they execute, before decoding any of them.
+    let mut keys: Vec<(usize, usize)> = Vec::new();
     let mut todo: Vec<(usize, u32)> = cmds.iter().map(|&c| (c, 0)).collect();
     while let Some((cmd, depth)) = todo.pop() {
-        let Some(rec) = e.recordings.get_mut(&cmd) else { continue };
+        let Some(rec) = e.recordings.get(&cmd) else { continue };
         // Bounded, because nested secondaries are an extension and a cycle
         // would be an engine bug this should not turn into a hang.
         if depth < 4 {
             todo.extend(rec.executes.iter().map(|&s| (s, depth + 1)));
         }
-        let mut uploads = std::mem::take(&mut rec.uploads);
-        for u in &mut uploads {
-            bytes.set(bytes.get() + u.plan.src_len);
-            if let Err(why) = decode_upload(e.device, &e.fns, &e.mapped, u) {
-                unhandled(format_args!(
-                    "submit: an ETC region could not be decoded ({why}); it uploads black"
-                ));
+        keys.extend((0..rec.uploads.len()).map(|i| (cmd, i)));
+    }
+    if keys.is_empty() {
+        return;
+    }
+
+    // Resolve each source to a readable address. Memory the engine has not
+    // got mapped right now (it wrote, unmapped, then submitted, which is
+    // allowed) is mapped here once for the whole batch: Vulkan forbids
+    // mapping one allocation twice, and the per-upload map/unmap this replaces
+    // paid that round trip for every region. The lock held here is the one the
+    // engine's own map hooks take, so it cannot map them meanwhile.
+    let mut ours: HashMap<u64, usize> = HashMap::new();
+    let mut jobs: Vec<Job> = Vec::with_capacity(keys.len());
+    for &(cmd, i) in &keys {
+        let u = &e.recordings[&cmd].uploads[i];
+        let len = u.plan.src_len;
+        bytes.set(bytes.get() + len);
+        let src = match e.mapped.get(&u.memory) {
+            Some(m) => {
+                let inside = u.offset >= m.offset
+                    && (m.size == WHOLE_SIZE || u.offset + len as u64 <= m.offset.saturating_add(m.size));
+                if inside {
+                    Ok(m.ptr + (u.offset - m.offset) as usize)
+                } else {
+                    Err(format!("source {}+{len} is outside the engine's mapping", u.offset))
+                }
             }
+            None => match ours.get(&u.memory) {
+                Some(&base) => Ok(base + u.offset as usize),
+                None => {
+                    let mut p = std::ptr::null_mut();
+                    let rc = (e.fns.map_memory)(e.device, u.memory, 0, WHOLE_SIZE, 0, &mut p);
+                    if rc != VK_SUCCESS || p.is_null() {
+                        Err(format!(
+                            "source memory 0x{:x} is not mapped and mapping it returned {rc}",
+                            u.memory
+                        ))
+                    } else {
+                        ours.insert(u.memory, p as usize);
+                        Ok(p as usize + u.offset as usize)
+                    }
+                }
+            },
+        };
+        jobs.push(Job { src, plan: u.plan, dst: u.dst, seen: u.decoded, outcome: None });
+    }
+
+    decode_jobs(&mut jobs);
+
+    for (&(cmd, i), job) in keys.iter().zip(&jobs) {
+        match &job.outcome {
+            Some(Ok(hash)) => {
+                if let Some(u) = e.recordings.get_mut(&cmd).and_then(|r| r.uploads.get_mut(i)) {
+                    u.decoded = Some(*hash);
+                }
+            }
+            Some(Err(why)) => unhandled(format_args!(
+                "submit: an ETC region could not be decoded ({why}); it uploads black"
+            )),
+            None => {}
         }
-        if let Some(rec) = e.recordings.get_mut(&cmd) {
-            rec.uploads = uploads;
-        }
+    }
+    for (memory, _) in ours {
+        (e.fns.unmap_memory)(e.device, memory);
     }
 }
 
-fn decode_upload(
-    device: usize,
-    fns: &Fns,
-    mapped: &HashMap<u64, Mapping>,
-    u: &mut Upload,
-) -> Result<(), String> {
-    let len = u.plan.src_len;
-    let mut decode = |src: &[u8]| -> Result<(), String> {
-        let hash = {
-            use std::hash::Hasher;
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            h.write(src);
-            h.finish()
-        };
-        if u.decoded == Some(hash) {
-            return Ok(());
-        }
-        // SAFETY: `dst` is `dst_len` bytes of staging this module mapped and
-        // still holds; the command buffer owning it has not been reset.
-        let dst = unsafe { std::slice::from_raw_parts_mut(u.dst as *mut u8, u.plan.dst_len) };
-        run_plan(&u.plan, src, dst)?;
-        u.decoded = Some(hash);
-        glcount::ETC_REGIONS.fetch_add(1, Relaxed);
-        Ok(())
-    };
-    match mapped.get(&u.memory) {
-        Some(m) => {
-            let inside = u.offset >= m.offset
-                && (m.size == WHOLE_SIZE || u.offset + len as u64 <= m.offset.saturating_add(m.size));
-            if !inside {
-                return Err(format!("source {}+{len} is outside the engine's mapping", u.offset));
-            }
-            // SAFETY: inside the engine's live mapping, checked above; the
-            // lock held by the caller keeps it from being unmapped meanwhile.
-            decode(unsafe {
-                std::slice::from_raw_parts((m.ptr + (u.offset - m.offset) as usize) as *const u8, len)
-            })
-        }
-        None => {
-            // Not mapped by the engine right now -- it wrote, unmapped, then
-            // submitted, which is allowed. Map it for the read. The lock the
-            // caller holds is the one the engine's own map hooks take, so the
-            // engine cannot map it at the same moment.
-            let mut p = std::ptr::null_mut();
-            let rc = (fns.map_memory)(device, u.memory, u.offset, len as u64, 0, &mut p);
-            if rc != VK_SUCCESS || p.is_null() {
-                return Err(format!(
-                    "source memory 0x{:x} is not mapped and mapping it returned {rc}",
-                    u.memory
-                ));
-            }
-            // SAFETY: `len` bytes just mapped at `p`.
-            let r = decode(unsafe { std::slice::from_raw_parts(p as *const u8, len) });
-            (fns.unmap_memory)(device, u.memory);
-            r
-        }
+/// One region of one submit, resolved and ready to decode. Addresses are
+/// plain integers so a job can cross to a worker thread; every `dst` is a
+/// distinct slice of staging this module owns, so no two jobs overlap.
+struct Job {
+    src: Result<usize, String>,
+    plan: Plan,
+    dst: usize,
+    /// The hash the region was last decoded from, if any.
+    seen: Option<u64>,
+    /// `Ok(hash)` once decoded or found unchanged.
+    outcome: Option<Result<u64, String>>,
+}
+
+/// Below this much source a submit decodes on the calling thread: spawning
+/// workers costs more than it saves on a handful of small mips.
+const PARALLEL_FROM_BYTES: usize = 256 << 10;
+
+/// Decode `jobs`, spread over worker threads when there is enough of it.
+///
+/// Single-threaded, 5 MB of ETC2 RGB took ~108 ms in the decoder alone and the
+/// whole submit ~280 ms (measured on a home-page load), which is the 1 fps
+/// stall. Jobs are independent, so they are handed out from a shared counter
+/// to at most eight workers.
+fn decode_jobs(jobs: &mut [Job]) {
+    let total: usize = jobs.iter().map(|j| j.plan.src_len).sum();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(jobs.len());
+    if workers <= 1 || total < PARALLEL_FROM_BYTES {
+        jobs.iter_mut().for_each(decode_job);
+        return;
     }
+    let next = AtomicUsize::new(0);
+    let cells: Vec<std::sync::Mutex<&mut Job>> = jobs.iter_mut().map(std::sync::Mutex::new).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Relaxed);
+                let Some(cell) = cells.get(i) else { break };
+                decode_job(&mut cell.lock().unwrap_or_else(|e| e.into_inner()));
+            });
+        }
+    });
+}
+
+fn decode_job(job: &mut Job) {
+    let src = match &job.src {
+        Ok(p) => *p,
+        Err(why) => {
+            job.outcome = Some(Err(why.clone()));
+            return;
+        }
+    };
+    // One sequential copy out of the engine's memory first. Host-visible
+    // memory is often write-combined and uncached, where the decoder's
+    // scattered eight-byte reads are the slowest access there is.
+    // SAFETY: `src` was resolved inside a live mapping for `src_len` bytes, and
+    // the caller holds the lock that keeps it mapped.
+    let source = unsafe { std::slice::from_raw_parts(src as *const u8, job.plan.src_len) }.to_vec();
+    let hash = quick_hash(&source);
+    if job.seen == Some(hash) {
+        job.outcome = Some(Ok(hash));
+        return;
+    }
+    // SAFETY: `dst` is `dst_len` bytes of staging this module mapped and still
+    // holds, distinct from every other job's; its command buffer has not been
+    // reset.
+    let dst = unsafe { std::slice::from_raw_parts_mut(job.dst as *mut u8, job.plan.dst_len) };
+    job.outcome = Some(run_plan(&job.plan, &source, dst).map(|()| {
+        glcount::ETC_REGIONS.fetch_add(1, Relaxed);
+        hash
+    }));
+}
+
+/// A fast 64-bit hash, only to notice a resubmitted command buffer whose
+/// source has not changed. It needs to tell two uploads apart, not resist an
+/// adversary, so SipHash's cost (the std default this replaces) bought nothing.
+fn quick_hash(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut h = bytes.len() as u64 ^ K;
+    let mut words = bytes.chunks_exact(8);
+    for w in &mut words {
+        let v = u64::from_le_bytes(w.try_into().expect("chunks_exact(8)"));
+        h = (h ^ v).wrapping_mul(K).rotate_left(29);
+    }
+    for &b in words.remainder() {
+        h = (h ^ u64::from(b)).wrapping_mul(K);
+    }
+    h ^ (h >> 32)
 }
 
 /// The command buffers named by `count` submit infos, each `stride` bytes
@@ -1526,7 +1613,7 @@ extern "C" fn destroy_buffer(device: *mut c_void, buffer: u64, alloc: *const c_v
 }
 
 // The map hooks hold the state lock *across* the host call, unlike every
-// other hook here. `decode_upload` maps memory the engine has not mapped,
+// other hook here. `decode_for_submit` maps memory the engine has not mapped,
 // and the engine mapping the same memory in between would be the driver
 // refusing one of the two; serialising them on one lock is what rules it out.
 

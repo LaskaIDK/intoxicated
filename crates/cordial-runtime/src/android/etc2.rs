@@ -198,30 +198,29 @@ fn etc2_colour(b: Bits, punch_through: bool) -> Texels {
         ([extend5(r), extend5(g), extend5(bl)], [extend5(r2), extend5(g2), extend5(b2)])
     };
 
-    let tables = [b.field(39, 37) as usize, b.field(36, 34) as usize];
+    // Each half has four possible colours, one per index, so build both
+    // palettes once (eight colours) and look texels up by index, rather than
+    // matching and clamping per texel. The per-texel form decoded ~46 MB/s of
+    // ETC2 RGB, the rate a submit-time burst was bound by.
     let flip = b.bit(32) != 0;
+    let mut palettes = [[[0u8, 0, 0, 255]; 4]; 2];
+    for (half, (base, table)) in [(c1, b.field(39, 37)), (c2, b.field(36, 34))].into_iter().enumerate() {
+        let [small, large] = INTENSITY[table as usize];
+        let shade = |m: i32| [clamp8(base[0] + m), clamp8(base[1] + m), clamp8(base[2] + m), 255];
+        palettes[half] = if opaque {
+            [shade(small), shade(large), shade(-small), shade(-large)]
+        } else {
+            // Punch-through with the opaque flag clear: the small modifiers
+            // are dropped to zero and index 2 is transparent.
+            [shade(0), shade(large), TRANSPARENT, shade(-large)]
+        };
+    }
     for y in 0..4 {
         for x in 0..4 {
             // Flip clear: two 2x4 halves side by side. Set: two 4x2 halves
             // stacked.
             let second = if flip { y >= 2 } else { x >= 2 };
-            let base = if second { c2 } else { c1 };
-            let [small, large] = INTENSITY[tables[second as usize]];
-            let modifier = match (b.index(x, y), opaque) {
-                (0, true) => small,
-                (1, _) => large,
-                (2, true) => -small,
-                (3, _) => -large,
-                // Punch-through with the opaque flag clear: the small
-                // modifiers are dropped to zero and index 2 is transparent.
-                (0, false) => 0,
-                _ => {
-                    out[y * 4 + x] = TRANSPARENT;
-                    continue;
-                }
-            };
-            out[y * 4 + x] =
-                [clamp8(base[0] + modifier), clamp8(base[1] + modifier), clamp8(base[2] + modifier), 255];
+            out[y * 4 + x] = palettes[second as usize][b.index(x, y)];
         }
     }
     out
@@ -230,16 +229,14 @@ fn etc2_colour(b: Bits, punch_through: bool) -> Texels {
 /// Paint four colours by index, honouring punch-through transparency on
 /// index 2, which T and H modes share.
 fn paint(b: Bits, colours: [[i32; 3]; 4], opaque: bool) -> Texels {
+    let mut palette = colours.map(|c| [clamp8(c[0]), clamp8(c[1]), clamp8(c[2]), 255]);
+    if !opaque {
+        palette[2] = TRANSPARENT;
+    }
     let mut out = [[0u8; 4]; 16];
     for y in 0..4 {
         for x in 0..4 {
-            let i = b.index(x, y);
-            out[y * 4 + x] = if !opaque && i == 2 {
-                TRANSPARENT
-            } else {
-                let c = colours[i];
-                [clamp8(c[0]), clamp8(c[1]), clamp8(c[2]), 255]
-            };
+            out[y * 4 + x] = palette[b.index(x, y)];
         }
     }
     out
@@ -612,4 +609,35 @@ mod tests {
         assert!(decode_rect(Layout::Rgb8, &src, 1, 6, 3, &mut dst).is_err());
         assert!(decode_rect(Layout::Rgb8, &src, 3, 6, 3, &mut dst[..10]).is_err());
     }
+    /// Throughput of the decoder alone, over 5 MB of arbitrary blocks: the size
+    /// of the burst a home-page load submits at once. Ignored because it is a
+    /// measurement, not a check; run it with `--ignored --nocapture` in release.
+    #[test]
+    #[ignore]
+    fn decode_throughput() {
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let src: Vec<u8> = (0..5 << 20)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        for layout in [Layout::Rgb8, Layout::Rgba8, Layout::Rg11] {
+            let bb = layout.block_bytes();
+            // Blocks to a side, so the rectangle uses the whole 5 MB.
+            let blocks = ((src.len() / bb) as f64).sqrt() as usize;
+            let mut dst = vec![1u8; blocks * 4 * blocks * 4 * layout.texel_bytes()];
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                decode_rect(layout, &src, blocks, blocks * 4, blocks * 4, &mut dst).unwrap();
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            let mb = (blocks * blocks * bb) as f64 / 1_048_576.0;
+            println!("{layout:?}: {mb:.1} MB of blocks in {:.1} ms = {:.0} MB/s", best * 1e3, mb / best);
+        }
+    }
+
 }

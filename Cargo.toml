@@ -6,6 +6,7 @@ members = [
     "crates/cordial-plugins",
     "crates/cordial-shell",
     "crates/cordial-update",
+    "crates/intoxicated-fetch",
 ]
 
 [workspace.package]

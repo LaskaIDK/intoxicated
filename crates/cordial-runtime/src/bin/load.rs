@@ -58,12 +58,19 @@ usage: cordial-load --lib-dir <dir> [options]
                     ignored on FreeBSD, where host libc is always consulted)
   --jni-onload      stand up a JavaVM and call JNI_OnLoad
   --game-activity   implies --jni-onload; bring Roblox up and hand it a surface
-  --join-url <url>  a roblox-player:// or roblox:// link from a browser click,
-                    handed to the engine during bring-up. Rejected unless it is
-                    one of those two schemes, printable ASCII, and under 2 kB.
-                    A roblox-player: link in the desktop launcher's format is
-                    rewritten into the roblox:// form this engine matches; its
-                    one-time gameinfo ticket is dropped and never printed
+  --join-url <url>  join a place: a roblox:// or roblox-player:// link, the
+                    roblox-player:1+launchmode:play+... link roblox.com hands
+                    the browser, or an https roblox.com /games/<id> link. Each
+                    is turned into roblox://experiences/start?placeId=<id>
+                    (plus a server or private-server code it names) and
+                    published once the home page is up. The browser link's
+                    one-time gameinfo ticket is dropped and never printed. A
+                    link that is not printable ASCII, is over 2048 bytes,
+                    names no place or carries a malformed server or code
+                    value is refused (exit 2) and nothing of it is delivered
+  --check-join-url  read one link from stdin, print the link --join-url would
+                    hand the engine and exit 0, or explain on stderr and exit
+                    2. Runs nothing else; the launcher uses it
   --run <secs>      how long to let Roblox run after handover (default 15).
                     0 means no timer: run until the window is closed or the
                     process is sent SIGTERM/SIGINT. Closing the window ends the
@@ -111,15 +118,20 @@ env:
                                      process — the old behaviour, kept as the
                                      control for the close path. SIGTERM and
                                      --run are unaffected
-  CORDIAL_DEEPLINK_PROBE=1           with --join-url, print the linking
-                                     protocol's own message and field names,
-                                     read out of the running engine
-  CORDIAL_DEEPLINK_NO_TRANSLATE=1    hand a roblox-player:// desktop link to the
-                                     engine as it arrived, instead of rewriting
-                                     it into the roblox:// form the engine's own
-                                     pattern matches. The control for the
-                                     translation; the engine does not act on the
-                                     untranslated link, which is the point
+  INTOXICATED_DEEPLINK_RETRY=1       with --join-url, re-publish a link nothing
+                                     answered within 15 s, once a second, at
+                                     most 40 times, and only while nothing has
+                                     launched. The launcher sets it
+  INTOXICATED_DEEPLINK_NO_PUBLISH=1  with --join-url, hold the link but never
+                                     publish it. The control: such a run stays
+                                     on the home page
+  INTOXICATED_DEEPLINK_PROBE=1       devctl's bussub prints each payload
+                                     instead of its length (payloads can carry
+                                     identities and private-server codes)
+  INTOXICATED_WEBVIEW_TEST=<url>     publish one synthetic openWindow for <url>
+                                     on the engine's bus once it is subscribed;
+                                     a file: URL runs the path without opening
+                                     anything
   CORDIAL_NO_VULKAN=1                make the host look like it has no Vulkan
                                      loader, forcing the GLES2/EGL fallback
                                      path Roblox uses when dlopen(libvulkan)
@@ -978,7 +990,35 @@ impl Drop for GpuPerfGuard {
     }
 }
 
+/// `--check-join-url`: one link on stdin, the link the engine would be given
+/// on stdout. Read from stdin so that a browser link's sign-in ticket is not
+/// in this process's arguments. Nothing else runs.
+fn check_join_url() -> ExitCode {
+    use std::io::Read;
+    let mut input = Vec::new();
+    // A little over the link limit is enough to know a longer one is refused.
+    if let Err(e) = std::io::stdin().take(64 * 1024).read_to_end(&mut input) {
+        eprintln!("intoxicated: could not read the link from stdin: {e}");
+        return ExitCode::from(2);
+    }
+    let text = String::from_utf8_lossy(&input);
+    let link = text.strip_suffix('\n').unwrap_or(&text);
+    match cordial_runtime::deeplink::validate(link) {
+        Ok(url) => {
+            println!("{}", url.delivered());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("intoxicated: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--check-join-url") {
+        return check_join_url();
+    }
     // First line of every run: which build this is, and its licence. The full
     // copyright and licence notices are in LICENSE and NOTICE.
     println!(
@@ -2739,24 +2779,12 @@ fn main() -> ExitCode {
                                             }
                                         }
 
-                                        // The in-experience web window's
-                                        // protocol, read out of the engine
-                                        // rather than guessed at. Account
-                                        // settings and Robux both open one of
-                                        // these, and with nobody answering they
-                                        // do nothing at all -- no window, no
-                                        // error, no log line.
-                                        //
-                                        // Reading only. Every name below is a
-                                        // getter returning a constant the engine
-                                        // already holds, so this changes no
-                                        // state; what it produces is the
-                                        // vocabulary the receiving half will
-                                        // need, which is not yet written because
-                                        // the message transport has not been
-                                        // traced. See crates/cordial-runtime/
-                                        // src/webview.rs for why that half is
-                                        // absent rather than stubbed.
+                                        // The web view protocol's names, read
+                                        // from the engine's own getters and
+                                        // reported. Reading only: each getter
+                                        // returns a constant. `webview::arm`,
+                                        // just before the pump, reads them
+                                        // again and subscribes to openWindow.
                                         {
                                             let v = cordial_runtime::webview::read_vocabulary(
                                                 |name| lib.symbol(name),
@@ -2764,14 +2792,10 @@ fn main() -> ExitCode {
                                             cordial_runtime::webview::report(&v);
                                         }
 
-                                        // The transport for that vocabulary:
-                                        // `MessageBus.getMessageId` and
-                                        // `MessageBus.doSubscribeRaw`, the two
-                                        // natives `openWindow` needs. Resolved
-                                        // and reported only — see
-                                        // crates/cordial-runtime/src/webview.rs
-                                        // for why `getMessageId` is not called
-                                        // from here.
+                                        // The two bus natives the openWindow
+                                        // subscription needs, resolved and
+                                        // reported only: the app bridge, which
+                                        // the bus lives in, does not exist yet.
                                         {
                                             let n = cordial_runtime::webview::find_bus_natives(
                                                 |name| lib.symbol(name),
@@ -3288,9 +3312,9 @@ fn main() -> ExitCode {
                                         // before `StartLuaAppDM`, which is
                                         // where `ActivityNativeMain` consults
                                         // `isColdStartDeeplinkToGame()` on
-                                        // Android. Since 2.748 the publish
-                                        // itself waits for the home page;
-                                        // `deeplink::deliver` says why.
+                                        // Android. The publish itself waits
+                                        // for the home page; the module doc of
+                                        // `deeplink` says why.
                                         if let Some(url) = &opt.join_url {
                                             let outcome =
                                                 cordial_runtime::deeplink::deliver(lib, url);
@@ -3689,20 +3713,11 @@ fn main() -> ExitCode {
                                                 //
                                                 // Subscribe to the engine's
                                                 // openWindow before the pump
-                                                // starts, the same point
-                                                // `android::clipboard::arm`
-                                                // is called from inside that
-                                                // pump: the message bus has
+                                                // starts: the message bus has
                                                 // to exist first, and by now
                                                 // the app bridge has started.
-                                                // This module cannot reach
-                                                // `looper::pump` to add
-                                                // itself there (off limits
-                                                // for this change), so it is
-                                                // called from here instead,
-                                                // one call earlier than
-                                                // clipboard's but after the
-                                                // same precondition holds.
+                                                // Then register the engine for
+                                                // devctl's bus verbs.
                                                 cordial_runtime::webview::arm(|name| lib.symbol(name));
                                                 cordial_runtime::deeplink::arm_live(lib);
                                                 // Same precondition, same
@@ -3718,29 +3733,16 @@ fn main() -> ExitCode {
                                                 cordial_runtime::linking::arm(|name| lib.symbol(name));
                                                 install_webview_presenter();
 
-                                                // A dev-only trigger, in the same family as
-                                                // `CORDIAL_TRACE_PATHS`: off by default, out of the
-                                                // ordinary path, and read exactly once, here, after
-                                                // the presenter above is installed and before the
-                                                // pump this whole feature depends on starts.
-                                                //
-                                                // It exists because `openWindow` needs a real click
-                                                // in signed-in UI and AGENTS.md's "Two practical
-                                                // cautions" rules out faking that click at the
-                                                // compositor -- so there was no way to see whether a
-                                                // web window survives the engine's Vulkan swapchain
-                                                // without driving Cordial's own presenter directly.
-                                                // `webview::dev_trigger_open_window` is that: it
-                                                // skips the engine and the message bus, but not the
-                                                // policy check or the presenter itself, so what opens
-                                                // (or is refused) here is exactly what a real click
-                                                // would have produced for the same URL.
-                                                if let Ok(url) = std::env::var("CORDIAL_WEBVIEW_TEST") {
-                                                    println!(
-                                                        "  webview: CORDIAL_WEBVIEW_TEST set; synthesising an \
-                                                         openWindow request for {url}"
+                                                // A test of the openWindow path that needs no
+                                                // click in signed-in UI: one synthetic openWindow,
+                                                // published on the engine's own bus, so the
+                                                // subscription, the parse and the hand-off all run
+                                                // as they would for a real one.
+                                                if let Ok(url) = std::env::var(cordial_runtime::webview::TEST_VARIABLE) {
+                                                    cordial_runtime::webview::publish_test_window(
+                                                        |name| lib.symbol(name),
+                                                        &url,
                                                     );
-                                                    cordial_runtime::webview::dev_trigger_open_window(url);
                                                 }
 
                                                 cordial_runtime::android::looper::pump(

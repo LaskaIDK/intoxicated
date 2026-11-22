@@ -18,6 +18,7 @@ pub fn window_title(backend: &str) -> String {
 
 pub mod account;
 pub mod android;
+pub mod bus;
 pub mod cookie_jar;
 pub mod deeplink;
 pub mod desktop;

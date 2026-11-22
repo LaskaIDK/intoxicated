@@ -203,10 +203,22 @@ fn close_on_leave() -> bool {
     *ON.get_or_init(|| matches!(std::env::var(CLOSE_ON_LEAVE_VARIABLE).as_deref(), Ok("1" | "true" | "yes")))
 }
 
+/// Joins the engine's log has reported in this process.
+static JOINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many `joining server` events [`poll`] has seen. The join link reads it
+/// so that it never publishes again once a join is under way.
+pub fn joins_seen() -> u64 {
+    JOINS.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// One looper tick: print what the engine's log reported since the last one.
 pub fn poll() {
     let events = follower().poll(Instant::now());
     for event in events {
+        if matches!(event, Event::Joining { .. }) {
+            JOINS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
         println!("{}", event.line());
         if event == Event::Left && close_on_leave() {
             println!("[intoxicated] game: {CLOSE_ON_LEAVE_VARIABLE} is set; closing");

@@ -4,6 +4,11 @@
 #   intoxicated                      # launch to the home page
 #   intoxicated 189707               # join a place by id
 #   intoxicated 'roblox://...'       # join a roblox:// deep link
+#   intoxicated 'roblox-player:1+launchmode:play+...'
+#                                    # the link roblox.com's Play button hands
+#                                    # the browser (intoxicated.desktop)
+#   intoxicated 'https://www.roblox.com/games/189707/...'
+#                                    # a roblox.com game page link
 #   intoxicated --update-apk         # re-download the Roblox build, then exit
 # Where the checkout lives; INTOXICATED_REPO overrides it.
 REPO="${INTOXICATED_REPO:-$HOME/intoxicated}"
@@ -145,15 +150,43 @@ ensure_flags() {
   ensure_flag FIntRenderForceVideoMemorySize "${INTOXICATED_VIDEO_MEMORY:-1610612736}" "video memory budget raised"
 }
 
+# join_link ARG: print the link cordial-run will be given for ARG (a place id or
+# a link), or fail after cordial-run has said on stderr why it is refused. The
+# check is cordial-run's own, the one --join-url applies, so the launcher takes
+# exactly what the client takes. ARG is never echoed: roblox.com's link carries
+# a one-time sign-in ticket, which the check drops. It goes in on stdin, so it
+# is not in another process's arguments either.
+join_link() {
+  case "$1" in
+    *[!0-9]*) link="$1" ;;
+    *) link="roblox://experiences/start?placeId=$1" ;;
+  esac
+  printf '%s\n' "$link" | "$BIN" --check-join-url
+}
+
 JOIN=""
 if [ -n "$1" ]; then
   case "$1" in
     --update-apk) fetch_apk; exit $? ;;
-    roblox://*|roblox-player://*) JOIN="$1" ;;
-    *[!0-9]*) echo "intoxicated: '$1' is not a place id or roblox:// link" >&2; exit 2 ;;
-    *) JOIN="roblox://experiences/start?placeId=$1" ;;
+  esac
+  if [ ! -x "$BIN" ]; then
+    echo "intoxicated: $BIN is not built; run cargo build --release in $REPO" >&2
+    exit 1
+  fi
+  JOIN=$(join_link "$1") || exit 2
+  # A link the check rewrote (roblox.com's, with its ticket) would otherwise
+  # stay in this process's arguments for the whole session. Run again with the
+  # rewritten one instead. The check gives the same link back for it, so this
+  # happens once.
+  case "$1" in
+    *[!0-9]*)
+      if [ "$JOIN" != "$1" ] && [ -z "$INTOXICATED_LINK_REWRITTEN" ]; then
+        INTOXICATED_LINK_REWRITTEN=1 exec /bin/sh "$0" "$JOIN"
+      fi
+      ;;
   esac
 fi
+unset INTOXICATED_LINK_REWRITTEN
 
 migrate_data || exit 1
 
@@ -168,8 +201,9 @@ set -- --lib-dir "$APKDIR/lib/x86_64" --apk "$APK" --host-libc --game-activity -
 [ -n "$JOIN" ] && set -- "$@" --join-url "$JOIN"
 # The runtime publishes the join link once, when the home page is interactive,
 # and watches the bus for the engine's Game.launch. This adds a bounded retry
-# (once a second, at most 40 tries) for a link that goes unanswered; it only
-# re-publishes while nothing has launched, so a join is never doubled.
+# (once a second, at most 40 tries) for a link that goes unanswered for 15 s.
+# Any Game.launch stops it, and only one for the link's own place counts as the
+# link arriving, so a join is never doubled.
 [ -n "$JOIN" ] && export INTOXICATED_DEEPLINK_RETRY=1
 
 i=0

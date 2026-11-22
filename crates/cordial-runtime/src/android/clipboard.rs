@@ -93,14 +93,11 @@ fn trace() -> bool {
 // see the file comment at the top of `native/clipboard.cpp`. `grep -rn
 // cordial_clipboard_` before this change turned up nothing outside that file
 // and this one, so the rename carries no dangling caller.
+//
+// The subscribe itself goes through `crate::bus`, which subscribes each id once
+// and fans payloads out, so a devctl `bussub` on this id joins the clipboard's
+// subscription instead of replacing it.
 unsafe extern "C" {
-    fn cordial_messagebus_subscribe(
-        f: *mut c_void,
-        message_id: *const c_char,
-        sink: Option<extern "C" fn(*const c_char)>,
-        err: *mut c_char,
-        n: usize,
-    ) -> c_int;
     fn cordial_messagebus_connection_ptr(message_id: *const c_char) -> i64;
     fn cordial_messagebus_is_connected(
         f: *mut c_void,
@@ -109,11 +106,6 @@ unsafe extern "C" {
         err: *mut c_char,
         n: usize,
     ) -> c_int;
-}
-
-fn take_err(err: Vec<u8>) -> String {
-    let end = err.iter().position(|&b| b == 0).unwrap_or(err.len());
-    String::from_utf8_lossy(&err[..end]).into_owned()
 }
 
 // ------------------------------------------------------------------ the payload
@@ -492,20 +484,8 @@ pub fn arm() {
     };
 
     let id = CString::new(SET_CLIPBOARD_TEXT).expect("the message id has no NUL in it");
-    let mut err = vec![0u8; 512];
-    // SAFETY: `subscribe` resolved under its own name, so it is the native this
-    // signature describes; every buffer outlives the call.
-    let rc = unsafe {
-        cordial_messagebus_subscribe(
-            subscribe,
-            id.as_ptr(),
-            sink,
-            err.as_mut_ptr() as *mut c_char,
-            err.len(),
-        )
-    };
-    if rc != 0 {
-        println!("[clipboard] doSubscribeRaw failed: {}", take_err(err));
+    if let Err(e) = crate::bus::subscribe(subscribe, SET_CLIPBOARD_TEXT, sink) {
+        println!("[clipboard] doSubscribeRaw failed: {e}");
         return;
     }
     // SAFETY: reads a value the subscribe call above stored, keyed by the same

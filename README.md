@@ -110,8 +110,35 @@ elsewhere.
 ```sh
 intoxicated              # home page
 intoxicated <placeId>    # straight into a game
+intoxicated '<link>'     # a roblox:// link, roblox.com's Play link, or a
+                         # https://www.roblox.com/games/<id> page link
 intoxicated --update-apk # fetch the newest Roblox build, then exit
 ```
+
+**5. Optional: open roblox.com's Play button in Intoxicated** (the browser asks
+for a handler for `roblox-player` links):
+
+```sh
+# as root
+install -m 644 packaging/freebsd/intoxicated.desktop /usr/local/share/applications/
+update-desktop-database /usr/local/share/applications
+# as your user
+xdg-mime default intoxicated.desktop x-scheme-handler/roblox-player x-scheme-handler/roblox
+```
+
+A join link is turned into `roblox://experiences/start?placeId=<id>`, plus the
+server or private-server code it names, and handed to the engine once the home
+page is up. roblox.com's Play link carries a one-time sign-in ticket; it is
+dropped, never passed to the engine and never printed, and the launcher runs
+itself again with the rewritten link so the ticket does not stay in its
+arguments. A link that names no place, is to another site, or carries a
+malformed server id or code is refused (exit 2) and nothing of it reaches the
+engine. The launcher sets `INTOXICATED_DEEPLINK_RETRY=1`, which re-publishes a
+link nothing answered (once a second, at most 40 times) and stops at the first
+`Game.launch`. For testing: `INTOXICATED_DEEPLINK_NO_PUBLISH=1` holds the link
+without publishing it (the client stays on the home page),
+`INTOXICATED_DEEPLINK_PROBE=1` lets devctl's `bussub` print payloads, and
+`INTOXICATED_WEBVIEW_TEST=<url>` publishes one synthetic `openWindow`.
 
 Intoxicated does **not** ship Roblox and never will. When no build is present the
 launcher fetches the official Android x86-64 build (about 240 MB) from APKPure, a

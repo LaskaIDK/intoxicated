@@ -11,10 +11,9 @@
 </p>
 
 <p align="center">
-  <em>A fork of <a href="https://github.com/luohoa97/cordial">cordial</a> by
-  <a href="https://github.com/luohoa97">luohoa97</a> and the Cordial contributors.
-  Cordial does the hard part, a whole Roblox runtime for Linux. Intoxicated carries
-  it onto FreeBSD. GPL-3.0, same as upstream.</em>
+  <em>An independent project based on <a href="https://github.com/luohoa97/cordial">cordial</a>
+  by <a href="https://github.com/luohoa97">luohoa97</a> and the Cordial contributors.
+  GPL-3.0, the same licence as cordial.</em>
 </p>
 
 <p align="center">
@@ -51,10 +50,11 @@ does.
 
 The headline port work: Roblox's anticheat kicks for **reason 304** on FreeBSD,
 because `libroblox.so` makes raw kernel-ABI syscalls the bionic setup can't route
-cleanly. Intoxicated patches all 40 raw syscall sites in the engine to `ud2` and
-catches the resulting `SIGILL`, routing each through `bionic_syscall`, so the
-anticheat stops seeing the thing it was killing the client for. That fix is what
-makes any of the rest matter.
+cleanly. Intoxicated patches every raw syscall site in the engine to `ud2` (16 in
+Roblox 2.748.1527; the table in `native/syscall_trap.c` is per build) and catches
+the resulting `SIGILL`, routing each through `bionic_syscall`, so the anticheat
+stops seeing the thing it was killing the client for. That fix is what makes any
+of the rest matter.
 
 ## Get it running
 
@@ -71,8 +71,8 @@ Linux-compat filesystem mount to set up. Verified: a run makes **0** reads under
 **1. Prerequisites** (as root):
 
 ```sh
-# Rust, native X11, native Vulkan loader
-pkg install rust libX11 libXi libXinerama vulkan-loader
+# Rust, native X11, native Vulkan loader, jq (the launcher edits flags.json)
+pkg install rust libX11 libXi libXinerama vulkan-loader jq
 
 # Native GPU driver (this is what provides the real Vulkan ICD)
 pkg install nvidia-driver          # NVIDIA; use the Mesa drivers for AMD/Intel
@@ -84,50 +84,70 @@ You also need a running X11 session. That is the whole list, no linuxulator.
 **2. Build:**
 
 ```sh
-git clone https://github.com/neoppix/intoxicated
-cd intoxicated
-git checkout freebsd-port
+git clone https://github.com/neoppix/intoxicated ~/intoxicated
+cd ~/intoxicated
 cargo build -p cordial-runtime --release
 # produces target/release/cordial-run, a native FreeBSD binary
 ```
 
-**3. Get Roblox's Android build.** Intoxicated does **not** ship Roblox and never
-will. On first run it fetches the official Android x86-64 build from APKPure (a
-third-party mirror) and **refuses to install anything not signed by Roblox's own
-certificate**, so a tampered mirror is caught rather than trusted. It is a few
-hundred megabytes and waits for you to ask before downloading. You can also point
-it at your own APK with `CORDIAL_ROBLOX_APK_URL`, or reuse the one
-[Sober](https://sober.vinegarhq.org/) already downloaded.
+**3. Install the launcher** (as root):
+
+```sh
+install -m 755 packaging/freebsd/intoxicated /usr/local/bin/intoxicated
+```
+
+It expects the checkout at `~/intoxicated`; set `INTOXICATED_REPO` if yours is
+elsewhere.
 
 **4. Run:**
 
 ```sh
-./target/release/cordial-run \
-  --lib-dir "$HOME/.cache/cordial-apk-new/lib/x86_64" \
-  --apk     "$HOME/.cache/cordial-apk-new/candidate-0.apk" \
-  --host-libc --game-activity --run 0
+intoxicated              # home page
+intoxicated <placeId>    # straight into a game
+intoxicated --update-apk # fetch the newest Roblox build, then exit
 ```
 
-Install the `intoxicated` launcher script to your path for the short form
-(`intoxicated`, or `intoxicated <placeId>` to join a game). It wraps that command
-with sane defaults.
+Intoxicated does **not** ship Roblox and never will. When no build is present the
+launcher fetches the official Android x86-64 build (about 240 MB) from APKPure, a
+third-party mirror, and **refuses anything not signed by Roblox's own
+certificate**, so a tampered download is caught rather than trusted. It keeps it
+in `~/.cache/cordial-apk-new` and fetches it again if that is ever cleared.
+
+The launcher also keeps two flags in your profile's `flags.json`, adding each
+only if it is missing so a value you set by hand wins:
+
+- `DFIntTaskSchedulerTargetFps=9999` lifts Roblox's 60 fps Android cap.
+  `INTOXICATED_FPS=<n>` picks another value, `INTOXICATED_FPS=off` skips it.
+- `FIntRenderForceVideoMemorySize` raises the Android build's fixed 64 MB video
+  memory budget to 1.5 GiB. `INTOXICATED_VIDEO_MEMORY=<bytes>` or `=off`.
+
+A new Roblox build can need new symbols and a regenerated syscall table before it
+loads; if `intoxicated` reports `cannot locate symbol`, that is what happened.
 
 ## Status: early, but it plays
 
 Reason-304 is solved, so the client stays in the game. Sign-in, loading a game,
 moving around, mouse and keyboard (including shift-lock, Ctrl+A/C/X/V and real
-clipboard), full framerate, held-key input, and audio all work. Known rough edges:
-in-game texture and mesh detail is lower than desktop Roblox (an Android-render-path
-limit still being chased), voice chat is unimplemented, and controllers are
-untested.
+clipboard), uncapped framerate, held-key input, and audio all work. Meshes load at
+full detail, and on NVIDIA, whose Vulkan driver has no ETC2 textures, Intoxicated
+decodes them itself so the textures the engine would otherwise drop are drawn.
+
+Known problems:
+
+- **Frame drops to 1-2 fps whenever a lot of new content appears** (opening the
+  menu, deploying, turning to face a new area, the kill cam), recovering within a
+  second or two. The CPU-side ETC2 decode is the main suspect and is being
+  measured; `INTOXICATED_ETC_EMULATION=off intoxicated` turns it off for
+  comparison.
+- Voice chat is unimplemented, and controllers are untested.
 
 ## Credit and license
 
-Intoxicated is a fork of **[cordial](https://github.com/luohoa97/cordial)** by
-**[luohoa97](https://github.com/luohoa97)** and the Cordial contributors. The
-runtime, the architecture, and the years of reverse-engineering that make running
-Roblox outside Android possible are theirs. Intoxicated is the FreeBSD-specific
-layer on top.
+Intoxicated is an independent project based on
+**[cordial](https://github.com/luohoa97/cordial)** by
+**[luohoa97](https://github.com/luohoa97)** and the Cordial contributors, whose
+runtime and architecture it started from. Code adapted from cordial and from other
+projects is credited where it is used.
 
 Licensed **GPL-3.0-or-later**, the same as cordial. See [`LICENSE`](LICENSE) and
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Roblox and the Roblox engine

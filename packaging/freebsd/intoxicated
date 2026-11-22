@@ -5,7 +5,8 @@
 #   intoxicated 189707               # join a place by id
 #   intoxicated 'roblox://...'       # join a roblox:// deep link
 #   intoxicated --update-apk         # re-download the Roblox build, then exit
-REPO="/home/pascal/intoxicated"
+# Where the checkout lives; INTOXICATED_REPO overrides it.
+REPO="${INTOXICATED_REPO:-$HOME/intoxicated}"
 BIN="$REPO/target/release/cordial-run"
 FETCH="$REPO/target/release/examples/fetch_probe"
 # native/system_paths.cpp rewrites these exact paths in /proc/self/maps, so the

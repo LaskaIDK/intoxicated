@@ -1321,7 +1321,34 @@ extern "C" fn execute_commands(cmd: *mut c_void, count: u32, secondaries: *const
 
 /// Decode everything `cmds` (and the secondaries they execute) uploads, now
 /// that the submit has made the engine's writes final.
+/// Runs a closure when dropped, so a measurement covers every return path.
+struct Defer<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
 fn decode_for_submit(cmds: &[usize]) {
+    // Timed, because this runs synchronously on the submitting thread: a burst
+    // of new textures (a menu opening, a deploy, turning to face new geometry)
+    // was seen dropping the frame rate to ~1 fps, and this is the only work
+    // that grows with how much ETC content arrives at once.
+    let started = std::time::Instant::now();
+    let regions_before = glcount::ETC_REGIONS.load(Relaxed);
+    let bytes = std::cell::Cell::new(0usize);
+    let _report = Defer(|| {
+        let took = started.elapsed();
+        if took >= std::time::Duration::from_millis(16) {
+            eprintln!(
+                "[etc] submit spent {:.1} ms decoding {} region(s), {:.1} MB of ETC source",
+                took.as_secs_f64() * 1000.0,
+                glcount::ETC_REGIONS.load(Relaxed) - regions_before,
+                bytes.get() as f64 / 1_048_576.0
+            );
+        }
+    });
     let mut state = emu();
     let Some(e) = state.as_mut() else { return };
     let mut todo: Vec<(usize, u32)> = cmds.iter().map(|&c| (c, 0)).collect();
@@ -1334,6 +1361,7 @@ fn decode_for_submit(cmds: &[usize]) {
         }
         let mut uploads = std::mem::take(&mut rec.uploads);
         for u in &mut uploads {
+            bytes.set(bytes.get() + u.plan.src_len);
             if let Err(why) = decode_upload(e.device, &e.fns, &e.mapped, u) {
                 unhandled(format_args!(
                     "submit: an ETC region could not be decoded ({why}); it uploads black"

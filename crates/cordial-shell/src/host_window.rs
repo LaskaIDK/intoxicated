@@ -15,12 +15,10 @@
 //! It stays deliberately thin. Anything that grows — settings, themes,
 //! plugin-contributed views — belongs to the UI plugin, not here.
 
-use gdk4_wayland::prelude::*;
 use libadwaita as adw;
 use libadwaita::glib;
 use libadwaita::gtk;
 use libadwaita::prelude::*;
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 /// The `xdg_toplevel` app_id this window carries, and X11's `WM_CLASS` before
@@ -132,105 +130,10 @@ fn smallest_monitor() -> Option<(i32, i32)> {
     monitor_geometries().into_iter().min_by_key(|(w, h)| (*w as i64) * (*h as i64))
 }
 
-/// Bring GTK up for a process that is hosting the engine's Wayland surface.
-///
-/// Two things here are not the defaults and both were paid for.
-///
-/// The backend is forced to Wayland because the engine's surface has to be a
-/// subsurface of a *Wayland* surface or it cannot be a subsurface at all. That
-/// is a requirement of the caller, not a preference.
-///
-/// It takes both a call and an environment variable, which is worth spelling
-/// out because the obvious half does not work. This developer's session — an
-/// ordinary GNOME Wayland one — exports `GDK_BACKEND=x11`. With
-/// `gdk_set_allowed_backends("wayland")` alone and that variable set, GTK 4.22
-/// opens *no display at all* and `gtk_init_check` returns false with nothing
-/// printed: under `GDK_DEBUG=misc` the trace reads `Skipping x11 backend` — so
-/// the allowed-backends call was honoured — and then never says a word about
-/// wayland, which the environment variable had already excluded. Two filters,
-/// and their intersection was empty. The symptom is `Failed to initialize GTK`
-/// and no window, so anyone who hits it will not guess.
-///
-/// The variable is only overwritten when it is set to something else, so on a
-/// session that does not export it nothing here touches the environment. It is
-/// still a process-global write with the engine's threads already running,
-/// which is why it is conditional rather than unconditional.
-///
-/// `glib::set_prgname` because a window with no `GApplication` takes its
-/// `xdg_toplevel.app_id` from the program name, which would otherwise be
-/// `cordial-run`. See [`APP_ID`].
-pub fn init_wayland() -> Result<(), String> {
-    if std::env::var("GDK_BACKEND").is_ok_and(|v| v != "wayland") {
-        // SAFETY: `g_setenv` is not thread-safe against a concurrent
-        // `getenv`, which is why the standard library marks its equivalent
-        // unsafe. This runs on the thread that is about to initialise GTK,
-        // before any GTK or GDK call, and the engine's own threads do not read
-        // this variable — nothing in `libroblox.so` has heard of GDK.
-        unsafe { glib::setenv("GDK_BACKEND", "wayland", true) }
-            .map_err(|e| format!("could not force GDK_BACKEND=wayland: {e}"))?;
-    }
-    gtk::gdk::set_allowed_backends("wayland");
-    glib::set_prgname(Some(APP_ID));
-    adw::init().map_err(|e| format!("libadwaita would not initialise: {e}"))?;
-    unmute_waylands_own_errors();
-    Ok(())
-}
-
-/// Let libwayland's fatal messages reach the terminal again.
-///
-/// A session was lost with this as its entire epitaph:
-///
-/// ```text
-/// Gdk-Message: 14:10:43.968: Error 71 (Protocol error) dispatching to Wayland display.
-/// ```
-///
-/// GDK prints that and calls `_exit(1)`. It names an errno and nothing else,
-/// and 71 is `EPROTO` — the compositor rejected something the client sent.
-/// libwayland *does* say which object and why, but GTK4 calls
-/// `wl_log_set_handler_client` with a handler that logs at
-/// `G_LOG_LEVEL_DEBUG`, and debug is dropped unless `G_MESSAGES_DEBUG` names
-/// the domain. So the one line that answers the question is discarded by
-/// default, roughly 50ms before the process dies.
-///
-/// Measured, by binding a global name mutter never advertised. Without this,
-/// the whole of the output is the `Gdk-Message` above. With
-/// `G_MESSAGES_DEBUG=all`, and now with this:
-///
-/// ```text
-/// wl_registry#107: error 0: global wl_compositor (999999) is unavailable
-/// ```
-///
-/// Installing a `Gdk`-domain handler rather than setting `G_MESSAGES_DEBUG`
-/// keeps the other ~122 debug lines GDK emits per launch (portal settings,
-/// mostly) out of the way; a handler registered here is called whatever
-/// `G_MESSAGES_DEBUG` says, because that filter lives in GLib's *default*
-/// handler and this replaces it for one domain.
-///
-/// The substring test is the weak part and is deliberately small. These are
-/// the shapes libwayland uses when a connection is finished: `<interface>#<id>:
-/// error <code>: <reason>` for a compositor-sent `wl_display.error`, and
-/// `interface '<name>' has no event <n>` for an opcode past the end of one of
-/// the hand-written tables in `cordial_runtime::android::wayland`. Missing a
-/// third shape costs a diagnostic, not correctness — everything still goes to
-/// GDK's own handler as well.
-fn unmute_waylands_own_errors() {
-    glib::log_set_handler(
-        Some("Gdk"),
-        glib::LogLevels::LEVEL_DEBUG,
-        false,
-        false,
-        |_domain, _level, message| {
-            if message.contains(": error ") || message.contains("has no event") {
-                eprintln!("[wayland] {message}");
-            }
-        },
-    );
-}
-
 /// A built, not-yet-presented shell window.
 ///
 /// Holds GTK objects, which are `Rc`-refcounted and must only ever be touched
-/// from the thread that ran [`init_wayland`]. Nothing in this type is
+/// from the thread that initialised GTK. Nothing in this type is
 /// `Send`/`Sync` and it must not be made so; the runtime keeps its copy behind
 /// a wrapper whose own comment names the same rule.
 pub struct HostWindow {
@@ -1010,45 +913,6 @@ impl HostWindow {
         self.window.queue_draw();
     }
 
-    /// The `wl_display` GTK opened, as a raw pointer.
-    ///
-    /// Everything Cordial does natively — the engine's own `wl_surface`, the
-    /// `wl_subsurface` that parents it here, Mesa's Vulkan WSI and its EGL
-    /// winsys — has to be on *this* connection and no other. Wayland object
-    /// ids are scoped to the connection that made them, so a second connection
-    /// would produce buffers that can never be attached to this surface. That
-    /// is why this is exposed rather than the runtime opening its own.
-    pub fn wl_display(&self) -> Option<*mut c_void> {
-        let display = WidgetExt::display(&self.window).downcast::<gdk4_wayland::WaylandDisplay>().ok()?;
-        display.wl_display_raw().map(std::ptr::NonNull::as_ptr)
-    }
-
-    /// GDK's own `wl_pointer` for the default seat, borrowed as a raw pointer.
-    ///
-    /// A Wayland client may create more than one `wl_pointer` from one seat,
-    /// but GDK's is the object that owns the desktop cursor for this GTK
-    /// window. Pointer constraints attached to a second object can receive a
-    /// `locked` event without constraining GDK's cursor, which leaves the host
-    /// pointer free to cross the window edge while the engine's cursor stays
-    /// centred. The runtime borrows this object for its relative-pointer and
-    /// constraint requests; ownership and destruction remain with GDK.
-    pub fn wl_pointer(&self) -> Option<*mut c_void> {
-        let display = WidgetExt::display(&self.window);
-        let pointer = display.default_seat()?.pointer()?;
-        let pointer = pointer.downcast::<gdk4_wayland::WaylandDevice>().ok()?;
-        pointer.wl_pointer_raw().map(std::ptr::NonNull::as_ptr)
-    }
-
-    /// The toplevel's own `wl_surface` — the parent the engine's surface is
-    /// made a subsurface of. `None` until the window has been presented and
-    /// GTK has realised it, which is what [`Self::wait_until_mapped`] waits
-    /// for.
-    pub fn wl_surface(&self) -> Option<*mut c_void> {
-        let surface = self.window.surface()?;
-        let surface = surface.downcast::<gdk4_wayland::WaylandSurface>().ok()?;
-        surface.wl_surface_raw().map(std::ptr::NonNull::as_ptr)
-    }
-
     /// Make the window see-through so a lowered engine subsurface is visible,
     /// or opaque again when it is raised back.
     ///
@@ -1367,27 +1231,6 @@ impl HostWindow {
             if !ctx.iteration(false) {
                 break;
             }
-        }
-    }
-
-    /// Iterate until the window actually exists on the compositor and has been
-    /// laid out, or give up.
-    ///
-    /// Both conditions are needed before a subsurface can be created against
-    /// it: `wl_surface` is null until GTK realises the surface, and the content
-    /// allocation is zero until the first layout pass, which is what says how
-    /// big the engine's surface should be.
-    pub fn wait_until_mapped(&self, timeout: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if self.wl_surface().is_some() && self.content_rect().is_some() {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err("GTK never mapped the window (no wl_surface, or no content allocation)".into());
-            }
-            self.pump();
-            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

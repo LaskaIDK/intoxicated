@@ -101,23 +101,8 @@ dev *args:
     # adds to that environment rather than clearing it.
     export CORDIAL_DEV_CONTROL="${CORDIAL_DEV_CONTROL:-1}"
     if [ "$CORDIAL_DEV_CONTROL" != 0 ]; then
-        echo "dev control on; attach with: just mcp" >&2
+        echo "dev control on" >&2
     fi
-    # **Built-in plugins, from the source tree rather than from a package.**
-    #
-    # `manifest::system_plugin_dir` looks in `/usr/share/cordial/plugins` (or
-    # `/app/share/...` in the Flatpak), which only a packaging script ever
-    # populates -- so a built-in plugin could not be run at all without
-    # building a .deb or an .rpm first. Reported as "built in plugins cant be
-    # tested in the just dev --in toolbox versions, it has to be packaged. bad
-    # for development", and it is: the loop for changing one line of a
-    # first-party plugin was a full package build.
-    #
-    # The override already existed for distributions that install elsewhere.
-    # Pointing it at `plugins/` makes `just dev` load exactly what the
-    # packaging scripts would install, from the files being edited.
-    export CORDIAL_SYSTEM_PLUGIN_DIR="${CORDIAL_SYSTEM_PLUGIN_DIR:-$PWD/plugins}"
-    echo "built-in plugins from $CORDIAL_SYSTEM_PLUGIN_DIR" >&2
     exec "./$bindir/cordial-shell" ${extra+"${extra[@]}"}
 
 # Run the engine directly: just client [--apk PATH] [--run SECS]
@@ -125,7 +110,7 @@ client *args:
     #!/usr/bin/env bash
     set -euo pipefail
     set -- {{ args }}
-    apk="" lib="" run="600" x11=0 extra=()
+    apk="" lib="" run="600" extra=()
     # `--apk` and `--lib-dir` are spelled the way cordial-run spells them: this
     # recipe exists to stop people assembling that command by hand, not to teach
     # a second vocabulary for it. Anything unrecognised passes straight through,
@@ -138,23 +123,9 @@ client *args:
             --lib-dir=*) lib="${1#*=}"; shift ;;
             --run)       run="${2:-}"; shift 2 ;;
             --run=*)     run="${1#*=}"; shift ;;
-            --x11)       x11=1; shift ;;
             *)           extra+=("$1"); shift ;;
         esac
     done
-    # Wayland unless asked otherwise, because ADR-011 makes it the target and the
-    # shell has always launched with it. This recipe did not, so `just dev` and
-    # `just client` ran DIFFERENT display backends, and every fix verified through
-    # one was being tested through the other. X11 is still reachable with --x11
-    # until ADR-011's removal trigger fires.
-    # Inverted, because the runtime's default inverted. `backend()` now prefers
-    # Wayland whenever `WAYLAND_DISPLAY` is set, so *not* exporting
-    # CORDIAL_WAYLAND no longer selects X11 -- it selects nothing, and --x11
-    # would have silently kept giving you Wayland. Asking for X11 is now an
-    # explicit CORDIAL_X11, which is the only thing that still forces it.
-    if [ "${x11:-0}" = 1 ]; then
-        export CORDIAL_X11=1
-    fi
     # Cordial ships no Roblox build. Sober downloads the same official Android
     # one this runtime loads, so checking there first means a debugging run needs
     # no arguments. The shell says all this properly to a user who has neither.
@@ -214,13 +185,8 @@ client *args:
     # On for the same reason as in `just dev`: this recipe exists to be poked at.
     export CORDIAL_DEV_CONTROL="${CORDIAL_DEV_CONTROL:-1}"
     if [ "$CORDIAL_DEV_CONTROL" != 0 ]; then
-        echo "dev control on; attach with: just mcp" >&2
+        echo "dev control on" >&2
     fi
-    # Built-in plugins from the source tree, for the same reason `just dev`
-    # does it -- see the longer comment there. Both recipes, because a plugin
-    # that loads under one and not the other is a difference nobody would think
-    # to suspect.
-    export CORDIAL_SYSTEM_PLUGIN_DIR="${CORDIAL_SYSTEM_PLUGIN_DIR:-$PWD/plugins}"
     # A long default timer on purpose: a run that ends on its own while somebody
     # is still reading the screen looks exactly like a crash, and that has
     # already cost one debugging session here.
@@ -248,27 +214,6 @@ icons:
     gtk-update-icon-cache -q -t -f "$(dirname "$(dirname "$dest")")" 2>/dev/null || true
     echo "installed both icons into $dest"
 
-# Attach the development MCP to whichever running client has a control socket
-mcp *args:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Speaks MCP on stdin/stdout, so this is what an agent's MCP configuration
-    # runs rather than something to type at a prompt. Register it once with
-    #
-    #     claude mcp add cordial -- just mcp
-    #
-    # It finds the socket itself rather than being told where it is: the most
-    # recently bound devctl.sock wins, so it lands on whichever client was
-    # started last, whether that was `just dev`, `just client`, or a bare
-    # cordial-run with CORDIAL_DEV_CONTROL=1. There is no pid to look up either
-    # -- the debugger tools ask the client for its own over the socket.
-    #
-    # XDG_DATA_HOME is honoured because AGENTS.md asks agents to set it so
-    # parallel runs do not collide on one profile lock, and such a run puts its
-    # profile somewhere else entirely.
-    root="${XDG_DATA_HOME:-$HOME/.local/share}/cordial"
-    exec python3 tools/cordial-mcp.py --profile-root "$root" {{ args }}
-
 # `just client` with text-entry tracing, which is the one wanted most often
 client-text *args:
     @CORDIAL_TRACE_TEXT=1 just client {{ args }}
@@ -285,20 +230,3 @@ symbols lib_dir:
       | awk '$7=="UND" {print $8}' | sed 's/@.*//' | sort -u > "$new"
     cut -f2 docs/analysis/undefined-symbols.tsv | sort -u > "$old"
     comm -23 "$new" "$old"
-
-# Pull vinegarhq/sober's issue tracker into a local, triage-searchable corpus (ADR-017)
-sober-corpus-fetch:
-    deno run \
-      --allow-net=api.github.com \
-      --allow-env=GITHUB_TOKEN,GH_TOKEN \
-      --allow-run=gh \
-      --allow-read=tools/sober-corpus/data \
-      --allow-write=tools/sober-corpus/data \
-      tools/sober-corpus/fetch.ts
-
-# Derive the triage set (problem + maintainer resolution) from the raw corpus
-sober-corpus-derive:
-    deno run \
-      --allow-read=tools/sober-corpus/data \
-      --allow-write=tools/sober-corpus/data \
-      tools/sober-corpus/derive.ts

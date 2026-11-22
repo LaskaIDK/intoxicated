@@ -488,9 +488,20 @@ fn raw_motion_axes(mask: &[u8], accelerated: &[f64], raw: &[f64]) -> ((f64, f64)
     (acc, unacc)
 }
 
-/// Which of the two deltas the camera gets, the same choice and the same
-/// setting as Wayland's `relative_pointer_motion`: `accelerated` is
-/// `CORDIAL_POINTER_ACCEL` (or the live settings row) not saying "unlocked".
+/// Whether to pass the server's accelerated deltas through to the camera.
+///
+/// Read once: a locked pointer reports at the mouse's full rate, so an
+/// environment lookup on every `XI_RawMotion` would be a needless cost on the
+/// hottest input path there is. "always" is the only value that turns this
+/// on. Anything else, including the variable being absent, leaves the camera
+/// on raw movement -- the shell sends "unlocked" for that.
+fn current_pointer_acceleration() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| matches!(std::env::var("CORDIAL_POINTER_ACCEL").as_deref(), Ok("always")))
+}
+
+/// Which of the two deltas the camera gets: `accelerated` is
+/// `CORDIAL_POINTER_ACCEL` saying "always".
 fn choose_camera_delta(accelerated: bool, acc: (f64, f64), raw: (f64, f64)) -> (f64, f64) {
     if accelerated {
         acc
@@ -1139,7 +1150,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static HostWindow,
                 "[android] X11 pointer lock: XInput {}.{} raw motion (camera {})",
                 xi.version.0,
                 xi.version.1,
-                if super::wayland::current_pointer_acceleration() {
+                if current_pointer_acceleration() {
                     "accelerated by the X server's pointer settings"
                 } else {
                     "unaccelerated: CORDIAL_POINTER_ACCEL=unlocked"
@@ -1949,7 +1960,7 @@ pub(crate) fn pointer_lock_report() -> String {
         state.raw_duplicates,
         state.raw_refused,
         state.raw_deliveries,
-        if super::wayland::current_pointer_acceleration() { "accelerated" } else { "raw" },
+        if current_pointer_acceleration() { "accelerated" } else { "raw" },
         locked = state.locked,
     )
 }
@@ -2490,7 +2501,7 @@ impl HostWindow {
         }
         state.raw_relative_seen = true;
         state.raw_events += 1;
-        let d = choose_camera_delta(super::wayland::current_pointer_acceleration(), acc, unacc);
+        let d = choose_camera_delta(current_pointer_acceleration(), acc, unacc);
         state.raw.add(d);
         if super::input::trace_mouse() {
             eprintln!(

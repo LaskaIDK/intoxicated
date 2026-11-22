@@ -12,9 +12,7 @@ use std::time::Instant;
 use cordial_linker_sys as linker;
 use cordial_runtime::{stubs, symtab};
 // `ListModelExt` (`n_items`/`item`) and `Cast` (`downcast`), for
-// `refresh_outputs` walking `gdk::Display::monitors()`. The same `gtk4` this
-// crate already depends on for `instr_close_window` -- see that dependency's
-// own comment in Cargo.toml for why a second gtk4-rs version is not an option.
+// `refresh_outputs` walking `gdk::Display::monitors()`.
 use gtk4::prelude::*;
 
 struct Options {
@@ -63,12 +61,6 @@ usage: cordial-load --lib-dir <dir> [options]
                     One client at a time per profile, held by a lock for the
                     life of the process (ADR-012); a second is refused rather
                     than allowed to write over the first one's Roblox storage
-  --headless        run inside a nested `cage` compositor, so no window appears
-                    on this session and nothing takes focus. For agents and CI.
-                    Re-execs, because the compositor has to be the parent. Fails
-                    rather than falling back to a visible window if cage is
-                    missing. Pair with CORDIAL_DEV_CONTROL=1 or nothing can see
-                    the client at all
   --host-libc       also resolve libc from the host (ABI-unsafe; diagnostic only;
                     ignored on FreeBSD, where host libc is always consulted)
   --jni-onload      stand up a JavaVM and call JNI_OnLoad
@@ -82,8 +74,8 @@ usage: cordial-load --lib-dir <dir> [options]
   --run <secs>      how long to let Roblox run after handover (default 15).
                     0 means no timer: run until the window is closed or the
                     process is sent SIGTERM/SIGINT. Closing the window ends the
-                    process either way — the timer is a backstop for headless
-                    and scripted runs, not the way a session is meant to end
+                    process either way; the timer is a backstop for scripted
+                    runs, not the way a session is meant to end
   --dump-classes <f>  implies --jni-onload; write the Java classes Roblox asked
                     for to <f> — the observed Phase 2 backlog
   -v, --verbose     list every symbol and how it resolved
@@ -168,10 +160,6 @@ env:
                                      vkAcquireNextImageKHR to the engine instead
                                      of reporting it as VK_SUCCESS. The control
                                      for that substitution
-  INTOXICATED_RESIZE_MAX_LAG_MS=<n>  on Wayland, the longest a changing window
-                                     size is held back from the engine (100 by
-                                     default). A very large value reports only
-                                     sizes the window has held for 120 ms
   INTOXICATED_TEST_FAIL_PRESENT_MODES=<n>
                                      fail the first n present-mode queries with
                                      VK_ERROR_UNKNOWN and retry them on any GPU,
@@ -252,16 +240,6 @@ fn parse() -> Result<Options, String> {
             "--window" => {
                 let v = args.next().ok_or("--window needs a duration in seconds")?;
                 opt.window_seconds = Some(v.parse().map_err(|_| "--window wants a number")?);
-            }
-            // Consumed by the re-exec in `main` long before this. Reaching
-            // here means the handover did not happen, and silently ignoring it
-            // would put a window on the screen of somebody who asked for none.
-            "--headless" => {
-                return Err(
-                    "--headless should have been consumed before argument parsing; this \
-                     is a bug in the re-exec, not in your command line"
-                        .into(),
-                )
             }
             "--host-libc" => opt.host_libc = true,
             "--jni-onload" => opt.jni_onload = true,
@@ -987,20 +965,13 @@ fn requested_resolution() -> (u32, u32) {
 /// This is `cordial_shell::refresh_watch::outputs` in spirit but not in fact:
 /// that function marks an output `current` by asking `gdk::Display::
 /// monitor_at_surface` about the specific `gtk::Window` the caller passes it,
-/// and there is no such window reachable from here. The engine's own host
-/// window is built and kept entirely inside `android::wayland::WaylandWindow`
-/// -- a private field (`HostWindowCell`) with no accessor -- and `android/**`
-/// was out of scope for the change that wired this up. So every `Output` below
-/// carries `current: false`; see `wire_refresh_rate` for what that means for
-/// the rate actually reported as current.
+/// and the engine's window is an Xlib one, not a `gtk::Window`. So every
+/// `Output` below carries `current: false`; see `wire_refresh_rate` for what
+/// that means for the rate actually reported as current.
 ///
-/// `gdk::Display::default()` answers regardless of that gap, because GTK/GDK
-/// is initialised once, process-wide, as a side effect of the engine's window
-/// opening (`cordial_shell::host_window::init_wayland`, called from inside
-/// `wayland::open`) -- it does not itself need the window object, only that
-/// something in the process has already brought GDK up. Empty before that has
-/// happened, which `refresh::supported_from`/`current_for` already treat as
-/// "nothing plausible is known" rather than a fault.
+/// Empty when nothing in the process has brought GDK up, which
+/// `refresh::supported_from`/`current_for` already treat as "nothing
+/// plausible is known" rather than a fault.
 fn refresh_outputs() -> Vec<cordial_runtime::refresh::Output> {
     let Some(display) = gtk4::gdk::Display::default() else { return Vec::new() };
     let monitors = display.monitors();
@@ -1041,12 +1012,7 @@ fn refresh_outputs() -> Vec<cordial_runtime::refresh::Output> {
 /// read as though it were.
 ///
 /// Window-crosses-a-boundary tracking specifically -- the case
-/// `refresh_watch.rs`'s own header calls out -- is therefore not wired by this
-/// change. It needs a `pub fn` on `android::wayland::WaylandWindow` (or on
-/// `android::WindowHandle`) handing back the `adw::Window`
-/// `cordial_shell::host_window::HostWindow::window()` already exposes;
-/// `android/**` was off limits to the change that added this function, so
-/// that accessor does not exist yet.
+/// `refresh_watch.rs`'s own header calls out -- is therefore not wired.
 fn wire_refresh_rate(lib: linker::Library) {
     let supported_native = lib.symbol(
         "Java_com_roblox_engine_jni_NativeGLInterface_nativePassSupportedRefreshRates",
@@ -1099,11 +1065,7 @@ fn wire_refresh_rate(lib: linker::Library) {
             // asked the engine to schedule against a display it is not on. The
             // supported list above is complete and true whatever the window is
             // doing, and goes regardless; this one waits.
-            //
-            // What unblocks it is small and named: an accessor on
-            // `android::wayland::WaylandWindow` handing back the `adw::Window`
-            // that `cordial_shell::host_window::HostWindow::window()` already
-            // exposes, so `monitor_at_surface` can answer properly.
+
             let unambiguous = supported.len() == 1;
             let current = if unambiguous {
                 cordial_runtime::refresh::current_for(&outputs)
@@ -1133,9 +1095,7 @@ fn wire_refresh_rate(lib: linker::Library) {
     // Hotplug only -- a monitor appearing or disappearing changes
     // `display.monitors()` regardless of where the window is, so this needs
     // no window reference either. GDK's `items-changed` fires from whichever
-    // code pumps the process's one `glib::MainContext`, which
-    // `android::wayland`'s own pump already does on every tick; nothing here
-    // has to add a second pump loop.
+    // code pumps the process's one `glib::MainContext`.
     if let Some(display) = gtk4::gdk::Display::default() {
         display.monitors().connect_items_changed(move |_, _, _, _| announce());
     }
@@ -1238,146 +1198,7 @@ fn wire_battery_reporting(lib: linker::Library) {
     });
 }
 
-/// Install what `cordial_runtime::webview::on_open_window` hands a parsed
-/// request to, so an `openWindow` message actually opens something instead of
-/// only being logged.
-///
-/// Called once, right after `webview::arm`, from the same thread that owns
-/// GTK's `MainContext` -- the looper thread, which is where every other GTK
-/// call this file makes already happens. That matters for *this* call, the
-/// one that registers the closure, but not for the closure's own body: the
-/// engine can publish `openWindow` from any of its own threads (see
-/// `webview::on_open_window`'s doc), so the closure re-enters the GTK thread
-/// itself on every call, via `MainContext::default().invoke`, rather than
-/// assuming it is already there.
-///
-/// `#[cfg(feature = "webview")]` because the closure's body ends in
-/// `cordial_shell::webview::open`, an actual `WebKitWebView` -- see that
-/// feature's own comment in `Cargo.toml`. The `#[cfg(not(...))]` twin below
-/// keeps the call site at the top of this function unconditional and says
-/// plainly, once, why nothing will render: a build without the feature must
-/// not silently swallow every `openWindow` with no explanation, which is
-/// exactly the failure this whole module exists to end.
-#[cfg(feature = "webview")]
-fn install_webview_presenter() {
-    cordial_runtime::webview::set_presenter(|request| {
-        gtk4::glib::MainContext::default().invoke(move || {
-            let Some(window) = cordial_runtime::android::wayland::current() else {
-                println!(
-                    "[webview] presenter ran with no Wayland host window open; nothing to attach \
-                     the web window to"
-                );
-                return;
-            };
-            // Fetched here, on the GTK thread, right before it is needed --
-            // not inside `on_open_window`, which runs on a thread this crate
-            // has never established is safe to block on a Secret Service
-            // round trip. See `webview::roblox_session_cookie`'s own doc.
-            let cookie =
-                cordial_runtime::webview::roblox_session_cookie(&cordial_runtime::profile::active());
-            let shell_request = cordial_runtime::webview::to_shell_request(&request, cookie);
-            match cordial_shell::webview::open(window.window(), &shell_request) {
-                Some(dialog) => {
-                    println!("[webview] presented an openWindow request");
-                    // The engine's subsurface sits above the host window's
-                    // own content by default (see
-                    // `android::wayland`'s module doc, "A web-view dialog is
-                    // invisible by default, and this is why"), and an
-                    // `AdwDialog` draws into that same content -- so without
-                    // this the dialog just opened is real and correctly
-                    // rendered and the engine is compositing over every pixel
-                    // of it. `webview_dialog_opened` lowers the canvas for as
-                    // long as this dialog (or any other) is up;
-                    // `connect_closed` is libadwaita's own notification that
-                    // it no longer is, which is the only reliable place to
-                    // raise the canvas back -- there is no `close_request` on
-                    // `AdwDialog` this presenter forces, so this is the one
-                    // path every dismissal (button, gesture, `closeWindow`)
-                    // actually takes.
-                    //
-                    // Raising the subsurface is necessary and not sufficient
-                    // -- reported live, after the stacking fix landed: the
-                    // engine blanks its own drawing when it opens a window,
-                    // expecting to be covered, and nothing was telling it the
-                    // cover was gone, so it stayed blank under a correctly-
-                    // stacked, now-visible canvas. `report_window_closed`
-                    // is that missing half -- see its own doc for the bus id
-                    // this publishes and why that choice is `INFERRED`. Both
-                    // calls belong in the same signal for the same reason:
-                    // one dismissal path, so the stacking fix and the report
-                    // to the engine cannot drift apart and one outlive the
-                    // other.
-                    use libadwaita::prelude::AdwDialogExt;
-                    window.webview_dialog_opened();
-                    // **Nothing here touches the cursor any more.** This used
-                    // to ask GDK for a `default` on the toplevel, because
-                    // Cordial hid the cursor itself from `pointer_enter` and
-                    // there was no other way to get one back over a dialog.
-                    // The canvas widget now carries `none` and the dialog is
-                    // not one of its descendants, so GTK gives it an ordinary
-                    // cursor without being asked -- see
-                    // `host_window::canvas_cursor`.
-                    let host = window;
-                    dialog.connect_closed(move |_| {
-                        host.webview_dialog_closed();
-                        cordial_runtime::webview::report_window_closed();
-                    });
-                }
-                None => println!(
-                    "[webview] openWindow request was refused by policy before it could be presented"
-                ),
-            }
-        });
-    });
-    // The other direction. `set_presenter` above carries the engine's
-    // `openWindow` out to a dialog; this carries a command the page issues
-    // back in. It is installed here, rather than beside `webview::arm`, for
-    // the reason `cordial_shell::webview::set_bridge_sink`'s doc gives:
-    // `cordial-runtime` depends on `cordial-shell` and not the reverse, so
-    // this binary is the only place that can see both halves at once.
-    //
-    // Without it the shell's handler has nowhere to send an approved message
-    // and says so on every one -- which is the state the maintainer was
-    // looking at when Join navigated instead of joining.
-    cordial_shell::webview::set_bridge_sink(cordial_runtime::webview::forward_bridge_message);
-    println!("  webview: presenter installed; an openWindow request will now be attached to the host window");
-
-    // Said here, at startup, rather than left for the first `openWindow` to
-    // discover. The presenter attaches an `AdwDialog` to the GTK host window,
-    // and that window only exists on the Wayland backend. On X11 there is no
-    // host window to attach to, so every openWindow the engine ever sends is
-    // dropped.
-    //
-    // This is a much narrower case than it was an hour ago, and the history is
-    // the reason the warning stays. `android::backend()` used to require an
-    // opt-in `CORDIAL_WAYLAND=1`, which `launch.rs` set and a hand-run
-    // `cordial-run` did not -- so the invocation AGENTS.md documents defaulted
-    // to a backend where the entire web view feature was inert, while the same
-    // build launched through `just dev` had it. Running that command and
-    // reading "presenter ran with no Wayland host window open" as a bug in the
-    // presenter is what cost the time; the presenter was fine and the backend
-    // was X11. `backend()` now prefers Wayland whenever `WAYLAND_DISPLAY` is
-    // set, so the only ways left to be here are a genuinely display-less host
-    // or an explicit `CORDIAL_X11=1` -- both of which someone chose, and
-    // neither of which should silently cost them Join.
-    //
-    // A line at the point of failure is not enough on its own: it names
-    // Wayland rather than naming X11, it arrives only once a user has already
-    // pressed something, and by then it reads as the button being broken.
-    // AGENTS.md's rule against a stub that lies applies to a diagnostic too --
-    // reporting the gap up front is what keeps it findable.
-    if cordial_runtime::android::wayland::current().is_none() {
-        println!(
-            "  webview: WARNING -- there is no Wayland host window, so nothing can be attached \
-             to and every openWindow (Join, sign-in, Robux) will be dropped. This run is on the \
-             X11 backend -- either CORDIAL_X11 is set, or there is no WAYLAND_DISPLAY to use. \
-             Web views need the Wayland backend."
-        );
-    }
-}
-
-/// Without an embedded web view, send the engine's `openWindow` to the user's
-/// browser instead of dropping it.
+/// Send the engine's `openWindow` to the user's browser instead of dropping it.
 ///
 /// **This used to install nothing at all.** It printed a line saying an
 /// `openWindow` would be "parsed and logged but nothing will be shown", and
@@ -1387,22 +1208,16 @@ fn install_webview_presenter() {
 /// takes you to a website via xdg open, on cordial it doesnt".
 ///
 /// Handing it to the browser is strictly better than dropping it and is what
-/// the user is asking for by clicking. It is deliberately *only* the
-/// no-web-view build: where a real web view exists the engine gets the
-/// in-application window it asked for, because some of these are sign-in and
-/// checkout flows that expect to come back.
+/// the user is asking for by clicking. There is no in-application web view:
+/// the embedded one attached to a GTK host window, and the X11 window is not
+/// one.
 ///
 /// Same gate as `Linking.openURL` and for the same reason -- the URL comes
 /// from the engine, which got it from Lua. `urlopen` refuses anything that is
 /// not http or https, and the address is never logged because it can carry
 /// credentials in its query string.
-#[cfg(not(feature = "webview"))]
 fn install_webview_presenter() {
-    println!(
-        "  webview: built without the `webview` feature (needs webkitgtk6.0-devel); \
-         openWindow will open in your browser instead of an in-app window -- build \
-         with `--features cordial-shell/webview,cordial-runtime/webview` for the embedded one"
-    );
+    println!("  webview: openWindow will open in your browser");
     cordial_runtime::webview::set_presenter(|request| {
         match cordial_plugins::urlopen::open(&request.url) {
             Ok(()) => println!("  webview: openWindow handed to the browser"),
@@ -1680,9 +1495,7 @@ fn main() -> ExitCode {
 
     // Raise RLIMIT_NOFILE to a moderate cap. The default 1024 soft limit
     // inherited from a login shell is exhausted by the engine's cache/socket
-    // fds on the X11 path (occasional EMFILE) and, worse, kills the headless
-    // (cage/Wayland/GLib) path outright: GLib fatally aborts with "Creating
-    // pipes for GWakeup: Too many open files" during bring-up. The engine's
+    // fds on the X11 path (occasional EMFILE). The engine's
     // readiness polling is routed to epoll-shim (kqueue), not select(), so fds
     // >= FD_SETSIZE are fine; the cap stays modest anyway so nothing that does
     // size an array by the limit blows up. Env override: CORDIAL_NOFILE.
@@ -1713,26 +1526,6 @@ fn main() -> ExitCode {
             }
         }
     }
-    // **Before `parse()`, and that is not stylistic.** `--profile` latches the
-    // active profile directory as a side effect of being parsed, and the whole
-    // point of `--headless` is that the compositor must already be this
-    // process's parent before anything touches a display or a profile. Handing
-    // over here means the child does all of it once, properly, inside the
-    // nested compositor.
-    if !cordial_runtime::headless::is_child() {
-        if cordial_runtime::headless::nested_argv(&std::env::args_os().collect::<Vec<_>>())
-            .is_some()
-        {
-            match cordial_runtime::headless::exec_nested() {
-                Ok(never) => match never {},
-                Err(msg) => {
-                    eprintln!("error: {msg}");
-                    return ExitCode::from(2);
-                }
-            }
-        }
-    }
-
     let mut opt = match parse() {
         Ok(o) => o,
         Err(msg) => {
@@ -2853,21 +2646,14 @@ fn main() -> ExitCode {
                                             height as i32,
                                         );
                                         // And the same display in millimetres,
-                                        // for `DeviceUtils`. Beside the pixel
-                                        // size because they are one fact about
-                                        // one output and the comment above is
-                                        // about what happens when the two
-                                        // halves of such a fact drift apart.
-                                        //
-                                        // `(0, 0)` when the compositor reports
-                                        // no physical size, which the engine
-                                        // reads as null and already handles.
-                                        // The alternative is not calling this
-                                        // at all, which leaves the same zeroes
-                                        // and says less.
-                                        let (mm_w, mm_h) = cordial_runtime::android::display_physical_mm()
-                                            .unwrap_or((0, 0));
-                                        linker::game_activity::set_display_physical_mm(mm_w, mm_h);
+                                        // for `DeviceUtils`. The X11 window
+                                        // does not track the output's physical
+                                        // size, so this is `(0, 0)`, which the
+                                        // engine reads as null and already
+                                        // handles. The alternative is not
+                                        // calling this at all, which leaves the
+                                        // same zeroes and says less.
+                                        linker::game_activity::set_display_physical_mm(0, 0);
 
                                         // The engine's own init sequence, in the
                                         // order MainGameActivity.onCreate runs it.

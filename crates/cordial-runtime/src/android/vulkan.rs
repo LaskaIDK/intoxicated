@@ -31,21 +31,18 @@
 //!
 //! * `vkCreateAndroidSurfaceKHR` — the engine calls this and only this to get a
 //!   surface. Desktop Mesa has never heard of it; on X11 it has
-//!   `vkCreateXlibSurfaceKHR` instead, and on Wayland `vkCreateWaylandSurfaceKHR`.
-//!   [`vk_create_android_surface_khr`] builds whichever real call from Cordial's
-//!   own window — `android::window::current()` on X11,
-//!   `android::wayland::current()` on Wayland, decided once by
-//!   `android::backend()` — the same handles `egl_create_window_surface`
-//!   substitutes for EGL in each backend's own module; see the comment there
+//!   `vkCreateXlibSurfaceKHR` instead. [`vk_create_android_surface_khr`] builds
+//!   that call from Cordial's own window, `android::window::current()`: the
+//!   same handles `egl_create_window_surface` substitutes for EGL in
+//!   `window.rs`; see the comment there
 //!   for why that translation lives with the window and not in a call-counting
 //!   module. This file follows the same reasoning for Vulkan.
 //! * `VK_KHR_android_surface` — the extension string that has to exist for the
 //!   engine to ask for the function above at all. Mesa reports
-//!   `VK_KHR_xlib_surface` or `VK_KHR_wayland_surface` under their own names,
-//!   according to which platform is live;
+//!   `VK_KHR_xlib_surface` under its own name;
 //!   [`vk_enumerate_instance_extension_properties`] adds
-//!   `VK_KHR_android_surface` to the host's real list whenever the real
-//!   extension for the active backend is present, and [`vk_create_instance`]
+//!   `VK_KHR_android_surface` to the host's real list whenever that extension
+//!   is present, and [`vk_create_instance`]
 //!   rewrites it back before the real `vkCreateInstance` ever sees it — the
 //!   host loader must never be told to enable an extension it does not
 //!   implement.
@@ -148,23 +145,8 @@ struct VkXlibSurfaceCreateInfoKHR {
 /// tags is declared behind `VK_USE_PLATFORM_XLIB_KHR`).
 const VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR: i32 = 1000004000;
 
-#[repr(C)]
-struct VkWaylandSurfaceCreateInfoKHR {
-    s_type: i32,
-    p_next: *const c_void,
-    flags: u32,
-    display: *mut c_void,
-    surface: *mut c_void,
-}
-
-/// `VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR`, same unguarded-`sType`
-/// situation as the Xlib one above.
-const VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR: i32 = 1000006000;
-
-/// `VkExtent2D` and `VkSurfaceCapabilitiesKHR`, read (never constructed) by
-/// [`vk_get_physical_device_surface_capabilities_khr`] — see that function for
-/// why patching `currentExtent` in this struct is what makes the Wayland
-/// backend render at all.
+/// `VkExtent2D` and `VkSurfaceCapabilitiesKHR`, as
+/// `vkGetPhysicalDeviceSurfaceCapabilitiesKHR` fills them in.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VkExtent2D {
@@ -241,16 +223,9 @@ fn present_mode_name(mode: i32) -> &'static str {
 /// Fixed at 6 since it was introduced; there is nothing to detect it against.
 const ANDROID_SURFACE_SPEC_VERSION: u32 = 6;
 
-/// The real surface extension `VK_KHR_android_surface` is substituted for,
-/// according to whichever display backend [`crate::android::backend`]
-/// selected. `backend()` is chosen once, from the environment, before any
-/// window opens (see its own doc comment) — Vulkan bring-up always happens
-/// after that choice is fixed, so there is no point in this call racing it.
+/// The real surface extension `VK_KHR_android_surface` is substituted for.
 fn real_surface_extension_name() -> &'static CStr {
-    match crate::android::backend() {
-        crate::android::Backend::Wayland => c"VK_KHR_wayland_surface",
-        crate::android::Backend::X11 => c"VK_KHR_xlib_surface",
-    }
+    c"VK_KHR_xlib_surface"
 }
 
 const VK_SUCCESS: i32 = 0;
@@ -496,23 +471,6 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
             );
             vk_get_physical_device_surface_present_modes_khr as *const () as *mut c_void
         }
-        // `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`'s result is patched, not
-        // just forwarded — see [`vk_get_physical_device_surface_capabilities_khr`]
-        // for the failure this fixes. Measured, not guessed: temporary tracing
-        // of this call with `vkCreateSwapchainKHR` and `vkAcquireNextImageKHR`
-        // (the tracing since removed; the acquire is interposed again now, for
-        // a different reason, above) showed
-        // `currentExtent` coming back as `4294967295x4294967295` on Wayland and
-        // a real `1280x720` on X11 for the identical query, and zero calls to
-        // `vkCreateSwapchainKHR` ever following it on Wayland, against one
-        // (and 653 to `vkAcquireNextImageKHR`) on X11 in the same window.
-        b"vkGetPhysicalDeviceSurfaceCapabilitiesKHR" => {
-            HOST_GET_SURFACE_CAPS.store(
-                unsafe { (h.get_instance_proc_addr)(instance, name) } as usize,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            vk_get_physical_device_surface_capabilities_khr as *const () as *mut c_void
-        }
         // Every other name — `vkCreateDevice`, every `vkCmd*`, everything a real
         // `VkInstance` answers for once one exists — is exactly what the host
         // loader would give a native Linux Vulkan app. Forwarding unconditionally
@@ -604,9 +562,9 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
 /// FreeBSD's RADV reaches the same path is `INFERRED`.
 ///
 /// What is given up is the hint, and nothing here relies on it: a size change
-/// reaches the engine as a new surface extent (see
-/// [`vk_get_physical_device_surface_capabilities_khr`]), which is what it
-/// rebuilds from. `VK_ERROR_OUT_OF_DATE_KHR` is left alone, because there no
+/// reaches the engine as a new surface extent from
+/// `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, which is what it rebuilds
+/// from. `VK_ERROR_OUT_OF_DATE_KHR` is left alone, because there no
 /// image was acquired and calling it success would be a lie the engine then
 /// renders into. `vkQueuePresentKHR`'s suboptimal is left alone too; nobody
 /// has shown the engine mishandling it there.
@@ -1390,8 +1348,8 @@ static HOST_CREATE_SWAPCHAIN: std::sync::atomic::AtomicUsize =
 ///
 /// **This overrides a choice the engine made explicitly, which is a decision
 /// and not a translation.** Everything else in this file substitutes one
-/// spelling of the same thing for another — an Android surface for a Wayland
-/// one, an extension name for the name the same capability has on desktop. This
+/// spelling of the same thing for another (an Android surface for an Xlib
+/// one, an extension name for the name the same capability has on desktop). This
 /// does not: FIFO is a mode the engine named, the driver implements, and would
 /// otherwise get. The argument for doing it anyway is that FIFO is also the
 /// mode a client picks when it cannot find out what else exists, which is the
@@ -1404,9 +1362,8 @@ static HOST_CREATE_SWAPCHAIN: std::sync::atomic::AtomicUsize =
 /// Reversible without recompiling, and the reversal is a supported
 /// configuration rather than a debugging leftover: `CORDIAL_PRESENT_MODE=off`
 /// forwards the engine's own choice untouched. The chosen mode is printed
-/// unconditionally for the same reason `backend()` prints which display backend
-/// it picked — "what did Cordial substitute" is exactly what a bug report about
-/// tearing or stutter needs, and a trace flag would hide it.
+/// unconditionally because "what did Cordial substitute" is exactly what a bug
+/// report about tearing or stutter needs, and a trace flag would hide it.
 ///
 /// FIFO stays the fallback on every path through here, because FIFO is the only
 /// present mode the specification requires an implementation to support. A
@@ -1578,206 +1535,6 @@ extern "C" fn vk_create_swapchain_inner(
     f(device, &patched, allocator, swapchain_out)
 }
 
-static HOST_GET_SURFACE_CAPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// `0xFFFFFFFF` in both dimensions of `VkSurfaceCapabilitiesKHR::currentExtent`
-/// is not a sentinel Cordial invented — it is `VK_KHR_wayland_surface`'s own
-/// documented value for "the surface size is determined by the swapchain
-/// being created", because unlike an X11 window or a real Android
-/// `ANativeWindow`, a Wayland surface has no size of its own until a buffer
-/// is attached to it.
-const VK_WHOLE_SIZE_UNDEFINED_EXTENT: u32 = 0xFFFF_FFFF;
-
-/// How long a new window size must hold still before it is reported, however
-/// recently the last report was.
-///
-/// Upstream's issue #39 logged a fullscreen transition under Mutter as nine
-/// sizes in under half a second, the closest two 48 ms apart, with the engine
-/// building a swapchain at every one, because this function handed it
-/// whatever the window measured on each call. 120 ms is well clear of that
-/// gap, so the tail of an animated transition collapses to one report.
-const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
-
-/// The longest a changed size is held back while it keeps changing.
-///
-/// A settle on its own was upstream's first answer and it was wrong for a
-/// drag: the compositor sends a new size every frame, every one restarted the
-/// clock, and the game sat at its old size until the pointer paused and then
-/// jumped. With this as well, a drag is followed about ten times a second.
-/// It stays above 48 ms so the transition above is still a handful of
-/// rebuilds and not nine. A judgement, not a measurement of what the engine
-/// tolerates. `INTOXICATED_RESIZE_MAX_LAG_MS` overrides it, and a very large
-/// value is the control: it restores the pure settle.
-const RESIZE_MAX_LAG: std::time::Duration = std::time::Duration::from_millis(100);
-
-fn resize_max_lag() -> std::time::Duration {
-    std::env::var("INTOXICATED_RESIZE_MAX_LAG_MS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(RESIZE_MAX_LAG, std::time::Duration::from_millis)
-}
-
-/// The surface extent the engine is told, given the extents the window
-/// actually had. The idea, the two numbers and the storm they are tuned
-/// against are cordial's (upstream); this is a reimplementation.
-///
-/// It reports a new size once the window has held it for [`RESIZE_SETTLE`],
-/// or once `max_lag` has passed since the last report, whichever comes first.
-/// So a resize in progress is followed a step behind at no more than one
-/// rebuild per `max_lag`, the engine always ends on the size the window ended
-/// on, and it is never told a size the window did not have. A change after a
-/// quiet spell is reported at once, because the last report is then old.
-///
-/// Only advances when asked, so the rate is also bounded by how often the
-/// engine calls `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`.
-#[derive(Clone, Copy, Debug)]
-struct ExtentThrottle {
-    reported: (u32, u32),
-    reported_at: std::time::Instant,
-    latest: (u32, u32),
-    latest_since: std::time::Instant,
-    max_lag: std::time::Duration,
-}
-
-impl ExtentThrottle {
-    /// The first extent is reported as it is: there is nothing to hold it
-    /// against, and the first swapchain has to be the window's real size.
-    fn new(first: (u32, u32), now: std::time::Instant, max_lag: std::time::Duration) -> ExtentThrottle {
-        ExtentThrottle { reported: first, reported_at: now, latest: first, latest_since: now, max_lag }
-    }
-
-    fn observe(&mut self, raw: (u32, u32), now: std::time::Instant) -> (u32, u32) {
-        if raw != self.latest {
-            self.latest = raw;
-            self.latest_since = now;
-        }
-        let held = now.duration_since(self.latest_since) >= RESIZE_SETTLE;
-        let overdue = now.duration_since(self.reported_at) >= self.max_lag;
-        if self.latest != self.reported && (held || overdue) {
-            self.reported = self.latest;
-            self.reported_at = now;
-        }
-        self.reported
-    }
-}
-
-/// `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, patched on the Wayland backend
-/// only.
-///
-/// This is the actual cause of the blank window, found by instrumenting the
-/// Vulkan calls Roblox makes (not by reading FLog, which logs nothing helpful
-/// here on either backend — a similarly-worded `Invalid currentExtent -1x-1`
-/// line fires continuously on *both*, from an unrelated, harmless periodic
-/// check, and very nearly passed for the cause before the real one was
-/// measured). What actually differs, read straight from the values Mesa
-/// returns to this same call:
-///
-/// ```text
-///           currentExtent            calls to vkCreateSwapchainKHR that follow
-/// X11       1280x720 (real)           1
-/// Wayland   4294967295x4294967295     0
-/// ```
-///
-/// `4294967295` is `0xFFFFFFFF` — the documented Wayland WSI value above, and
-/// Roblox's own log confirms it reads that as invalid rather than as the
-/// sentinel it is: `Vulkan: skipping framebuffer creation, invalid
-/// currentExtent -1x-1`, repeated every frame, forever, because nothing ever
-/// gives it a different answer. The engine's surface code was written against
-/// Android's `ANativeWindow`-backed `VkSurfaceKHR`, which — like X11 — always
-/// has a real, queryable size; it has no path for "you choose", so it never
-/// reaches `vkCreateSwapchainKHR` at all.
-///
-/// The fix is the same substitution this whole file already makes for the
-/// surface identity itself: report what an Android surface would report.
-/// Cordial's own window is the one source of truth for "how big is Cordial's
-/// window" everywhere else in this codebase (`ANativeWindow_getWidth`,
-/// `wl_egl_window_resize` on the EGL path) — using it here too, instead of
-/// Mesa's honestly-correct-per-spec-but-Android-shaped-code-hostile answer,
-/// keeps that one source of truth rather than adding a second.
-extern "C" fn vk_get_physical_device_surface_capabilities_khr(
-    physical_device: *mut c_void,
-    surface: *mut c_void,
-    out: *mut VkSurfaceCapabilitiesKHR,
-) -> i32 {
-    let f = HOST_GET_SURFACE_CAPS.load(std::sync::atomic::Ordering::Relaxed);
-    if f == 0 {
-        return VK_ERROR_INITIALIZATION_FAILED;
-    }
-    type Fn_ = extern "C" fn(*mut c_void, *mut c_void, *mut VkSurfaceCapabilitiesKHR) -> i32;
-    // SAFETY: resolved from the host loader for exactly this name.
-    let f: Fn_ = unsafe { std::mem::transmute(f) };
-    let rc = f(physical_device, surface, out);
-    if rc != VK_SUCCESS || crate::android::backend() != crate::android::Backend::Wayland {
-        return rc;
-    }
-    // SAFETY: `out` is the caller's own out-parameter and `rc == VK_SUCCESS`,
-    // so Mesa has just written a complete `VkSurfaceCapabilitiesKHR` into it;
-    // this file's definition of that struct matches Mesa's ABI (see the
-    // module doc's general point about Vulkan's layout being identical on
-    // Android and desktop Linux).
-    let Some(caps) = (unsafe { out.as_mut() }) else {
-        return rc;
-    };
-    if caps.current_extent.width == VK_WHOLE_SIZE_UNDEFINED_EXTENT
-        && caps.current_extent.height == VK_WHOLE_SIZE_UNDEFINED_EXTENT
-    {
-        if let Some(w) = crate::android::wayland::current() {
-            let (width, height, _) = w.geometry();
-            // TEMPORARY INSTRUMENTATION -- not for commit. `CORDIAL_INSTR=1`.
-            // This is the extent the swapchain is actually built from. If it
-            // disagrees with the window after a fullscreen toggle, the content
-            // is drawn against the wrong rectangle and offsets by the
-            // difference — which is what issue #7 looks like on screen.
-            if std::env::var_os("CORDIAL_INSTR").is_some() {
-                eprintln!("[instr] surface_caps currentExtent <- geometry() {width}x{height}");
-            }
-            // Clamped into [minImageExtent, maxImageExtent] on principle —
-            // Cordial's window is always within Mesa's advertised range in
-            // practice (1x1..16384x16384 observed), but a substitution that
-            // could itself hand back an out-of-range extent would just move
-            // this bug rather than fix it.
-            let clamp = |v: i32, lo: u32, hi: u32| (v.max(0) as u32).clamp(lo, hi);
-            let raw = (
-                clamp(width, caps.min_image_extent.width, caps.max_image_extent.width),
-                clamp(height, caps.min_image_extent.height, caps.max_image_extent.height),
-            );
-            // Rate-limited, not raw: see `ExtentThrottle`.
-            let (w, h) = {
-                static THROTTLE: std::sync::Mutex<Option<ExtentThrottle>> = std::sync::Mutex::new(None);
-                let mut t = THROTTLE.lock().unwrap_or_else(|e| e.into_inner());
-                let now = std::time::Instant::now();
-                t.get_or_insert_with(|| ExtentThrottle::new(raw, now, resize_max_lag()))
-                    .observe(raw, now)
-            };
-            caps.current_extent.width = w;
-            caps.current_extent.height = h;
-            crate::android::trace(format_args!(
-                "wayland: vkGetPhysicalDeviceSurfaceCapabilitiesKHR currentExtent was undefined \
-                 (0xFFFFFFFF), reporting the window's own {}x{}",
-                caps.current_extent.width, caps.current_extent.height,
-            ));
-            // And once per *change*, unconditionally. The engine asks this
-            // several times a second, so a per-call line is unreadable and a
-            // trace flag hides the one thing a fullscreen report needs: the
-            // size Cordial claimed the surface was, at the moment it claimed
-            // it. On Wayland this substitution is the only source of that
-            // number — Mesa never supplies one — so if it never changes across
-            // a fullscreen transition, no swapchain the engine builds
-            // afterwards can be the right size.
-            let packed = ((caps.current_extent.width as u64) << 32)
-                | caps.current_extent.height as u64;
-            static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            if LAST.swap(packed, std::sync::atomic::Ordering::Relaxed) != packed {
-                println!(
-                    "[android] vulkan: reporting surface extent {}x{} to the engine",
-                    caps.current_extent.width, caps.current_extent.height,
-                );
-            }
-        }
-    }
-    rc
-}
-
 extern "C" fn vk_create_instance(
     create_info: *const VkInstanceCreateInfo,
     allocator: *const c_void,
@@ -1894,9 +1651,8 @@ extern "C" fn vk_enumerate_instance_extension_properties(
         combined.truncate(host_count as usize);
     }
 
-    // Mesa reports its own name for this capability — `VK_KHR_xlib_surface`
-    // on X11, `VK_KHR_wayland_surface` on Wayland, per whichever backend
-    // `real_surface_extension_name` says is live. Roblox will only ever ask a
+    // Mesa reports its own name for this capability, `VK_KHR_xlib_surface`
+    // (see `real_surface_extension_name`). Roblox will only ever ask a
     // Vulkan loader for `VK_KHR_android_surface`, because that is the only
     // surface extension Android ever had. Advertise it whenever the host has
     // the capability it stands in for — layer-provided extension lists
@@ -1943,15 +1699,12 @@ extern "C" fn vk_enumerate_instance_extension_properties(
     }
 }
 
-/// `vkCreateAndroidSurfaceKHR`, answered with `vkCreateXlibSurfaceKHR` on X11
-/// or `vkCreateWaylandSurfaceKHR` on Wayland, according to
-/// [`crate::android::backend`].
+/// `vkCreateAndroidSurfaceKHR`, answered with `vkCreateXlibSurfaceKHR`.
 ///
-/// The `ANativeWindow*` inside `pCreateInfo` is Cordial's own — there is
-/// exactly one window — so it is not read; the real handles come from
-/// whichever backend's window singleton is live, the same pair
-/// `egl_create_window_surface` already substitutes for EGL in each backend's
-/// own module (`window.rs`/`wayland.rs`).
+/// The `ANativeWindow*` inside `pCreateInfo` is Cordial's own (there is
+/// exactly one window), so it is not read; the real handles come from the
+/// window singleton, the same pair `egl_create_window_surface` already
+/// substitutes for EGL in `window.rs`.
 extern "C" fn vk_create_android_surface_khr(
     instance: *mut c_void,
     create_info: *const VkAndroidSurfaceCreateInfoKHR,
@@ -1963,77 +1716,37 @@ extern "C" fn vk_create_android_surface_khr(
         return VK_ERROR_INITIALIZATION_FAILED;
     };
 
-    match crate::android::backend() {
-        crate::android::Backend::Wayland => {
-            let Some(win) = crate::android::wayland::current() else {
-                return VK_ERROR_INITIALIZATION_FAILED;
-            };
-            // SAFETY: `instance` is a real host `VkInstance` by the time the
-            // engine can reach this call, and the name is Mesa's own
-            // documented export.
-            let f = unsafe {
-                (h.get_instance_proc_addr)(instance, c"vkCreateWaylandSurfaceKHR".as_ptr())
-            };
-            if f.is_null() {
-                return VK_ERROR_EXTENSION_NOT_PRESENT;
-            }
-            type Fn_ = unsafe extern "C" fn(
-                *mut c_void,
-                *const VkWaylandSurfaceCreateInfoKHR,
-                *const c_void,
-                *mut *mut c_void,
-            ) -> i32;
-            // SAFETY: resolved from the host for exactly this name.
-            let f: Fn_ = unsafe { std::mem::transmute(f) };
-            let wayland_info = VkWaylandSurfaceCreateInfoKHR {
-                s_type: VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
-                p_next: std::ptr::null(),
-                flags: 0,
-                display: win.wl_display(),
-                surface: win.wl_surface(),
-            };
-            crate::android::trace(format_args!(
-                "vkCreateAndroidSurfaceKHR -> vkCreateWaylandSurfaceKHR"
-            ));
-            // SAFETY: `wayland_info` matches Mesa's
-            // `VkWaylandSurfaceCreateInfoKHR` layout exactly (see the module
-            // doc); `instance`, `allocator` and `surface_out` are the
-            // caller's own arguments, forwarded unchanged.
-            unsafe { f(instance, &wayland_info, allocator, surface_out) }
-        }
-        crate::android::Backend::X11 => {
-            let Some(win) = crate::android::window::current() else {
-                return VK_ERROR_INITIALIZATION_FAILED;
-            };
-            // SAFETY: as above.
-            let f =
-                unsafe { (h.get_instance_proc_addr)(instance, c"vkCreateXlibSurfaceKHR".as_ptr()) };
-            if f.is_null() {
-                return VK_ERROR_EXTENSION_NOT_PRESENT;
-            }
-            type Fn_ = unsafe extern "C" fn(
-                *mut c_void,
-                *const VkXlibSurfaceCreateInfoKHR,
-                *const c_void,
-                *mut *mut c_void,
-            ) -> i32;
-            // SAFETY: resolved from the host for exactly this name.
-            let f: Fn_ = unsafe { std::mem::transmute(f) };
-            let xlib_info = VkXlibSurfaceCreateInfoKHR {
-                s_type: VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
-                p_next: std::ptr::null(),
-                flags: 0,
-                dpy: win.egl_native_display(),
-                window: win.egl_native_window(),
-            };
-            crate::android::trace(format_args!("vkCreateAndroidSurfaceKHR -> vkCreateXlibSurfaceKHR"));
-            // SAFETY: `xlib_info` matches Mesa's `VkXlibSurfaceCreateInfoKHR`
-            // layout exactly (see the module doc); `instance`, `allocator`
-            // and `surface_out` are the caller's own arguments, forwarded
-            // unchanged.
-            unsafe { f(instance, &xlib_info, allocator, surface_out) }
-        }
+    let Some(win) = crate::android::window::current() else {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    };
+    // SAFETY: `instance` is a real host `VkInstance` by the time the engine
+    // can reach this call, and the name is Mesa's own documented export.
+    let f =
+        unsafe { (h.get_instance_proc_addr)(instance, c"vkCreateXlibSurfaceKHR".as_ptr()) };
+    if f.is_null() {
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
+    type Fn_ = unsafe extern "C" fn(
+        *mut c_void,
+        *const VkXlibSurfaceCreateInfoKHR,
+        *const c_void,
+        *mut *mut c_void,
+    ) -> i32;
+    // SAFETY: resolved from the host for exactly this name.
+    let f: Fn_ = unsafe { std::mem::transmute(f) };
+    let xlib_info = VkXlibSurfaceCreateInfoKHR {
+        s_type: VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
+        p_next: std::ptr::null(),
+        flags: 0,
+        dpy: win.egl_native_display(),
+        window: win.egl_native_window(),
+    };
+    crate::android::trace(format_args!("vkCreateAndroidSurfaceKHR -> vkCreateXlibSurfaceKHR"));
+    // SAFETY: `xlib_info` matches Mesa's `VkXlibSurfaceCreateInfoKHR`
+    // layout exactly (see the module doc); `instance`, `allocator`
+    // and `surface_out` are the caller's own arguments, forwarded
+    // unchanged.
+    unsafe { f(instance, &xlib_info, allocator, surface_out) }
 }
 
 #[cfg(test)]
@@ -2076,81 +1789,6 @@ mod tests {
         // Mesa 25.1.4 packed as an API version.
         let mesa = (25 << 22) | (1 << 12) | 4;
         assert_eq!(driver_version_text(0x8086, mesa), "25.1.4");
-    }
-
-    const LAG: std::time::Duration = RESIZE_MAX_LAG;
-
-    fn ms(n: u64) -> std::time::Duration {
-        std::time::Duration::from_millis(n)
-    }
-
-    /// Upstream's issue #39 replayed: nine sizes 48 ms apart. The engine is
-    /// told a handful, each a size the window really had, and the last once
-    /// it holds still.
-    #[test]
-    fn a_fullscreen_storm_becomes_a_handful_of_reports() {
-        let steps = [
-            (1920, 1034), (1920, 1049), (1920, 1060), (1920, 1068), (1920, 1073),
-            (1920, 1076), (1920, 1078), (1920, 1079), (1920, 1080),
-        ];
-        let start = std::time::Instant::now();
-        let mut t = ExtentThrottle::new(steps[0], start, LAG);
-        let mut told: Vec<(u32, u32)> = Vec::new();
-        for (i, &s) in steps.iter().enumerate() {
-            let r = t.observe(s, start + ms(48 * i as u64));
-            assert!(steps.contains(&r));
-            if told.last() != Some(&r) {
-                told.push(r);
-            }
-        }
-        assert!(told.len() <= 5, "told {told:?}");
-        let still = start + ms(48 * 8) + RESIZE_SETTLE;
-        assert_eq!(t.observe(steps[8], still), steps[8]);
-    }
-
-    /// A drag sampled every 16 ms for a second is followed about every 100 ms,
-    /// each report the newest size, and ends on the final one.
-    #[test]
-    fn a_drag_is_followed_about_ten_times_a_second() {
-        let start = std::time::Instant::now();
-        let mut t = ExtentThrottle::new((800, 600), start, LAG);
-        let mut reports = Vec::new();
-        let mut last = (800, 600);
-        let mut raw = last;
-        for i in 1..63u64 {
-            raw = (800 + 8 * i as u32, 600);
-            let r = t.observe(raw, start + ms(16 * i));
-            if r != last {
-                assert_eq!(r, raw, "a report is always the newest size");
-                reports.push(16 * i);
-                last = r;
-            }
-        }
-        assert!((8..=10).contains(&reports.len()), "reported at {reports:?}");
-        assert!(reports.windows(2).all(|p| (100..=116).contains(&(p[1] - p[0]))), "{reports:?}");
-        assert_eq!(t.observe(raw, start + ms(16 * 62) + RESIZE_SETTLE), raw);
-    }
-
-    /// The control: an enormous lag is the old pure settle, which reports
-    /// nothing while a drag is moving.
-    #[test]
-    fn an_enormous_lag_reports_nothing_mid_drag() {
-        let start = std::time::Instant::now();
-        let mut t = ExtentThrottle::new((800, 600), start, ms(100_000_000));
-        for i in 1..63u64 {
-            assert_eq!(t.observe((800 + 8 * i as u32, 600), start + ms(16 * i)), (800, 600));
-        }
-    }
-
-    /// One deliberate resize after a long quiet spell is reported at once and
-    /// then stays reported.
-    #[test]
-    fn a_single_resize_after_quiet_is_reported_once() {
-        let start = std::time::Instant::now();
-        let mut t = ExtentThrottle::new((1280, 720), start, LAG);
-        assert_eq!(t.observe((1280, 720), start + ms(5000)), (1280, 720));
-        assert_eq!(t.observe((1600, 900), start + ms(5010)), (1600, 900));
-        assert_eq!(t.observe((1600, 900), start + ms(5300)), (1600, 900));
     }
 
     /// What nothing-set resolves to. Named rather than spelled out at each

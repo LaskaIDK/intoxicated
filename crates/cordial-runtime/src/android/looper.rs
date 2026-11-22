@@ -886,13 +886,6 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                 match action.as_str() {
                     "fullscreen" => super::backend_set_fullscreen(true),
                     "windowed" => super::backend_set_fullscreen(false),
-                    // `minimise`/`unminimise` ask GTK about Cordial's own
-                    // window -- the only honest way to make the compositor
-                    // change this window's visibility, since every route that
-                    // would click the real control injects at the compositor
-                    // and lands on the developer's session.
-                    "minimise" => super::wayland::instr_set_minimised(true),
-                    "unminimise" => super::wayland::instr_set_minimised(false),
                     "visible-off" => visible_override = Some(false),
                     "visible-on" => visible_override = Some(true),
                     "visible-real" => visible_override = None,
@@ -993,11 +986,6 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                             super::input::pass_key_event(false, 17, 0);
                         }
                     }
-                    // The close button, without a button. This is how the
-                    // close-to-exit path is tested: `close` at t=10 should end
-                    // the process at t=10 whatever `--run` says, and with
-                    // `CORDIAL_NO_CLOSE_EXIT=1` set it should not.
-                    "close" => super::backend_close_window(),
                     // `click:640x382` and `type:hello` — a click and a
                     // keystroke through Cordial's own input path, which is what
                     // makes the text-entry experiments runnable at all. Every
@@ -1250,9 +1238,8 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             {
                 stall_reported = true;
                 println!(
-                    "[android] the engine has presented nothing for {:.0}s after {now} frames; {}. The pump is still running, so this is not the idle throttle. Take a backtrace -- `just mcp` then cordial_backtrace, or `lldb -p {} -b -o 'thread backtrace all -c 16'`.",
+                    "[android] the engine has presented nothing for {:.0}s after {now} frames. The pump is still running, so this is not the idle throttle. Take a backtrace -- `lldb -p {} -b -o 'thread backtrace all -c 16'`.",
                     stall_since.elapsed().as_secs_f64(),
-                    super::backend_instr_geometry(),
                     std::process::id(),
                 );
                 flush_stdout();
@@ -1290,19 +1277,17 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             let p = super::glcount::QUEUE_PRESENT.load(Ordering::Relaxed);
             let q = POLLS.load(Ordering::Relaxed);
             eprintln!(
-                "[instr] t={:5.1}s presents/s={:6.1} looperpolls/s={:9.0} pumps/s={:6.0} {}",
+                "[instr] t={:5.1}s presents/s={:6.1} looperpolls/s={:9.0} pumps/s={:6.0}",
                 start.elapsed().as_secs_f64(),
                 (p - p0) as f64 / dt,
                 (q - q0) as f64 / dt,
                 (iters - i0) as f64 / dt,
-                super::backend_instr_geometry(),
             );
             eprintln!(
-                "[instr] t={:5.1}s focus={:?} visible={:?} toplevel={} policy={:?}",
+                "[instr] t={:5.1}s focus={:?} visible={:?} policy={:?}",
                 start.elapsed().as_secs_f64(),
-                super::backend_focused(),
-                super::backend_visible(),
-                super::wayland::instr_toplevel_state(),
+                focus_override,
+                visible_override,
                 policy,
             );
             // Who is doing the polling the line above only counts. See
@@ -1338,10 +1323,11 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             // never seen at that rate, which is the shape of change this
             // codebase's history says to avoid making casually.
             //
-            // `None` from the backend means "not known" and leaves the last
-            // reported state alone -- see `backend_focused`.
-            // `CORDIAL_SCRIPT=...,60:focus-off,120:focus-on` overrides what
-            // the backend reports, so the two states can be measured against
+            // The X11 window tracks neither focus nor visibility, so `None`
+            // ("not known") is all there is unless a script says otherwise,
+            // and it leaves the last reported state alone.
+            // `CORDIAL_SCRIPT=...,60:focus-off,120:focus-on` sets the report,
+            // so the two states can be measured against
             // each other inside one run without going near the compositor --
             // AGENTS.md forbids synthesising input at one, and alt-tabbing by
             // hand mid-measurement is not a control. It overrides the *report*
@@ -1358,10 +1344,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
                 }
             }
 
-            let observed = match focus_override {
-                Some(f) => Some(f),
-                None => super::backend_focused(),
-            };
+            let observed = focus_override;
             if let Some(now) = observed {
                 if focus_reported != Some(now) {
                     if let Err(e) = cordial_linker_sys::game_activity::window_focus(handle, now) {
@@ -1392,10 +1375,7 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
             // What counts as "the background" is the user's to choose and
             // defaults to "not visible" rather than "not focused"; see
             // `input::ThrottleWhen`.
-            let visible = match visible_override {
-                Some(v) => Some(v),
-                None => super::backend_visible(),
-            };
+            let visible = visible_override;
             if super::input::keepalive_wanted(policy, observed, visible) {
                 super::input::idle_keepalive();
             }

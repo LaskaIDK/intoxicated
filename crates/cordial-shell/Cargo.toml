@@ -99,13 +99,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 libadwaita = { version = "0.9", features = ["v1_8"] }
 # Optional: see [features] above.
 webkit6 = { version = "0.6", optional = true }
-# `gdk_wayland_surface_get_wl_surface`/`gdk_wayland_display_get_wl_display`,
-# which is all `host_window` wants from it — the raw pointers the runtime's
-# hand-marshalled Wayland code needs to parent the engine's surface to this
-# window. Deliberately without the `wayland_crate` feature: that would pull in
-# a second, typed Wayland binding alongside the one `cordial-runtime` already
-# hand-rolls, and the two would then disagree about who owns a proxy.
-gdk4-wayland = "0.11"
 # For the Marketplace section of the Plugins page: turning the base64 text a
 # user pastes in as a trusted index key into a `minisign_verify::PublicKey`
 # to hand to `cordial_plugins::marketplace::Trust::Key`. The shell holds this

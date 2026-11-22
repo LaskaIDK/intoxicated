@@ -9,13 +9,7 @@ license.workspace = true
 name = "cordial-run"
 path = "src/bin/load.rs"
 
-# Off by default for the same reason `cordial-shell/webview` is: it needs
-# `webkitgtk6.0-devel`, which an immutable host does not have. `webview.rs`'s
-# JSON parsing and cookie extraction are plain Rust and stay compiled either
-# way; only `cordial_shell::webview::{WindowRequest, open}` -- an actual
-# `WebKitWebView` -- sits behind this.
 [features]
-webview = ["cordial-shell/webview"]
 # Off by default and NOT in the shipped binary. Gates the diagnostic primitives
 # that write engine memory (CORDIAL_FORCE_STATE, CORDIAL_HIJACK_MARSHALLER). Per
 # ADR-001 the protection is the absence of the primitive: a build without this
@@ -34,28 +28,13 @@ cordial-plugins = { path = "../cordial-plugins" }
 # only as a direct edge: this crate already pulls `cordial-update` in through
 # `cordial-shell`.
 cordial-update = { path = "../cordial-update" }
-# The window. ADR-011 makes it GTK4/libadwaita and says of the shell's window
-# and the engine's host window that they "are the same window"; the engine's
-# `wl_surface` is a subsurface of the one `cordial_shell::host_window` builds,
-# and a Wayland subsurface must share a connection — and therefore a process —
-# with its parent. ADR-002 already accepted core taking a GTK dependency; this
-# is where the runtime takes it too.
+# The window title, the dark-mode preference and the web view URL policy.
 cordial-shell = { path = "../cordial-shell" }
-# Only for `instr_close_window`, which is how the window-close shutdown path is
-# driven from a scripted run — see `wayland::instr_close_window`. The window
-# itself is `cordial-shell`'s and stays there; this is the one GTK *call* the
-# runtime makes, and it needs the trait that carries it. Same version
-# cordial-shell pins, because two versions of gtk4-rs in one process would be
-# two sets of GObject type registrations for the same C types.
+# GDK's clipboard and monitor list, and GLib's main context for the battery
+# timer. Same version cordial-shell pins, because two versions of gtk4-rs in
+# one process would be two sets of GObject type registrations for the same C
+# types.
 gtk4 = { version = "0.11", features = ["v4_20"] }
-# The one `adw::Window` type name this crate needs: `HostWindowCell` wraps
-# one inside `android::wayland::WaylandWindow`, and `window()` there hands it
-# back so `wire_refresh_rate` can find the output the window is actually on
-# and `cordial_runtime::webview`'s presenter can attach an opened web window
-# to it. Same version and feature `cordial-shell` pins, for the reason
-# `gtk4`'s own comment just above gives: one set of GObject type
-# registrations, not two.
-libadwaita = { version = "0.9", features = ["v1_8"] }
 ureq = "3.3.0"
 # The client-settings document is JSON and user flag overrides have to be merged
 # into it correctly. A textual splice on a 1.2 MB document is not correctness.

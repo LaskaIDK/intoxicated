@@ -173,13 +173,8 @@ fn handle(line: &str) -> String {
         "info" => info_line(),
         "textbox" => textbox_line(),
         // Every input to the pointer-lock decision, including the engine's own
-        // answer *before* the right-drag latch is applied to it. See
-        // `wayland::pointer_lock_report` for why reading a trace line instead
-        // was not a measurement.
-        "pointerlock" => match crate::android::backend() {
-            crate::android::Backend::Wayland => crate::android::wayland::pointer_lock_report(),
-            crate::android::Backend::X11 => crate::android::window::pointer_lock_report(),
-        },
+        // answer. See `window::pointer_lock_report`.
+        "pointerlock" => crate::android::window::pointer_lock_report(),
         // A test seam for the one input to the lock decision that cannot be
         // produced from outside a game. See `input::FAKE_ENGINE_LOCK` for what
         // a reading taken with it set does and does not establish.
@@ -349,17 +344,8 @@ fn info_line() -> String {
 fn textbox_line() -> String {
     let focus = cordial_linker_sys::game_activity::focused_textbox();
     let (text, caret) = crate::android::input::text_buffer_peek();
-    // Where the editor actually is, not where the engine last said the box is.
-    // Those differ, and the difference is exactly the case worth testing: the
-    // search modal focuses with a zeroed spec and is correctly editable for
-    // the second before the real numbers arrive.
-    let geometry = crate::android::wayland::LAST_EDITOR_RECT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .map(|(x, y, w, h, src)| format!(" x={x} y={y} w={w} h={h} placed={src}"))
-        .unwrap_or_else(|| " x=none y=none w=none h=none placed=none".into());
     format!(
-        "ok focus={} gen={} rev={} chars={} bytes={} caret={caret}{geometry}{} text={}",
+        "ok focus={} gen={} rev={} chars={} bytes={} caret={caret}{} text={}",
         focus.map(|h| h.to_string()).unwrap_or_else(|| "none".into()),
         cordial_linker_sys::game_activity::textbox_generation(),
         crate::android::input::text_buffer_revision(),

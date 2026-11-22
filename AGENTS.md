@@ -9,71 +9,15 @@ a ported AOSP bionic linker, a bionic/glibc shim, libjnivm in place of Android's
 ART, and a framework layer that answers the calls the client makes into the
 platform.
 
-## Reach for the MCP first
+## The development control socket
 
-**`tools/cordial-mcp.py` is how this client is driven, inspected and debugged.
-Prefer it to anything you would otherwise write yourself.** Start the client and
-attach:
-
-```bash
-just dev --play      # opens the window and starts playing, no button press
-just mcp             # what an agent's MCP configuration runs; finds the socket itself
-```
-
-`just dev` and `just client` turn the control surface on by default, and `just
-mcp` finds whichever client bound a socket most recently. There is no pid to
-look up and nothing to configure.
-
-What it gives you, and why each one exists:
-
-- **`cordial_screenshot`** reads the frame out of Cordial's own Vulkan
-  swapchain, so it is unaffected by occlusion, by another window covering the
-  client, or by the window being off-screen. It is also the only thing on this
-  host that can photograph a Wayland window at all — five other routes were
-  tried and every one was refused by the compositor or the kernel.
-- **`cordial_info`** returns the present count. **Called twice a few seconds
-  apart it is the single best test for a wedged client**, because a wedged
-  engine leaves it fixed while everything else keeps running. That reading — 42
-  presents against 74 million polls — is what finally characterised the
-  2026-08-21 freeze, in seconds, after a day of guessing.
-- **`cordial_click` / `cordial_move` / `cordial_key` / `cordial_text` /
-  `cordial_scroll`** drive Cordial's own input entry points. Never synthesise
-  input at the compositor; see the caution near the end of this file.
-- **`cordial_loopers`** reports every `ALooper` in the process: the thread that
-  owns it, how many descriptors it has registered, its poll and event counts,
-  and how long since a poll last found anything. **This is what separates a
-  client that is stuck from one that is merely idle** -- a backtrace shows
-  `epoll_wait` either way, and `fds=0` means nothing but a wake can ever make
-  that poll return. It is also how the engine's busy-poll was quantified: 9.7
-  million polls a second at 99.7% of a core with the idle backoff off, 3,261 a
-  second at 1.2% with it on, same frame rate.
-- **`cordial_textbox`** is the only readback of typed text there is. The editor
-  on a focused Roblox TextBox is a GTK widget, and `cordial_screenshot` reads
-  the engine's swapchain, which cannot see one -- so before this verb existed,
-  every check of typing asserted that the *path* worked and left "did the right
-  characters end up in the box" to a human squinting at a screenshot. It reports
-  the editor's real rectangle and which source placed it, plus the character
-  count; the text itself is withheld unless
-  `CORDIAL_TRACE_TEXT_SHOW_PASSWORDS` is set on the client, because a focused
-  field is as often a password box as a search bar.
-- **`cordial_backtrace`** attaches lldb and quotes the process CPU beside the
-  stacks, because a spinning pump and a blocked one produce identical
-  backtraces. **`cordial_debugger`** runs arbitrary debugger commands.
-
-**Write a bespoke harness only when the MCP genuinely cannot answer the
-question, and say why in the commit.** Every ad-hoc script written here in one
-day scored something that turned out to be constant across all runs —
-`mainWorkCallback`, which fires exactly twice in healthy runs too;
-`onFlagsLoaded`'s byte count, which never varies; present counts taken without
-input, which the idle throttle pins to 1.0/s. The MCP's tools are the ones whose
-readings have been checked against a control.
-
-It works in coordinates and pixels. There is no element tree, because Roblox
-publishes no accessibility tree at all — measured four ways, see
-`native/accessibility.cpp` — and getting one would mean engine introspection,
-which ADR-001 and ADR-003 rule out permanently.
-[ADR-019](docs/adr/ADR-019-development-control-surface.md) records the whole
-design.
+`CORDIAL_DEV_CONTROL=1` makes the client listen on a socket in its profile
+directory (`crates/cordial-runtime/src/devctl.rs`); `just dev` and `just client`
+turn it on by default. It drives Cordial's own input entry points and reads
+frames out of Cordial's own Vulkan swapchain, so it is unaffected by occlusion
+or by another window covering the client. Never synthesise input at the
+compositor; see the caution near the end of this file.
+[ADR-019](docs/adr/ADR-019-development-control-surface.md) records the design.
 
 ## The one rule
 
@@ -85,43 +29,6 @@ Over one long session, **nine consecutive conclusions drawn from reading the
 stripped binary were wrong**, and every conclusion drawn from running something
 held up. This is the single most expensive mistake available here, and agents are
 unusually prone to it because reasoning from a binary feels like progress.
-
-## Search Sober's issues before investigating a user-facing bug
-
-`tools/sober-corpus/data/raw.jsonl` is a local copy of Sober's issue tracker,
-2,000+ issues with their comments, fetched incrementally ([ADR-017](docs/adr/ADR-017-sober-issue-corpus.md)).
-Sober runs the same engine on the same kind of desktop, so **almost every
-user-facing symptom here has already been reported there, often years earlier
-and often with the environment that distinguishes it.** It is offline, it is one
-`grep`, and it costs nothing.
-
-```bash
-python3 - <<'EOF'
-import json, re
-pat = re.compile(r'textbox|cannot see.*typ', re.I)
-for line in open('tools/sober-corpus/data/raw.jsonl'):
-    d = json.loads(line)
-    if pat.search(str(d.get('title',''))):
-        print(d['number'], d.get('state'), d['title'])
-EOF
-```
-
-**Read the comments, not just the title, and check whether it was actually
-fixed.** Sober's tracker closes issues by inactivity, so `CLOSED` frequently
-means "nobody replied", not "solved" -- and an issue closed unfixed is still
-evidence about the symptom.
-
-Worked example, 2026-08-24. "Characters are invisible until the box loses
-focus" was being investigated here from first principles. Sober #987 reports it
-verbatim -- *"when typing in chat or any other textboxes i cant see text i
-typed"* -- and was closed by inactivity with a comment saying it went away after
-switching to KDE Plasma. Sober #1026, still open, narrows it much further: the
-textbox stops working *only in fullscreen*, only on Wayland and not X11, on
-Sway/DWL/Hyprland but not KDE, and one reporter pins it to the surface being as
-large as the output -- "stops when either is even a pixel below that". None of
-that was going to come out of reading our own code, and it is the difference
-between "the engine never draws focused text" and "the engine's drawing of
-focused text is sensitive to compositor and surface size".
 
 ## Verify by running. Do not report what you have not observed
 
@@ -286,7 +193,7 @@ Where the user-facing writing lives, and who it is for:
 | | For |
 |---|---|
 | `README.md` | Somebody deciding whether to install it, and then installing it |
-| `docs/plugin-api.md`, `plugins/README.md` | Somebody writing a plugin |
+| `docs/plugin-api.md` | Somebody writing a plugin |
 | `docs/adr/` | Somebody about to contradict a decision |
 | `docs/analysis/`, `docs/NEXT.md` | Somebody continuing an investigation |
 | Release notes in `docs/releases/` | Somebody who just installed it and hit something |
@@ -356,11 +263,6 @@ the rate with the input rate beside it. With input flowing the number is a hard
 FIFO vsync lock to the output's refresh — 60.0 Hz gives 60, a 50 Hz monitor
 gives 49.4 even in fullscreen at four times the pixels.
 
-**Do not measure timing under `WAYLAND_DEBUG=1`.** It changes what it measures.
-Three findings taken that way — a 12.6 s pump stall, presents at 0–3/s with
-input flowing, and 20–25 fps in fullscreen — all vanished on an untraced repeat
-minutes later.
-
 ## Say which build you are talking about
 
 The window title is `Cordial <version> (<commit>)` -- the version from
@@ -429,16 +331,8 @@ correct frames to gdb's four. Nor is it a missing-symbol problem: gdb reported
 debuginfod off, this host has no glibc debuginfo, and it still unwound from
 `.eh_frame` alone.
 
-`cordial_backtrace` now notices a stack that did not unwind and retries with
-gdb, saying so. **A one-frame backtrace is not an answer**, and reporting one as
-though it were is the broken instrument this file's opening rule is about.
-
-Easier still, and preferred, is to let the development MCP do it:
-`tools/cordial-mcp.py` exposes `cordial_backtrace` (which quotes the process's
-CPU beside the stack, because that is the reading everyone gets wrong) and
-`cordial_debugger` for arbitrary commands. It also screenshots the client out of
-its own swapchain and drives its input, which is how a freeze should be
-investigated now -- see [ADR-019](docs/adr/ADR-019-development-control-surface.md).
+**A one-frame backtrace is not an answer**, and reporting one as though it
+were is the broken instrument this file's opening rule is about.
 
 Installation is the part worth writing down, because two other routes look
 obvious and both fail. This host is immutable ostree, so `dnf install gdb` needs
@@ -482,23 +376,9 @@ the `RemoteDesktop` portal, or anything else that injects at the compositor.**
 It lands on whatever has focus, which is the developer's session. This has
 already hijacked a developer's cursor once mid-session.
 
-This rule used to end "window-targeted `XSendEvent` only", which no longer means
-anything — [ADR-011](docs/adr/ADR-011-wayland-and-libadwaita.md) is Wayland, and
-Wayland has no window-targeted injection. To drive Cordial's own input, call
-`input::pass_key_event`/`input::pass_text` directly; Cordial is the client, so
-there is nothing to send through. To drive somebody else's window, nest a
-headless compositor on its own `WAYLAND_DISPLAY` and inject inside that.
-
-**To type real keys at Cordial's own widgets, hold the device open.**
-`tools/build-wl-holders.sh` builds two small clients that create a virtual
-keyboard and a virtual pointer inside a nested compositor and *keep* them:
-`wlrctl` and `swaymsg seat - cursor` both create the device and exit in the same
-breath, and the compositor has not acted on it yet. It matters for more than
-reliability -- a headless seat with no device reports `capabilities: 0`, and
-Cordial reads seat capabilities once at `open()`, so under `cage` it never binds
-its own `wl_keyboard` at all and the guard that stops GDK and Cordial both
-inserting a character never runs. `tools/text-input-e2e.py` is the worked
-example; it asserts on `cordial_textbox` and fails rather than warns.
+To drive Cordial's own input, call `input::pass_key_event`/`input::pass_text`
+directly, or go through the development control socket; Cordial is the client,
+so there is nothing to send through.
 
 **Do not test with an account anyone cares about**, and keep test accounts on a
 separate IP. The risk is collateral rather than causal: enforcement is automated,

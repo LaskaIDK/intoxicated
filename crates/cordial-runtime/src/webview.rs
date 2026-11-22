@@ -450,25 +450,10 @@ pub fn roblox_session_cookie(dir: &std::path::Path) -> Option<String> {
     }
 }
 
-/// What actually presents a parsed request as a window, installed once by
-/// whoever owns a live `cordial_shell::host_window::HostWindow` to attach it
-/// to.
-///
-/// **Corrected**: this doc used to say "nothing in this crate installs one"
-/// and described the single missing call as future work. That is no longer
-/// true and left uncorrected would be exactly the kind of stale comment
-/// AGENTS.md asks to be fixed rather than tolerated. `load.rs`'s
-/// `install_webview_presenter` is that call now, made right after [`arm`],
-/// from the same GTK-owning thread `arm` is called from: it installs a
-/// closure that re-enters `glib::MainContext::default().invoke` (not a
-/// channel, which was the shape this doc used to propose, but the same
-/// "marshal onto the GTK thread" effect) and, once there, reads
-/// `android::wayland::current()` for the live `HostWindow`, fetches a session
-/// cookie via [`roblox_session_cookie`], and calls
-/// `cordial_shell::webview::open`. What was never established until a real
-/// run proved it, and is the reason [`dev_trigger_open_window`] exists: an
-/// `openWindow` message from the engine needs a click nobody could produce
-/// without one, so this path had never actually run end to end.
+/// What actually presents a parsed request, installed once by `load.rs`'s
+/// `install_webview_presenter` right after [`arm`]. It hands the URL to the
+/// user's browser. [`dev_trigger_open_window`] exists because an `openWindow`
+/// message from the engine needs a click nobody could produce without one.
 type Presenter = dyn Fn(OpenWindowRequest) + Send + Sync;
 static PRESENTER: OnceLock<std::sync::Arc<Presenter>> = OnceLock::new();
 
@@ -503,13 +488,8 @@ pub fn set_presenter(f: impl Fn(OpenWindowRequest) + Send + Sync + 'static) {
 /// vocabulary are skipped, because there is no real JSON payload to parse —
 /// the caller already has a URL as a Rust `String`. What is *not* skipped is
 /// everything downstream of a real parse: the presenter this hands off to is
-/// the identical closure `install_webview_presenter` installed, so it re-enters
-/// the GTK thread, re-fetches the profile's session cookie, and calls
-/// `cordial_shell::webview::open`, which runs the full
-/// [`crate::android::wayland`]-independent [`webview_policy::evaluate`] check
-/// this crate depends on `cordial_shell` for. A refused URL is refused here
-/// exactly as it would be for a real message; this function cannot open
-/// anything the policy would not have allowed a real click to open.
+/// the identical closure `install_webview_presenter` installed, so a URL goes
+/// through the same `urlopen` gate a real message's would.
 ///
 /// `title`, `back_button_visible` and `show_domain_as_title` are set rather
 /// than left at the parser's `false` default so the window this produces is
@@ -977,39 +957,6 @@ pub fn connected() -> Option<bool> {
         )
     };
     (rc == 0).then_some(out != 0)
-}
-
-/// Convert a parsed request into what `cordial_shell::webview::open` takes.
-///
-/// A one-for-one field mapping, kept as an explicit function rather than
-/// inlined at the one call site that needs it (see [`set_presenter`]'s doc)
-/// so that call site is a conversion plus an `open()` call and nothing more.
-/// `roblox_session_cookie` is threaded through rather than looked up here,
-/// because [`roblox_session_cookie`] and this conversion have different
-/// callers in mind — a presenter fetches the cookie itself, on whatever
-/// thread it decided was safe to do a Secret Service round trip on, and
-/// passes the result in.
-#[cfg(feature = "webview")]
-pub fn to_shell_request(
-    request: &OpenWindowRequest,
-    roblox_session_cookie: Option<String>,
-) -> cordial_shell::webview::WindowRequest {
-    cordial_shell::webview::WindowRequest {
-        url: request.url.clone(),
-        title: request.title.clone(),
-        hide_header: request.hide_header,
-        show_domain_as_title: request.show_domain_as_title,
-        back_button_visible: request.back_button_visible,
-        roblox_session_cookie,
-        // Same string `setWebviewUserAgent` gives the engine (see
-        // `load.rs`'s call, wired beside the other `NativeGLInterface`
-        // natives) -- one source of truth in `user_agent()` above, so the
-        // view and the engine cannot disagree about what this client claims
-        // to be. `None` here means `cordial_shell::webview::open` leaves
-        // WebKitGTK's own default in place rather than fabricating a string;
-        // see that module for why a mismatch is worse than a fallback.
-        user_agent: user_agent(),
-    }
 }
 
 #[cfg(test)]

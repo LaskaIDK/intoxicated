@@ -117,7 +117,7 @@ body:
 
         ### Reading the binary
 
-        Symbol tables, `DT_NEEDED`, call order, and argument shapes — including method prototypes declared in the dex, which is what `tools/dex_method.py` reads — are all fair game and are how most of this gets solved. Transcribing how Roblox *implements* something is not, and nothing from a decompiler belongs in this repository. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+        Symbol tables, `DT_NEEDED`, call order, and argument shapes (including method prototypes declared in the dex) are all fair game and are how most of this gets solved. Transcribing how Roblox *implements* something is not, and nothing from a decompiler belongs in this repository. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
   - type: dropdown
     id: confidence

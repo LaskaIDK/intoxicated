@@ -333,7 +333,6 @@ dependencies = [
  "cordial-shell",
  "cordial-update",
  "gtk4",
- "libadwaita",
  "libmimalloc-sys",
  "serde_json",
  "ureq",
@@ -348,7 +347,6 @@ dependencies = [
  "cordial-linker-sys",
  "cordial-plugins",
  "cordial-update",
- "gdk4-wayland",
  "gtk4",
  "libadwaita",
  "libc",
@@ -765,30 +763,6 @@ dependencies = [
  "libc",
  "pango-sys",
  "pkg-config",
- "system-deps",
-]
-
-[[package]]
-name = "gdk4-wayland"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32d95828dadc0357dee236cc6a5712808bd894d3217159982592ce24f2b8aaf7"
-dependencies = [
- "gdk4",
- "gdk4-wayland-sys",
- "gio",
- "glib",
- "libc",
-]
-
-[[package]]
-name = "gdk4-wayland-sys"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "653cafb8715f2ac1c56edaf8060d9360ae3acbe3c6fb61b676a2917d42b668cf"
-dependencies = [
- "glib-sys",
- "libc",
  "system-deps",
 ]
 

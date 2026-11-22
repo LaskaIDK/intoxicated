@@ -148,6 +148,8 @@ The ETC2 decode runs across several cores: a deploy in Frontlines that used to
 drop to 1-2 fps while new textures streamed in now holds frame intervals under
 14 ms, and the full 48 MB map load decodes in about 50 ms behind the loading
 screen. `intoxicated <placeId>` joins the place directly.
+Game audio goes straight to OSS with about 10 ms of device latency, so it works
+without PulseAudio and sounds land in time with what is on screen.
 
 Known problems:
 

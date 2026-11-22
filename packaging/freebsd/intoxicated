@@ -1,5 +1,5 @@
 #!/bin/sh
-# Intoxicated — native FreeBSD Roblox client, based on cordial.
+# Intoxicated: native FreeBSD Roblox client, based on cordial.
 # Usage:
 #   intoxicated                      # launch to the home page
 #   intoxicated 189707               # join a place by id

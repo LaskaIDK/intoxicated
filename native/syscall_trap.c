@@ -2,7 +2,7 @@
 //
 // Roblox's Android anti-cheat (Hyperion) does not reach the kernel only through
 // libc: `libroblox.so` carries raw `syscall` (0f 05) instructions in its own
-// .text — 40 of them in 2.738.0.1397, 16 in 2.748.1527. Seven sit in the engine's
+// .text: 40 of them in 2.738.0.1397, 16 in 2.748.1527. Seven sit in the engine's
 // `initializeNativeCode` (a plain `mov $0xba,%eax; syscall` = gettid); the rest
 // (33, then nine) are an obfuscated gateway that loads the syscall number from a computed
 // stack slot (`movq -0xe18(%rbp),%rax; syscall`, wrapped in movabs/xor/imul/rol)

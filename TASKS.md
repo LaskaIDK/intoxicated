@@ -44,7 +44,7 @@ pinned by tag.
 
 ## Tier 1 — no code, testable immediately
 
-### T1. `FStringGraphicsTextureManager2DenyPattern2 = ".*"` — REVERTED, do not reapply
+### T1. `FStringGraphicsTextureManager2DenyPattern2 = ".*"`: REVERTED, do not reapply
 
 **Corrected:** this shipped as a default and was pulled. Denying every pattern
 drops the engine from TextureManager 2 to the legacy TM1 path (`[FLog::Graphics]

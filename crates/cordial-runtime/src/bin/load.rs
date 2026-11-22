@@ -732,16 +732,10 @@ fn wire_refresh_rate(lib: linker::Library) {
 /// Tell the engine about the battery, and keep it told.
 ///
 /// `NativeGLInterface.reportBatteryStateChanged`/`reportBatteryStatus` are
-/// exported by every build this project has looked at and neither had ever
-/// been called — see `cordial_runtime::battery` for the sysfs read and for
-/// where the two-int call's argument meaning came from (settled that the two
-/// things travel together and roughly how often; `INFERRED` on which int is
-/// which and their exact numbering).
-///
-/// Reads `/sys/class/power_supply` once, at startup. A fifteen-second re-poll
-/// used to be scheduled on GLib's main context, which nothing in this process
-/// ever iterated, so it never fired; it went with GLib rather than being
-/// rebuilt on a timer of its own.
+/// exported by every build this project has looked at. What they are told
+/// comes from FreeBSD's ACPI sysctls; see `cordial_runtime::power` for the
+/// mapping, for what a desktop reports, and for the re-reading that runs
+/// (from the looper) only on a machine with a battery or an AC adapter.
 fn wire_battery_reporting(lib: linker::Library) {
     let state_changed_native =
         lib.symbol("Java_com_roblox_engine_jni_NativeGLInterface_reportBatteryStateChanged");
@@ -755,60 +749,8 @@ fn wire_battery_reporting(lib: linker::Library) {
         "  battery: reportBatteryStatus {}",
         if status_native.is_some() { "resolved" } else { "NOT exported" }
     );
-    let (Some(state_changed_native), Some(status_native)) = (state_changed_native, status_native)
-    else {
-        return;
-    };
-
-    let power_supply_dir = std::path::PathBuf::from("/sys/class/power_supply");
-
-    {
-        let reading = cordial_runtime::battery::scan(&power_supply_dir);
-        {
-            match cordial_runtime::battery::state_changed_args(&reading) {
-                Some((status, plugged)) => {
-                    match linker::game_activity::report_battery_state_changed(
-                        state_changed_native,
-                        status,
-                        plugged,
-                    ) {
-                        Ok(()) => {
-                            println!("  battery: reportBatteryStateChanged({status}, {plugged})")
-                        }
-                        Err(e) => println!("  battery: reportBatteryStateChanged failed: {e}"),
-                    }
-                }
-                // No battery present — see `battery::state_changed_args`'s own
-                // doc for why that skips the call rather than inventing a
-                // reading for a battery that does not exist.
-                None => println!(
-                    "  battery: no present battery; reportBatteryStateChanged skipped"
-                ),
-            }
-
-            let b = reading.battery.as_ref();
-            let fields = linker::game_activity::BatteryStatusFields {
-                present: b.map(|b| b.present),
-                percentage: b.and_then(|b| b.percentage).map(|p| p as i32),
-                status: b.map(|b| b.status),
-                health: b.and_then(|b| b.health),
-                voltage_mv: b.and_then(|b| b.voltage_mv),
-                current_now_ua: b.and_then(|b| b.current_now_ua),
-                current_avg_ua: b.and_then(|b| b.current_avg_ua),
-                charge_counter_uah: b.and_then(|b| b.charge_counter_uah),
-                power_now_uw: b.and_then(|b| b.power_now_uw),
-                technology: b.and_then(|b| b.technology.clone()),
-                // The DTO field is `Float`, not `Integer` — a real degree
-                // value, not Android's own tenths-of-a-degree convention. See
-                // `native/battery.cpp`'s `CordialBatteryStatus` doc.
-                temperature_c: b.and_then(|b| b.temperature_tenths_c).map(|t| t as f32 / 10.0),
-                plugged: reading.plugged,
-            };
-            match linker::game_activity::report_battery_status(status_native, &fields) {
-                Ok(()) => println!("  battery: reportBatteryStatus {fields:?}"),
-                Err(e) => println!("  battery: reportBatteryStatus failed: {e}"),
-            }
-        }
+    if let (Some(state_changed_native), Some(status_native)) = (state_changed_native, status_native) {
+        cordial_runtime::power::start(state_changed_native, status_native);
     }
 }
 
@@ -2211,11 +2153,9 @@ fn main() -> ExitCode {
                                         // does and does not establish.
                                         wire_refresh_rate(lib);
 
-                                        // The battery, once, alongside the
-                                        // display facts just wired above --
-                                        // see `wire_battery_reporting` for
-                                        // what this does and does not
-                                        // establish about it mattering.
+                                        // The battery, alongside the display
+                                        // facts just wired above; see
+                                        // `wire_battery_reporting`.
                                         wire_battery_reporting(lib);
 
                                         // The content store, after the

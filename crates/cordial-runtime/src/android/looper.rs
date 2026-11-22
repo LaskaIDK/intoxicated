@@ -1409,6 +1409,12 @@ pub fn pump(duration: std::time::Duration, game_activity_handle: Option<i64>) {
         // which is every ordinary launch.
         crate::deeplink::tick();
 
+        // A changed battery or AC reading, read on its own thread and handed
+        // over here so the engine's natives are called from this thread like
+        // the rest. One relaxed load when nothing changed, which on a desktop
+        // is always; see `power::tick`.
+        crate::power::tick();
+
         // Text the engine asked to have put on the clipboard, for the third
         // time the same reason: the engine publishes on whichever thread the
         // copy happened on, and GDK may only be touched from the thread that

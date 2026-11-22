@@ -1479,12 +1479,9 @@ namespace cordial {
 void register_platform_classes(jnivm::ENV* env);
 }
 
-// Defined in battery.cpp. Separate because its header comment has to carry
-// where `BatteryStatus`'s field names came from (`tools/dex_fields.py`, a
-// declaration-only reader this task added alongside `dex_method.py`) and what
-// is and is not confirmed about them without a live run to watch, neither of
-// which belongs buried in this file's preamble.
-namespace cordial {
+// Defined in battery_status.cpp, with the native side of the battery report
+// it serves: `BatteryStatus` and the four box classes its fields need.
+namespace intoxicated {
 void register_battery_classes(jnivm::ENV* env);
 }
 
@@ -1995,7 +1992,7 @@ extern "C" void cordial_register_android_classes(void* env_ptr) {
     cordial::register_permission_checks(env);
     cordial::register_local_storage_classes(env);
     cordial::register_platform_classes(env);
-    cordial::register_battery_classes(env);
+    intoxicated::register_battery_classes(env);
     if (getenv("CORDIAL_JNI_TRACE")) {
         fprintf(stderr, "[classes] Cordial's Java side registered\n");
     }

@@ -18,7 +18,6 @@ pub fn window_title(backend: &str) -> String {
 
 pub mod account;
 pub mod android;
-pub mod battery;
 pub mod cookie_jar;
 pub mod deeplink;
 pub mod desktop;
@@ -30,6 +29,7 @@ pub mod flag_layers;
 pub mod graphics;
 pub mod linking;
 pub mod net;
+pub mod power;
 pub mod profile;
 pub mod profile_lock;
 pub mod roblox_settings;

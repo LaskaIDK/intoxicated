@@ -431,7 +431,7 @@ extern "C" {
         err_len: usize,
     ) -> c_int;
 
-    // battery.cpp: the two battery reports.
+    // battery_status.cpp: the two battery reports.
     pub fn cordial_report_battery_state_changed(
         native: *mut c_void,
         status: c_int,

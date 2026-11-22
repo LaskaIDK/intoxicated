@@ -370,10 +370,8 @@ pub fn get_instance_proc_addr_symbol() -> Option<*mut c_void> {
 /// Recorded here rather than in `vk_create_instance` because this function
 /// sees it on every later lookup and the creation path has several returns;
 /// one store on a hot-ish path is cheaper than another way to miss it. The
-/// capture in `take_capture` needs `vkGetPhysicalDeviceMemoryProperties`,
-/// which a null instance does not resolve -- that mistake cost a run whose log
-/// said only "driver has no vkGetPhysicalDeviceMemoryProperties", which is
-/// true of every driver when you ask without an instance.
+/// screenshot in `frame_capture` needs `vkGetPhysicalDeviceMemoryProperties`,
+/// which a null instance does not resolve.
 static INSTANCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -471,6 +469,15 @@ extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_ch
             );
             vk_get_physical_device_surface_present_modes_khr as *const () as *mut c_void
         }
+        // Device-level commands the screenshot needs to see, answered here as
+        // well as in the device getter for the reason `vkCreateSwapchainKHR`
+        // is. See [`capture_hook`].
+        b"vkDestroyDevice" | b"vkDestroySwapchainKHR" | b"vkGetDeviceQueue" | b"vkGetDeviceQueue2" => {
+            // SAFETY: the host getter, called with the engine's own arguments.
+            let p = unsafe { (h.get_instance_proc_addr)(instance, name) };
+            let next = super::vulkan_etc::instance_hook(instance, bytes, p).unwrap_or(p);
+            capture_hook(bytes, next)
+        }
         // Every other name — `vkCreateDevice`, every `vkCmd*`, everything a real
         // `VkInstance` answers for once one exists — is exactly what the host
         // loader would give a native Linux Vulkan app. Forwarding unconditionally
@@ -541,10 +548,113 @@ extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) 
                 .store(host(device, name) as usize, std::sync::atomic::Ordering::Relaxed);
             vk_acquire_next_image_khr as *const () as *mut c_void
         }
+        bytes @ (b"vkDestroyDevice" | b"vkDestroySwapchainKHR" | b"vkGetDeviceQueue" | b"vkGetDeviceQueue2") => {
+            let p = host(device, name);
+            let next = super::vulkan_etc::device_hook(device, bytes, p).unwrap_or(p);
+            capture_hook(bytes, next)
+        }
         bytes => {
             let p = host(device, name);
             super::vulkan_etc::device_hook(device, bytes, p).unwrap_or(p)
         }
+    }
+}
+
+/// A device-level command from the host's `vkGetDeviceProcAddr`, for the
+/// screenshot's own calls. Null when the getter was never resolved or the
+/// driver lacks the command.
+pub(super) fn host_device_proc(device: *mut c_void, name: &CStr) -> *mut c_void {
+    let mut f = HOST_GET_DEVICE_PROC_ADDR.load(std::sync::atomic::Ordering::Relaxed);
+    if f == 0 {
+        f = host_instance_proc(c"vkGetDeviceProcAddr") as usize;
+    }
+    if f == 0 || device.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the host's `vkGetDeviceProcAddr`, with a NUL-terminated name.
+    let host: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void = unsafe { std::mem::transmute(f) };
+    host(device, name.as_ptr())
+}
+
+// ------------------------------------------------------ screenshot hooks
+//
+// Four device-level commands are interposed for `frame_capture` and nothing
+// else: queue lookups, so a capture's command pool is made for the family of
+// the queue that presents, and the two destructions, which have to wait for a
+// copy still reading the image and destroy what the capture owns before the
+// device goes. Each records and forwards; none changes an argument.
+// `vkDestroyDevice` forwards to whatever the getter would otherwise have
+// handed out, which is `vulkan_etc`'s hook on a GPU whose ETC2 is emulated.
+
+static NEXT_DESTROY_DEVICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOST_DESTROY_SWAPCHAIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOST_GET_DEVICE_QUEUE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOST_GET_DEVICE_QUEUE2: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Our entry point for one of the four names, with `next` recorded as what it
+/// forwards to. A command the driver lacks stays missing.
+fn capture_hook(name: &[u8], next: *mut c_void) -> *mut c_void {
+    if next.is_null() {
+        return next;
+    }
+    let (slot, ours) = match name {
+        b"vkDestroyDevice" => (&NEXT_DESTROY_DEVICE, vk_destroy_device as *const ()),
+        b"vkDestroySwapchainKHR" => (&HOST_DESTROY_SWAPCHAIN, vk_destroy_swapchain_khr as *const ()),
+        b"vkGetDeviceQueue" => (&HOST_GET_DEVICE_QUEUE, vk_get_device_queue as *const ()),
+        b"vkGetDeviceQueue2" => (&HOST_GET_DEVICE_QUEUE2, vk_get_device_queue2 as *const ()),
+        _ => return next,
+    };
+    slot.store(next as usize, std::sync::atomic::Ordering::Relaxed);
+    ours as *mut c_void
+}
+
+extern "C" fn vk_destroy_device(device: *mut c_void, allocator: *const c_void) {
+    super::frame_capture::device_destroying(device);
+    let f = NEXT_DESTROY_DEVICE.load(std::sync::atomic::Ordering::Relaxed);
+    if f != 0 {
+        // SAFETY: the host's (or `vulkan_etc`'s) `vkDestroyDevice`.
+        let f: extern "C" fn(*mut c_void, *const c_void) = unsafe { std::mem::transmute(f) };
+        f(device, allocator);
+    }
+}
+
+extern "C" fn vk_destroy_swapchain_khr(device: *mut c_void, swapchain: u64, allocator: *const c_void) {
+    super::frame_capture::swapchain_destroying(device, swapchain);
+    let f = HOST_DESTROY_SWAPCHAIN.load(std::sync::atomic::Ordering::Relaxed);
+    if f != 0 {
+        // SAFETY: the host's `vkDestroySwapchainKHR`.
+        let f: extern "C" fn(*mut c_void, u64, *const c_void) = unsafe { std::mem::transmute(f) };
+        f(device, swapchain, allocator);
+    }
+}
+
+extern "C" fn vk_get_device_queue(device: *mut c_void, family: u32, index: u32, queue: *mut *mut c_void) {
+    let f = HOST_GET_DEVICE_QUEUE.load(std::sync::atomic::Ordering::Relaxed);
+    if f == 0 {
+        return;
+    }
+    // SAFETY: the host's `vkGetDeviceQueue`, with the engine's arguments.
+    let f: extern "C" fn(*mut c_void, u32, u32, *mut *mut c_void) = unsafe { std::mem::transmute(f) };
+    f(device, family, index, queue);
+    if !queue.is_null() {
+        // SAFETY: the driver has just written the handle.
+        super::frame_capture::queue_obtained(device, family, unsafe { *queue });
+    }
+}
+
+extern "C" fn vk_get_device_queue2(device: *mut c_void, info: *const c_void, queue: *mut *mut c_void) {
+    let f = HOST_GET_DEVICE_QUEUE2.load(std::sync::atomic::Ordering::Relaxed);
+    if f == 0 {
+        return;
+    }
+    // SAFETY: the host's `vkGetDeviceQueue2`, with the engine's arguments.
+    let f: extern "C" fn(*mut c_void, *const c_void, *mut *mut c_void) = unsafe { std::mem::transmute(f) };
+    f(device, info, queue);
+    if !queue.is_null() && !info.is_null() {
+        // SAFETY: `queueFamilyIndex` is 20 bytes into `VkDeviceQueueInfo2`,
+        // and the driver has just written the handle.
+        let family = unsafe { std::ptr::read_unaligned((info as *const u8).add(20) as *const u32) };
+        super::frame_capture::queue_obtained(device, family, unsafe { *queue });
     }
 }
 
@@ -637,105 +747,26 @@ extern "C" fn vk_queue_present_khr(queue: *mut c_void, info: *const c_void) -> i
     if f == 0 {
         return 0;
     }
-    // A capture, if one was asked for, before the frame goes anywhere.
+    // SAFETY: resolved from the host loader for exactly this name.
+    let f: extern "C" fn(*mut c_void, *const c_void) -> i32 = unsafe { std::mem::transmute(f) };
+    // A screenshot, if one was asked for, before the frame goes anywhere.
     //
     // Here rather than after the present because this is the only moment the
     // image is both complete and in a layout the copy can name: the engine has
     // finished rendering it and left it in `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR`.
     // Once the present has been forwarded the image belongs to the driver and
-    // reading it is a race.
-    if super::capture::pending() {
-        take_capture(queue, info);
-    }
-    // SAFETY: resolved from the host loader for exactly this name.
-    let f: extern "C" fn(*mut c_void, *const c_void) -> i32 = unsafe { std::mem::transmute(f) };
-    let rc = f(queue, info);
+    // reading it is a race. `frame_capture::present` submits the copy and
+    // forwards the present itself, with its wait list swapped for the copy's
+    // semaphore; on every other frame this is one atomic load.
+    let rc = if super::frame_capture::pending() {
+        super::frame_capture::present(queue, info, |i| f(queue, i))
+    } else {
+        f(queue, info)
+    };
     if rc != VK_SUCCESS {
         report_present_result(rc);
     }
     rc
-}
-
-/// Pull the image index out of `VkPresentInfoKHR` and hand the copy off.
-///
-/// `pImageIndices` sits 48 bytes in, by the specification's C layout, after
-/// `sType`, `pNext`, the wait-semaphore pair and the swapchain pair. Read
-/// unaligned because nothing guarantees the caller's struct alignment matches
-/// ours, and a misaligned read is undefined behaviour rather than a slow one.
-fn take_capture(queue: *mut c_void, info: *const c_void) {
-    if info.is_null() {
-        return;
-    }
-    // SAFETY: the caller passes a valid `VkPresentInfoKHR`; only the image
-    // index array is read, and only its first element, which the count above
-    // it guarantees exists for any present that names a swapchain.
-    // Take BOTH the swapchain and the image index from the present itself.
-    //
-    // The first version took only the index here and used the swapchain
-    // recorded at creation time, which is wrong whenever the engine presents on
-    // anything other than the most recently created one -- after a recreate, or
-    // with more than one alive. The image then came from a swapchain that had
-    // been created and never drawn into, so every capture was the clear colour:
-    // a uniform field, identical to six decimal places between runs that looked
-    // nothing alike on screen. That was very nearly written up as "Roblox
-    // presents blank frames".
-    //
-    // `pSwapchains` is at offset 40 and `pImageIndices` at 48, by the
-    // specification's C layout: sType, pNext, the wait-semaphore pair, then the
-    // swapchain count and array, then the indices. Read unaligned because
-    // nothing guarantees the caller's struct shares our alignment.
-    let (swapchain, image_index) = unsafe {
-        let base = info as *const u8;
-        let count = std::ptr::read_unaligned(base.add(32) as *const u32);
-        let chains = std::ptr::read_unaligned(base.add(40) as *const *const u64);
-        let indices = std::ptr::read_unaligned(base.add(48) as *const *const u32);
-        if count == 0 || chains.is_null() || indices.is_null() {
-            return;
-        }
-        (std::ptr::read_unaligned(chains), std::ptr::read_unaligned(indices))
-    };
-    let Some(h) = host() else { return };
-    let gdpa = HOST_GET_DEVICE_PROC_ADDR.load(std::sync::atomic::Ordering::Relaxed);
-    if gdpa == 0 {
-        println!("[android] vulkan: capture needs vkGetDeviceProcAddr and it was never resolved");
-        return;
-    }
-    let phys = PHYSICAL_DEVICE.load(std::sync::atomic::Ordering::Relaxed) as *mut c_void;
-    if phys.is_null() {
-        println!("[android] vulkan: capture needs the physical device and vkCreateDevice never ran");
-        return;
-    }
-    let name = c"vkGetPhysicalDeviceMemoryProperties";
-    let inst = INSTANCE.load(std::sync::atomic::Ordering::Relaxed) as *mut c_void;
-    // SAFETY: the instance getter is the host's, called with the engine's own
-    // instance, for a core instance-level command.
-    let gpdmp = unsafe { (h.get_instance_proc_addr)(inst, name.as_ptr()) };
-    if gpdmp.is_null() {
-        // Once. This runs inside a present, so a per-frame complaint would
-        // bury the run at sixty lines a second -- which is exactly what the
-        // first version of this did.
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[android] vulkan: no vkGetPhysicalDeviceMemoryProperties, so no capture");
-        }
-        super::capture::abandon("vkGetPhysicalDeviceMemoryProperties is unavailable");
-        return;
-    }
-    // SAFETY: both were resolved from the loader for exactly these names, and
-    // are called with the signatures the specification gives them.
-    unsafe {
-        super::capture::capture(
-            queue as u64,
-            swapchain,
-            image_index,
-            std::mem::transmute::<usize, extern "C" fn(u64, *const c_char) -> *mut c_void>(gdpa),
-            std::mem::transmute::<
-                *mut c_void,
-                extern "C" fn(*mut c_void, *mut super::capture::PhysicalDeviceMemoryProperties),
-            >(gpdmp),
-            phys,
-        );
-    }
 }
 
 /// Ask for the next presented frame to be written to `path`, and wait for it.
@@ -744,22 +775,16 @@ fn take_capture(queue: *mut c_void, info: *const c_void) {
 /// harness that wants the file to exist by the time it is told `ok`. The bound
 /// matters more than the wait: a client whose engine has stopped presenting --
 /// which is the exact failure this whole surface was built to investigate --
-/// would otherwise hang the harness that came to look at it.
+/// would otherwise hang the harness that came to look at it. See
+/// `frame_capture::request` for the bounds and what each thread does.
 pub fn request_capture(path: &str) -> Result<String, String> {
-    super::capture::request(path);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline {
-        if let Some(r) = super::capture::take_result() {
-            return r;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    Err("no frame was presented within three seconds (the engine may be wedged)".into())
+    super::frame_capture::request(path)
 }
 
-/// The extent of the most recent swapchain, for callers reporting state.
+/// The extent of the most recently created swapchain, for callers reporting
+/// state; `(0, 0)` before the first.
 pub fn last_extent() -> (u32, u32) {
-    super::capture::extent()
+    super::frame_capture::extent()
 }
 
 /// Say when a present came back as anything other than `VK_SUCCESS`, at the
@@ -862,12 +887,13 @@ extern "C" fn vk_create_device(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     PHYSICAL_DEVICE.store(physical_device as usize, std::sync::atomic::Ordering::Relaxed);
-    // The queue family the engine asked for, read out of its own
-    // `VkDeviceCreateInfo`. A capture needs a command pool, a command pool is
-    // per family, and assuming family zero would be a guess that happens to be
-    // right on this driver and wrong on the next one. Offsets are the
-    // specification's C layout: `queueCreateInfoCount` at 20, the array
-    // pointer at 24, and `queueFamilyIndex` 20 bytes into the first element.
+    // The first queue family the engine asked for, read out of its own
+    // `VkDeviceCreateInfo`: a screenshot's command pool is per family, and
+    // this is its guess until a queue lookup or a present says which family
+    // presents. Offsets are the specification's C layout:
+    // `queueCreateInfoCount` at 20, the array pointer at 24, and
+    // `queueFamilyIndex` 20 bytes into the first element.
+    let mut first_family = None;
     if !create_info.is_null() {
         // SAFETY: the caller passes a valid `VkDeviceCreateInfo`, and only the
         // two documented fields are read.
@@ -876,8 +902,7 @@ extern "C" fn vk_create_device(
             let count = std::ptr::read_unaligned(base.add(20) as *const u32);
             let infos = std::ptr::read_unaligned(base.add(24) as *const *const u8);
             if count > 0 && !infos.is_null() {
-                let family = std::ptr::read_unaligned(infos.add(20) as *const u32);
-                super::capture::QUEUE_FAMILY.store(family as u64, std::sync::atomic::Ordering::Relaxed);
+                first_family = Some(std::ptr::read_unaligned(infos.add(20) as *const u32));
             }
         }
     }
@@ -896,7 +921,9 @@ extern "C" fn vk_create_device(
     drop(stripped);
     if rc == VK_SUCCESS && !device_out.is_null() {
         // SAFETY: success means the driver wrote the handle.
-        super::vulkan_etc::device_created(physical_device, unsafe { *device_out });
+        let device = unsafe { *device_out };
+        super::vulkan_etc::device_created(physical_device, device);
+        super::frame_capture::device_created(physical_device, device, first_family);
     }
     rc
 }
@@ -1302,6 +1329,11 @@ fn supported_present_modes(surface: u64) -> Option<Vec<i32>> {
 /// `None` on the same terms as [`supported_present_modes`]: the question could
 /// not be asked, so the caller changes nothing rather than guessing.
 fn surface_image_count_limits(surface: u64) -> Option<(u32, u32)> {
+    surface_capabilities(surface).map(|caps| (caps.min_image_count, caps.max_image_count))
+}
+
+/// The surface's capabilities, or `None` when they could not be asked for.
+fn surface_capabilities(surface: u64) -> Option<VkSurfaceCapabilitiesKHR> {
     let h = host()?;
     let instance = HOST_INSTANCE.load(std::sync::atomic::Ordering::Relaxed);
     let physical_device = PHYSICAL_DEVICE.load(std::sync::atomic::Ordering::Relaxed);
@@ -1337,7 +1369,7 @@ fn surface_image_count_limits(surface: u64) -> Option<(u32, u32)> {
     if f(physical_device as *mut c_void, surface, &mut caps) != VK_SUCCESS {
         return None;
     }
-    Some((caps.min_image_count, caps.max_image_count))
+    Some(caps)
 }
 
 static HOST_CREATE_SWAPCHAIN: std::sync::atomic::AtomicUsize =
@@ -1390,22 +1422,62 @@ extern "C" fn vk_create_swapchain_khr(
         unsafe { std::arch::asm!("mov {}, [rbp+8]", out(reg) ra, options(nostack, preserves_flags)); }
         eprintln!("[swc-caller] vkCreateSwapchainKHR called from return-address {ra:#x}");
     }
+    // A devctl screenshot copies out of the swapchain image, and
+    // `vkCmdCopyImageToBuffer` needs `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` on it.
+    // Whether the engine asks for it is not known, so it is added, but only
+    // when dev control is on (the only way to ask for a screenshot) and the
+    // surface supports it. Every other field is the engine's.
+    let widened = with_transfer_src(create_info);
+    let create_info = widened.as_ref().map_or(create_info, |w| w as *const VkSwapchainCreateInfoKHR);
     let rc = vk_create_swapchain_inner(device, create_info, allocator, swapchain_out);
     if rc == VK_SUCCESS && !create_info.is_null() && !swapchain_out.is_null() {
-        // SAFETY: both pointers are the caller's, checked for null, and the
-        // driver has just reported success so `swapchain_out` is written.
+        // SAFETY: both pointers are the caller's (or our copy of the caller's
+        // struct), checked for null, and the driver has just reported success
+        // so `swapchain_out` is written.
         unsafe {
             let info = &*create_info;
-            super::capture::DEVICE.store(device as usize, std::sync::atomic::Ordering::Relaxed);
-            super::capture::note_swapchain(
+            super::frame_capture::swapchain_created(
+                device,
                 *swapchain_out,
                 info.image_extent.width,
                 info.image_extent.height,
-                info.image_format as u32,
+                info.image_format,
             );
         }
     }
     rc
+}
+
+/// `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`.
+const IMAGE_USAGE_TRANSFER_SRC: u32 = 0x1;
+
+/// The engine's swapchain create info with `TRANSFER_SRC` added to its image
+/// usage, or `None` to pass the engine's own through. See the caller.
+fn with_transfer_src(create_info: *const VkSwapchainCreateInfoKHR) -> Option<VkSwapchainCreateInfoKHR> {
+    // SAFETY: the caller's own struct; a null one is forwarded untouched.
+    let info = unsafe { create_info.as_ref() }?;
+    if info.image_usage & IMAGE_USAGE_TRANSFER_SRC != 0 || !crate::devctl::enabled() {
+        return None;
+    }
+    match surface_capabilities(info.surface) {
+        Some(caps) if caps.supported_usage_flags & IMAGE_USAGE_TRANSFER_SRC != 0 => {
+            println!(
+                "[android] vulkan: swapchain imageUsage 0x{:x} -> 0x{:x} (TRANSFER_SRC, for devctl screenshot)",
+                info.image_usage,
+                info.image_usage | IMAGE_USAGE_TRANSFER_SRC
+            );
+            Some(VkSwapchainCreateInfoKHR { image_usage: info.image_usage | IMAGE_USAGE_TRANSFER_SRC, ..*info })
+        }
+        Some(_) => {
+            println!(
+                "[android] vulkan: swapchain imageUsage 0x{:x}; the surface does not offer TRANSFER_SRC, so a \
+                 devctl screenshot copies from an image not created for it",
+                info.image_usage
+            );
+            None
+        }
+        None => None,
+    }
 }
 
 extern "C" fn vk_create_swapchain_inner(

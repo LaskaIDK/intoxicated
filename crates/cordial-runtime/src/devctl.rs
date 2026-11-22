@@ -288,7 +288,7 @@ fn handle(line: &str) -> String {
             }
             _ => "err scroll <x> <y> <detents>".into(),
         },
-        // The capture the compositor would not give us. See `vulkan::capture`.
+        // The capture the compositor would not give us. See `android::frame_capture`.
         "screenshot" => match it.next() {
             Some(path) => match crate::android::vulkan::request_capture(path) {
                 Ok(desc) => format!("ok {desc}"),

@@ -1,4 +1,4 @@
-//! The two battery reports (`native/battery.cpp`).
+//! The two battery reports (`native/battery_status.cpp`).
 
 use std::ffi::{c_char, c_int, c_void, CString};
 
@@ -33,7 +33,7 @@ pub struct BatteryStatusFields {
     pub plugged: Option<i32>,
 }
 
-/// `CordialBatteryStatus` as the C side declares it: a has-flag before every
+/// `IntoxicatedBatteryWire` as the C side declares it: a has-flag before every
 /// value, 0 meaning absent. 104 bytes, 8-aligned because of `technology`.
 #[repr(C)]
 pub(crate) struct BatteryWire {

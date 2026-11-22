@@ -13,10 +13,10 @@
 //! load a shader or a font without them. See docs/design/path-to-a-frame.md.
 
 pub mod assets;
-pub mod capture;
 pub mod clipboard;
 pub mod config;
 pub mod etc2;
+pub mod frame_capture;
 pub mod frame_pacing;
 pub mod gl;
 pub mod glcount;

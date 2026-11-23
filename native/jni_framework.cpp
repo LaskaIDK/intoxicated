@@ -30,9 +30,9 @@
 #include <vector>
 
 // The other native modules' registrars, called from here in order.
-namespace cordial {
+namespace intoxicated::secure_values {
 void register_local_storage_classes(jnivm::ENV* env);
-} // namespace cordial
+} // namespace intoxicated::secure_values
 namespace intoxicated {
 void register_cookie_classes(jnivm::ENV* env);
 void register_platform_classes(jnivm::ENV* env);
@@ -725,7 +725,7 @@ void register_framework_classes(ENV* env) {
     register_fmod_classes(env);
     register_message_bus_classes(env);
     register_preferences_and_permissions(env);
-    cordial::register_local_storage_classes(env);
+    intoxicated::secure_values::register_local_storage_classes(env);
     intoxicated::register_platform_classes(env);
     register_battery_classes(env);
     check_object_binding(env, "the other modules' classes");

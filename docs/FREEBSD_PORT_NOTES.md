@@ -4,7 +4,7 @@ Engine base: **Roblox Android x86_64 `2.721.1108`** (current enough; internals s
 Host: FreeBSD 14.4-RELEASE, clang 19, RTX 4070 Ti (Vulkan 1.4 + GLES2 native), X11.
 
 ## What works (verified)
-- `cargo build -p cordial-runtime --release` → **native FreeBSD binary** `target/release/cordial-run`
+- `cargo build -p intoxicated-runtime --release` → **native FreeBSD binary** `target/release/intoxicated-run`
   (`ELF … for FreeBSD 14.4`, not linuxulator).
 - `--gl-probe`: **GLES2 live via NVIDIA** (`OpenGL ES 3.2 NVIDIA 580.142`), pixel readback OK.
 - Bionic linker **loads + relocates the 116MB `libroblox.so`** and runs its C++ static initializers.
@@ -14,7 +14,7 @@ Host: FreeBSD 14.4-RELEASE, clang 19, RTX 4070 Ti (Vulkan 1.4 + GLES2 native), X
 ```sh
 cd ~/intoxicated
 # raw APK objects (cordial uses its OWN bionic linker, wants unpatched libs):
-./target/release/cordial-run --lib-dir .roblox-libs/lib/x86_64 --gl-probe
+./target/release/intoxicated-run --lib-dir .roblox-libs/lib/x86_64 --gl-probe
 ```
 Crashes **SIGBUS** during static init.
 
@@ -1536,10 +1536,10 @@ is not a valid zip (Python's `zipfile` refuses it), so asset extraction fails
 and the engine throws `'<apk>' is not a directory`. The 2.721 universal APK in
 `~/Downloads` is intact. The bring-up bytes need the non-shipping feature:
 
-    cargo build --release -p cordial-runtime --bin cordial-run --features unsafe-experiments
+    cargo build --release -p intoxicated-runtime --bin intoxicated-run --features unsafe-experiments
     CORDIAL_SET_FLAGS_LOADED=1 CORDIAL_PROBE_STATE=1 CORDIAL_STATE_POLL_MS=5000 \
     CORDIAL_STARTUP_POLL_MS=6000 XDG_DATA_HOME=$HOME/.cache/cordial-agent-<yours> \
-    ./target/release/cordial-run --lib-dir .roblox-libs/lib/x86_64 \
+    ./target/release/intoxicated-run --lib-dir .roblox-libs/lib/x86_64 \
         --apk ~/Downloads/com.roblox.client_2.721*.apk --host-libc --game-activity --run 30
 
 Without the feature it stops at `Can't initialize the TaskScheduler before flags
@@ -1672,11 +1672,11 @@ was then kicked with **304** ("missing or corrupted files") **60.17 s after
 ### Recipe that works (2.738, no memory writes)
 
 ```sh
-cargo build --release -p cordial-runtime --bin cordial-run      # no unsafe-experiments
+cargo build --release -p intoxicated-runtime --bin intoxicated-run      # no unsafe-experiments
 CORDIAL_DEV_CONTROL=1 CORDIAL_EARLY_SETTINGS=1 \
 CORDIAL_SET_BASE_URL='https://www.roblox.com/,www.roblox.com' \
 CORDIAL_STARTUP_POLL_MS=6000 XDG_DATA_HOME=~/.cache/cordial-agent-<yours> \
-./target/release/cordial-run --lib-dir <2.738>/lib/x86_64 --apk <2.738>.apk \
+./target/release/intoxicated-run --lib-dir <2.738>/lib/x86_64 --apk <2.738>.apk \
     --host-libc --game-activity --run 1800
 ```
 
@@ -4033,12 +4033,12 @@ mocktail. CORDIAL_SYSCALL_TRAP=off is the control.
 ## Raw syscall sites are discovered, not tabled
 The site list in native/syscall_trap.c used to be a hardcoded table for one build, so
 every Roblox update silently broke the fix (`[rawsys] neutralised 0/40`, 304 back).
-Now crates/cordial-runtime/src/syscall_sites.rs finds the sites in the file at load:
+Now crates/intoxicated-runtime/src/syscall_sites.rs finds the sites in the file at load:
 it reads the ELF section headers, linear-sweeps every SHF_EXECINSTR section with the
 iced-x86 decoder and keeps each decoded SYSCALL (a byte scan for 0f 05 would also hit
 immediates and displacements). The list is cached per GNU build-id in
 $XDG_CACHE_HOME/intoxicated/syscall-sites/<build-id>.txt and passed to
-cordial_install_raw_syscall_trap(base, vaddrs, count), which still checks each site
+intoxicated_install_raw_syscall_trap(base, vaddrs, count), which still checks each site
 reads 0f 05 before patching. 2.748.1527: 16 sites, identical to llvm-objdump's; the
 scan takes about 0.3 s in release, a cache hit well under 1 ms. A failed discovery
 prints `[rawsys] WARNING ... anticheat kicks (304) likely` and the client still starts.

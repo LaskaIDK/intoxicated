@@ -12,7 +12,7 @@ use crate::call::{c_text, event_status, handle_status, status, with_message};
 use crate::ffi;
 
 /// One finger in a multi-touch event, laid out as the C side's
-/// `CordialTouchContact`: `id` is the Android pointer id, `x` and `y` are
+/// `IntoxicatedTouchContact`: `id` is the Android pointer id, `x` and `y` are
 /// window pixels.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +34,7 @@ pub struct TouchContact {
 /// hook is expected to deliver once.
 pub fn set_bootstrap(hook: Option<extern "C" fn()>) {
     // SAFETY: stores a function pointer with static lifetime.
-    unsafe { ffi::cordial_set_bootstrap(hook) }
+    unsafe { ffi::intoxicated_set_bootstrap(hook) }
 }
 
 /// `GameActivity.initializeNativeCode`, with fresh Activity, AssetManager and
@@ -44,7 +44,7 @@ pub fn initialize(native: *mut c_void, internal: &str, obb: &str, external: &str
     let (internal, obb, external) = (c_text(internal)?, c_text(obb)?, c_text(external)?);
     // SAFETY: the strings outlive the call; `native` is checked by the C side.
     let (handle, message) = with_message(|err, len| unsafe {
-        ffi::cordial_game_activity_init(native, internal.as_ptr(), obb.as_ptr(), external.as_ptr(), err, len)
+        ffi::intoxicated_game_activity_init(native, internal.as_ptr(), obb.as_ptr(), external.as_ptr(), err, len)
     });
     if handle != 0 {
         return Ok(handle);
@@ -63,7 +63,7 @@ pub fn initialize(native: *mut c_void, internal: &str, obb: &str, external: &str
 /// parts of it.
 pub fn start(handle: i64, width: i32, height: i32, format: i32) -> Result<(), String> {
     // SAFETY: plain values and the helper's buffer.
-    status(|err, len| unsafe { ffi::cordial_game_activity_start(handle, width, height, format, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_game_activity_start(handle, width, height, format, err, len) })
 }
 
 /// Calls one registered `(J)V` GameActivity native by name, such as
@@ -71,13 +71,15 @@ pub fn start(handle: i64, width: i32, height: i32, format: i32) -> Result<(), St
 pub fn lifecycle(handle: i64, native_name: &str) -> Result<Option<()>, String> {
     let name = c_text(native_name)?;
     // SAFETY: `name` outlives the call.
-    handle_status(|err, len| unsafe { ffi::cordial_game_activity_lifecycle(handle, name.as_ptr(), err, len) })
+    handle_status(|err, len| unsafe { ffi::intoxicated_game_activity_lifecycle(handle, name.as_ptr(), err, len) })
 }
 
 /// `onWindowFocusChangedNative`.
 pub fn window_focus(handle: i64, focused: bool) -> Result<Option<()>, String> {
     // SAFETY: plain values and the helper's buffer.
-    handle_status(|err, len| unsafe { ffi::cordial_game_activity_window_focus(handle, c_int::from(focused), err, len) })
+    handle_status(|err, len| unsafe {
+        ffi::intoxicated_game_activity_window_focus(handle, c_int::from(focused), err, len)
+    })
 }
 
 /// Surface changed and content rect again, after the host window resized.
@@ -85,13 +87,15 @@ pub fn window_focus(handle: i64, focused: bool) -> Result<Option<()>, String> {
 /// native it cannot find is a failure rather than `None`.
 pub fn surface_resized(handle: i64, format: i32, width: i32, height: i32) -> Result<(), String> {
     // SAFETY: plain values and the helper's buffer.
-    status(|err, len| unsafe { ffi::cordial_game_activity_surface_resized(handle, format, width, height, err, len) })
+    status(|err, len| unsafe {
+        ffi::intoxicated_game_activity_surface_resized(handle, format, width, height, err, len)
+    })
 }
 
 /// The repaint nudge, `onSurfaceRedrawNeededNative`.
 pub fn surface_redraw_needed(handle: i64) -> Result<Option<()>, String> {
     // SAFETY: plain values and the helper's buffer.
-    handle_status(|err, len| unsafe { ffi::cordial_game_activity_surface_redraw_needed(handle, err, len) })
+    handle_status(|err, len| unsafe { ffi::intoxicated_game_activity_surface_redraw_needed(handle, err, len) })
 }
 
 /// Builds the process's one `InputConnection` and hands it to the engine
@@ -99,7 +103,7 @@ pub fn surface_redraw_needed(handle: i64) -> Result<Option<()>, String> {
 /// `onCreateInputConnection`. Meant to be called once, early.
 pub fn set_input_connection(handle: i64) -> Result<Option<()>, String> {
     // SAFETY: plain values and the helper's buffer.
-    handle_status(|err, len| unsafe { ffi::cordial_game_activity_set_input_connection(handle, err, len) })
+    handle_status(|err, len| unsafe { ffi::intoxicated_game_activity_set_input_connection(handle, err, len) })
 }
 
 /// `onTextInputEventNative` with the field's whole contents and selection.
@@ -108,7 +112,7 @@ pub fn text_input(handle: i64, text: &str, sel_start: i32, sel_end: i32) -> Resu
     let text = c_text(text)?;
     // SAFETY: `text` outlives the call.
     status(|err, len| unsafe {
-        ffi::cordial_game_activity_text_input(handle, text.as_ptr(), sel_start, sel_end, err, len)
+        ffi::intoxicated_game_activity_text_input(handle, text.as_ptr(), sel_start, sel_end, err, len)
     })
 }
 
@@ -132,7 +136,7 @@ pub fn touch(
 ) -> Result<Option<bool>, String> {
     // SAFETY: plain values, a local flag and the helper's buffer.
     event_status(|consumed, err, len| unsafe {
-        ffi::cordial_game_activity_touch(
+        ffi::intoxicated_game_activity_touch(
             handle,
             action,
             x,
@@ -164,7 +168,7 @@ pub fn touch_multi(
     let count = c_int::try_from(contacts.len()).map_err(|_| format!("{} contacts is too many", contacts.len()))?;
     // SAFETY: `contacts` is `count` repr(C) elements that outlive the call.
     event_status(|consumed, err, len| unsafe {
-        ffi::cordial_game_activity_touch_multi(
+        ffi::intoxicated_game_activity_touch_multi(
             handle,
             action,
             contacts.as_ptr(),
@@ -189,7 +193,7 @@ pub fn scroll(
 ) -> Result<Option<bool>, String> {
     // SAFETY: plain values, a local flag and the helper's buffer.
     event_status(|consumed, err, len| unsafe {
-        ffi::cordial_game_activity_scroll(handle, x, y, hscroll, vscroll, event_time_ms, consumed, err, len)
+        ffi::intoxicated_game_activity_scroll(handle, x, y, hscroll, vscroll, event_time_ms, consumed, err, len)
     })
 }
 
@@ -208,7 +212,7 @@ pub fn key(
 ) -> Result<Option<bool>, String> {
     // SAFETY: plain values, a local flag and the helper's buffer.
     event_status(|consumed, err, len| unsafe {
-        ffi::cordial_game_activity_key(
+        ffi::intoxicated_game_activity_key(
             handle,
             c_int::from(down),
             key_code,

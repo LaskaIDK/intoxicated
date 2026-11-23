@@ -55,8 +55,8 @@ std::string replaced(std::string s, const std::string& from, const std::string& 
 }
 
 const std::string k_pascal =
-    "00200000-00243000 r--p 00000000 00:00 1234 /home/pascal/intoxicated/target/release/cordial-run\n"
-    "00243000-00500000 r-xp 00043000 00:00 1234 /home/pascal/intoxicated/target/release/cordial-run\n"
+    "00200000-00243000 r--p 00000000 00:00 1234 /home/pascal/intoxicated/target/release/intoxicated-run\n"
+    "00243000-00500000 r-xp 00043000 00:00 1234 /home/pascal/intoxicated/target/release/intoxicated-run\n"
     "800000000-800020000 r--p 00000000 00:00 77 /libexec/ld-elf.so.1\n"
     "800100000-800200000 r--p 00000000 00:00 78 /lib/libc.so.7\n"
     "800300000-800400000 r--p 00000000 00:00 79 /compat/linux/usr/lib64/libc.so.6\n"
@@ -95,11 +95,11 @@ void the_launcher_layout_is_unchanged() {
     // Nothing set from the command line: the fallback layout under HOME.
     expect(rewrite(k_pascal, make_sources("/home/pascal", "", "", "", false)) == k_expected,
            "fallback layout under /home/pascal differs from the literal rules");
-    // The same layout, named explicitly the way cordial-run names it.
+    // The same layout, named explicitly the way intoxicated-run names it.
     const Sources explicit_src = make_sources(
         "/home/pascal", "/home/pascal/.cache/intoxicated/apk/lib/x86_64",
         "/home/pascal/.cache/intoxicated/apk/candidate-0.apk",
-        "/home/pascal/intoxicated/target/release/cordial-run", false);
+        "/home/pascal/intoxicated/target/release/intoxicated-run", false);
     expect(rewrite(k_pascal, explicit_src) == k_expected,
            "explicit launcher layout differs from the literal rules");
 }
@@ -107,15 +107,15 @@ void the_launcher_layout_is_unchanged() {
 void another_user_gets_the_same_map() {
     const std::string alice =
         replaced(replaced(replaced(replaced(k_pascal,
-                                            "/home/pascal/intoxicated/target/release/cordial-run",
-                                            "/opt/intox/bin/cordial-run"),
+                                            "/home/pascal/intoxicated/target/release/intoxicated-run",
+                                            "/opt/intox/bin/intoxicated-run"),
                                    "/home/pascal/.cache/intoxicated/apk/lib/x86_64",
                                    "/home/alice/roblox/lib/x86_64"),
                           "/home/pascal/.cache/intoxicated/apk/candidate-0.apk",
                           "/home/alice/roblox/base.apk"),
                  "/home/pascal", "/home/alice");
     const Sources src = make_sources("/home/alice", "/home/alice/roblox/lib/x86_64",
-                                     "/home/alice/roblox/base.apk", "/opt/intox/bin/cordial-run",
+                                     "/home/alice/roblox/base.apk", "/opt/intox/bin/intoxicated-run",
                                      false);
     const std::string out = rewrite(alice, src);
     expect(out == k_expected, "another HOME, APK and executable did not produce the same map");

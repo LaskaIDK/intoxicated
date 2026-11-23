@@ -1,4 +1,4 @@
-// Standalone test of cordial's exact bionic-FUTEX -> FreeBSD _umtx_op mapping.
+// Standalone test of the runtime's exact bionic-FUTEX -> FreeBSD _umtx_op mapping.
 // Does WAKE_PRIVATE actually wake a WAIT_UINT_PRIVATE waiter? Timed and untimed.
 #include <stdio.h>
 #include <stdint.h>

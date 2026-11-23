@@ -30,7 +30,7 @@ through its own runtime: the AOSP bionic linker, a bionic-to-FreeBSD libc shim, 
 JNI VM (libjnivm) in place of Android's, and a framework layer that answers the
 engine's calls into Android.
 
-**It runs native, all the way down.** The `cordial-run` binary is a native
+**It runs native, all the way down.** The `intoxicated-run` binary is a native
 FreeBSD ELF, not a linuxulator program. The graphics go through native FreeBSD
 Vulkan or GLES2. The input goes through native X11. And `libroblox.so` itself, the
 Linux/Android engine, is loaded and executed by the AOSP bionic linker as
@@ -84,8 +84,8 @@ You also need a running X11 session. That is the whole list, no linuxulator.
 ```sh
 git clone https://github.com/neoppix/intoxicated ~/intoxicated
 cd ~/intoxicated
-cargo build -p cordial-runtime --release
-# produces target/release/cordial-run, a native FreeBSD binary
+cargo build -p intoxicated-runtime --release
+# produces target/release/intoxicated-run, a native FreeBSD binary
 ```
 
 **3. Install the launcher** (as root):
@@ -95,7 +95,11 @@ install -m 755 packaging/freebsd/intoxicated /usr/local/bin/intoxicated
 ```
 
 It expects the checkout at `~/intoxicated`; set `INTOXICATED_REPO` if yours is
-elsewhere.
+elsewhere. The client binary used to be `target/release/cordial-run`: this
+launcher starts a checkout's old binary, and says so, until a build adds
+`intoxicated-run`. A launcher installed from an earlier version looks only for
+`cordial-run`, which a build no longer updates, so install it again after
+updating.
 
 **4. Run:**
 
@@ -155,9 +159,10 @@ any more and it can be deleted.
 The engine looks for Android system fonts under `/system/fonts`; the client
 answers from `~/.cache/intoxicated/system`, a tree of links to the fonts in
 `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`. Earlier
-versions built it in `~/.cache/cordial/system`; the client moves it to the new
-place on its first run, and removes `~/.cache/cordial` if nothing else is left
-in it.
+versions built it in `~/.cache/cordial/system` and kept Roblox's client
+settings in `~/.cache/cordial/clientsettings.json`; the client moves each to
+`~/.cache/intoxicated` on its first run, only if the new one does not exist
+yet, and removes `~/.cache/cordial` if nothing else is left in it.
 
 The launcher also keeps two flags in your profile's `flags.json`, adding each
 only if it is missing so a value you set by hand wins:
@@ -167,18 +172,20 @@ only if it is missing so a value you set by hand wins:
 - `FIntRenderForceVideoMemorySize` raises the Android build's fixed 64 MB video
   memory budget to 1.5 GiB. `INTOXICATED_VIDEO_MEMORY=<bytes>` or `=off`.
 
-`target/release/cordial-run --help` lists the client's options and environment
-switches. Among them, `INTOXICATED_RESOLUTION=<w>x<h>` sets the render size
-(1280x720 by default; a fullscreen monitor overrides it) and
-`INTOXICATED_FILES_DIR=<dir>` moves Roblox's data out of the profile. Switches
-that earlier versions read as `CORDIAL_RESOLUTION`, `CORDIAL_FILES_DIR`,
-`CORDIAL_EARLY_DIRS`, `CORDIAL_CHANNEL`, `CORDIAL_LATE_POST_MS` and
-`CORDIAL_LATE_RETRY` are now read only as `INTOXICATED_*`; an old name on its
-own is reported once and ignored. The client no longer runs `nvidia-settings`
-to force NVIDIA's PowerMizer to maximum performance (the setting did not hold on
-FreeBSD's driver and cost about 0.1 s of every start), so
-`INTOXICATED_GPU_MAXPERF` is gone, and the early client settings are always
-sent, so `INTOXICATED_EARLY_SETTINGS` is no longer needed.
+`target/release/intoxicated-run --help` lists the client's options and
+environment switches. Among them, `INTOXICATED_RESOLUTION=<w>x<h>` sets the
+render size (1280x720 by default; a fullscreen monitor overrides it) and
+`INTOXICATED_FILES_DIR=<dir>` moves Roblox's data out of the profile. Every
+switch that earlier versions read under a `CORDIAL_*` name (the last two were
+`CORDIAL_TRACE_TEXT` and `CORDIAL_SECRET_STORE`) is now read only under its
+`INTOXICATED_*` one; an old name on its own is reported once and ignored. The
+same goes for the client's own keys in `flags.json`, now
+`IntoxicatedGraphicsBackend` and `IntoxicatedPresentMode`: one still spelled
+`Cordial...` is kept from the engine, reported once and ignored. The client no
+longer runs `nvidia-settings` to force NVIDIA's PowerMizer to maximum
+performance (the setting did not hold on FreeBSD's driver and cost about 0.1 s
+of every start), so `INTOXICATED_GPU_MAXPERF` is gone, and the early client
+settings are always sent, so `INTOXICATED_EARLY_SETTINGS` is no longer needed.
 
 When the disk holding the profile's Roblox data runs short, the client says so:
 below 2 GiB free as it hands Roblox its window, below 512 MiB again when the

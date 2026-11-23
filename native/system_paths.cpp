@@ -1,7 +1,7 @@
 // The engine's file-system calls: the libc functions it imports that take a
 // path or a bionic-layout struct, as `intoxicated_system_symbols` hands them out.
 // Three places read that table: the import resolution
-// (`crates/cordial-runtime/src/bionic/mod.rs`), the linker's dlsym override
+// (`crates/intoxicated-runtime/src/bionic/mod.rs`), the linker's dlsym override
 // (linker_surface.cpp), so a run-time lookup of `openat` gets the same function
 // the import table did, and the raw-syscall path in freebsd_libc_compat.c.
 //
@@ -815,7 +815,7 @@ static const char* synth_proc_content(const char* path) {
         return "0\n";
     }
     // The process cmdline. On Android a Roblox process's cmdline is its package
-    // name, "com.roblox.client"; the client's real cmdline is "cordial-run ...",
+    // name, "com.roblox.client"; the client's real cmdline is "intoxicated-run ...",
     // and the engine reads /proc/<pid>/cmdline (seen in INTOXICATED_TRACE_PATHS as
     // /proc/0/cmdline and /proc/self/cmdline). An anti-tamper that checks "is my
     // process the Roblox package?" fails on the binary's name. Serve the package
@@ -1032,7 +1032,7 @@ static const char* synth_proc_content(const char* path) {
 /// Android-ise `/proc/self/maps`, served only under `INTOXICATED_FAKE_PROC`. The
 /// engine reads its own memory map, and the real one names FreeBSD's loader and
 /// libc, the raw-mmap'd `libroblox.so` from `~/.cache`, and the
-/// `cordial-run` binary -- every line a "not Android" tell. This reads the real
+/// `intoxicated-run` binary -- every line a "not Android" tell. This reads the real
 /// map and rewrites only the path column, keeping every address, so anything that
 /// cross-checks an address against the map still matches. The same exception
 /// as the mount fake; same env gate.
@@ -1234,7 +1234,7 @@ static int fd_from_bytes(const char* data, size_t len) {
 /// open/openat that reaches a path we Android-ise — `open("/proc/self/maps")`,
 /// but also `openat(dirfd, "/proc/self/maps", …)` with a real dirfd, which the
 /// engine's anti-cheat uses and which otherwise skipped the synth and read the
-/// real map (full of `/home/.cache`, `cordial-run`, `dconf` tells).
+/// real map (full of `/home/.cache`, `intoxicated-run`, `dconf` tells).
 /// `path` is the original request (pre-remap); `host_flags` are post-translation
 /// FreeBSD open flags. Returns a ready fd, or -1 to fall through to a real open.
 // Linux filesystem magics. A synthetic `/proc` or `/sys` fd is a plain regular
@@ -1412,7 +1412,7 @@ FILE* s_fopen(const char* path, const char* mode) {
 /// `open(path, flags, ...)`. The mode is read only when the flag word says the
 /// caller passed one: reading it otherwise reads a register or stack slot
 /// the caller never pushed, which is the mistake that makes `INTOXICATED_TRACE=1`
-/// unsafe (see `crates/cordial-runtime/src/bionic/trace.rs`).
+/// unsafe (see `crates/intoxicated-runtime/src/bionic/trace.rs`).
 ///
 /// On FreeBSD the flags are the engine's *Linux* O_ bits, and the test for
 /// whether a mode was passed has to be made in that vocabulary too: Linux
@@ -1443,7 +1443,7 @@ int s_open(const char* path, int flags, ...) {
     // Serve the same synthetic /proc content `s_fopen` does, but through the raw
     // `open()` path: an anti-tamper that reads /proc/self/{maps,mounts,cmdline}
     // with open()+read() instead of fopen() otherwise gets the real FreeBSD
-    // procfs here (full of ~/.cache and cordial-run tells). Only the
+    // procfs here (full of ~/.cache and intoxicated-run tells). Only the
     // read path is synthesised; a writing/creating open falls through.
     {
         int sfd = try_synth_fd(path, flags);
@@ -1640,7 +1640,7 @@ int s_fstatat(int dirfd, const char* path, void* out, int flags) {
 #endif
 
 /// The directory standing in for Android's `/system`
-/// (`crates/cordial-runtime/src/android/system.rs` builds it and links the
+/// (`crates/intoxicated-runtime/src/android/system.rs` builds it and links the
 /// fonts into it). Copied, at most PATH_MAX bytes with the NUL, then stripped
 /// of trailing slashes while longer than one character. Null or "" turns the
 /// redirect off.

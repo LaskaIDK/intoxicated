@@ -6,7 +6,7 @@
 // engine a `JNICookieProtocol$OnSetCookieHandler` to notify when a response
 // sets cookies, and reads a domain's whole jar back out through
 // `NativeSettingsInterface.nativeGetCookiesForDomain` when the Rust side
-// (`crates/cordial-runtime/src/cookie_jar.rs`) wants to store it.
+// (`crates/intoxicated-runtime/src/cookie_jar.rs`) wants to store it.
 //
 // A cookie jar is a live session credential. Nothing here logs, prints, traces
 // or keeps a cookie value at any verbosity; the cookies array the handler is

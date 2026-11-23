@@ -16,14 +16,14 @@ use crate::ffi;
 pub fn set_init_params(native: *mut c_void, assets: &str, width: i32, height: i32) -> Result<(), String> {
     let assets = c_text(assets)?;
     // SAFETY: `assets` outlives the call; `native` is checked by the C side.
-    status(|err, len| unsafe { ffi::cordial_set_init_params(native, assets.as_ptr(), width, height, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_set_init_params(native, assets.as_ptr(), width, height, err, len) })
 }
 
 /// `JNIAAssetManagerSetup.initNative`. A plain `fn`, so the runtime can put
 /// it in a list of boxed initialisers beside closures.
 pub fn asset_manager_init(native: *mut c_void) -> Result<(), String> {
     // SAFETY: the helper's buffer only.
-    status(|err, len| unsafe { ffi::cordial_asset_manager_init(native, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_asset_manager_init(native, err, len) })
 }
 
 /// `LocalStorageManager`'s storage native, with a plain placeholder object
@@ -31,7 +31,7 @@ pub fn asset_manager_init(native: *mut c_void) -> Result<(), String> {
 pub fn storage_init(native: *mut c_void, a: &str, b: &str) -> Result<(), String> {
     let (a, b) = (c_text(a)?, c_text(b)?);
     // SAFETY: both strings outlive the call.
-    status(|err, len| unsafe { ffi::cordial_storage_init(native, a.as_ptr(), b.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_storage_init(native, a.as_ptr(), b.as_ptr(), err, len) })
 }
 
 /// `LocalStorageManager.initStorageManagerNativeV3(AssetManager, String,
@@ -40,26 +40,26 @@ pub fn storage_init(native: *mut c_void, a: &str, b: &str) -> Result<(), String>
 pub fn init_storage_manager(native: *mut c_void, a: &str, b: &str) -> Result<(), String> {
     let (a, b) = (c_text(a)?, c_text(b)?);
     // SAFETY: both strings outlive the call.
-    status(|err, len| unsafe { ffi::cordial_init_storage_manager(native, a.as_ptr(), b.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_init_storage_manager(native, a.as_ptr(), b.as_ptr(), err, len) })
 }
 
 /// `NativeSettingsInterface.nativeSetDeviceInfo(DeviceParams)`.
 pub fn set_device_info(native: *mut c_void, width: i32, height: i32) -> Result<(), String> {
     // SAFETY: plain values and the helper's buffer.
-    status(|err, len| unsafe { ffi::cordial_set_device_info(native, width, height, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_set_device_info(native, width, height, err, len) })
 }
 
 /// `FlagJniInterface.nativeInitializeNativeFlags`.
 pub fn init_flags(native: *mut c_void, settings_json: &str) -> Result<(), String> {
     let json = c_text(settings_json)?;
     // SAFETY: `json` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_init_flags(native, json.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_init_flags(native, json.as_ptr(), err, len) })
 }
 
 /// `NativeGLInterface.readLocalFlags()`.
 pub fn read_local_flags(native: *mut c_void) -> Result<(), String> {
     // SAFETY: the helper's buffer only.
-    status(|err, len| unsafe { ffi::cordial_read_local_flags(native, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_read_local_flags(native, err, len) })
 }
 
 /// `NativeGLInterface.nativeInitClientSettings(String, String, String)I`.
@@ -69,7 +69,7 @@ pub fn init_client_settings(native: *mut c_void, a: &str, b: &str, c: &str) -> R
     let mut result: c_int = 0;
     // SAFETY: the strings and `result` outlive the call.
     status(|err, len| unsafe {
-        ffi::cordial_init_client_settings(native, a.as_ptr(), b.as_ptr(), c.as_ptr(), &mut result, err, len)
+        ffi::intoxicated_init_client_settings(native, a.as_ptr(), b.as_ptr(), c.as_ptr(), &mut result, err, len)
     })?;
     Ok(result)
 }
@@ -77,7 +77,7 @@ pub fn init_client_settings(native: *mut c_void, a: &str, b: &str, c: &str) -> R
 /// `nativePostClientSettingsLoadedInitialization3`, with an empty list.
 pub fn post_client_settings_loaded(native: *mut c_void) -> Result<(), String> {
     // SAFETY: the helper's buffer only.
-    status(|err, len| unsafe { ffi::cordial_post_client_settings_loaded(native, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_post_client_settings_loaded(native, err, len) })
 }
 
 /// `FlagJniInterface.nativeGetFInt(String, int)I`. The engine answers
@@ -86,7 +86,7 @@ pub fn get_fint(native: *mut c_void, name: &str, fallback: i32) -> Result<i32, S
     let name = c_text(name)?;
     let mut result: c_int = fallback;
     // SAFETY: `name` and `result` outlive the call.
-    status(|err, len| unsafe { ffi::cordial_get_fint(native, name.as_ptr(), fallback, &mut result, err, len) })?;
+    status(|err, len| unsafe { ffi::intoxicated_get_fint(native, name.as_ptr(), fallback, &mut result, err, len) })?;
     Ok(result)
 }
 
@@ -95,21 +95,21 @@ pub fn get_fint(native: *mut c_void, name: &str, fallback: i32) -> Result<i32, S
 pub fn preload_flag_overrides(native: *mut c_void, json: &str) -> Result<(), String> {
     let json = c_text(json)?;
     // SAFETY: `json` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_preload_flag_overrides(native, json.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_preload_flag_overrides(native, json.as_ptr(), err, len) })
 }
 
 /// `NativeGLInterface.nativeAppBridgeV2InitWithParams`.
 pub fn appbridge_init(native: *mut c_void, assets: &str, width: i32, height: i32) -> Result<(), String> {
     let assets = c_text(assets)?;
     // SAFETY: `assets` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_appbridge_init(native, assets.as_ptr(), width, height, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_appbridge_init(native, assets.as_ptr(), width, height, err, len) })
 }
 
 /// `nativeAppBridgeV2StartAppWithParams`.
 pub fn appbridge_start_app(native: *mut c_void, assets: &str, width: i32, height: i32) -> Result<(), String> {
     let assets = c_text(assets)?;
     // SAFETY: `assets` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_appbridge_start_app(native, assets.as_ptr(), width, height, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_appbridge_start_app(native, assets.as_ptr(), width, height, err, len) })
 }
 
 /// One of the two `...UpdateSurface...WithPlatformParams` natives: the game
@@ -126,9 +126,9 @@ pub fn appbridge_update_surface(
     // SAFETY: `assets` outlives the call.
     status(|err, len| unsafe {
         if game {
-            ffi::cordial_appbridge_update_surface_game(native, assets.as_ptr(), width, height, err, len)
+            ffi::intoxicated_appbridge_update_surface_game(native, assets.as_ptr(), width, height, err, len)
         } else {
-            ffi::cordial_appbridge_update_surface_app(native, assets.as_ptr(), width, height, err, len)
+            ffi::intoxicated_appbridge_update_surface_app(native, assets.as_ptr(), width, height, err, len)
         }
     })
 }
@@ -136,7 +136,7 @@ pub fn appbridge_update_surface(
 /// A no-argument static native with `NativeGLInterface` as receiver.
 pub fn appbridge_call_bare(native: *mut c_void) -> Result<(), String> {
     // SAFETY: the helper's buffer only.
-    status(|err, len| unsafe { ffi::cordial_appbridge_call_bare(native, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_appbridge_call_bare(native, err, len) })
 }
 
 /// `NativeAppBridgeInterface.nativeAppBridgeAppStart`, with five empty
@@ -146,7 +146,7 @@ pub fn app_start(native: *mut c_void) -> Result<(), String> {
     let empty: *const c_char = b"\0".as_ptr().cast();
     // SAFETY: `empty` is a static NUL-terminated string.
     status(|err, len| unsafe {
-        ffi::cordial_appbridge_app_start(native, empty, empty, 0, empty, empty, empty, err, len)
+        ffi::intoxicated_appbridge_app_start(native, empty, empty, 0, empty, empty, empty, err, len)
     })
 }
 
@@ -154,21 +154,21 @@ pub fn app_start(native: *mut c_void) -> Result<(), String> {
 /// `nativeRetryInit`.
 pub fn call_bare(native: *mut c_void) -> Result<(), String> {
     // SAFETY: the helper's buffer only.
-    status(|err, len| unsafe { ffi::cordial_call_bare(native, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_call_bare(native, err, len) })
 }
 
 /// A no-argument static native on a named class.
 pub fn call_bare_on(native: *mut c_void, class_name: &str) -> Result<(), String> {
     let class = c_text(class_name)?;
     // SAFETY: `class` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_appbridge_call_bare_cls(native, class.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_appbridge_call_bare_cls(native, class.as_ptr(), err, len) })
 }
 
 /// One of `JNIActivityLifecycleCallbacks`' natives, given an activity name.
 pub fn activity_lifecycle(native: *mut c_void, activity: &str) -> Result<(), String> {
     let activity = c_text(activity)?;
     // SAFETY: `activity` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_activity_lifecycle(native, activity.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_activity_lifecycle(native, activity.as_ptr(), err, len) })
 }
 
 /// A static native on a named class taking zero to three `String`s.
@@ -182,7 +182,7 @@ pub fn call_static_strings(native: *mut c_void, class_name: &str, args: &[&str])
     let pointers: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
     // SAFETY: `pointers` holds `pointers.len()` strings that outlive the call.
     status(|err, len| unsafe {
-        ffi::cordial_call_static_strings(native, class.as_ptr(), pointers.as_ptr(), pointers.len(), err, len)
+        ffi::intoxicated_call_static_strings(native, class.as_ptr(), pointers.as_ptr(), pointers.len(), err, len)
     })
 }
 
@@ -191,7 +191,7 @@ pub fn call_static_bool_string(native: *mut c_void, class_name: &str, flag: bool
     let (class, text) = (c_text(class_name)?, c_text(text)?);
     // SAFETY: both strings outlive the call.
     status(|err, len| unsafe {
-        ffi::cordial_call_static_bool_string(native, class.as_ptr(), c_int::from(flag), text.as_ptr(), err, len)
+        ffi::intoxicated_call_static_bool_string(native, class.as_ptr(), c_int::from(flag), text.as_ptr(), err, len)
     })
 }
 
@@ -203,7 +203,9 @@ pub fn call_static_bare_bool(native: *mut c_void, class_name: &str) -> Result<bo
     // `false`.
     let mut result: c_int = -1;
     // SAFETY: `class` and `result` outlive the call.
-    status(|err, len| unsafe { ffi::cordial_call_static_bare_bool(native, class.as_ptr(), &mut result, err, len) })?;
+    status(|err, len| unsafe {
+        ffi::intoxicated_call_static_bare_bool(native, class.as_ptr(), &mut result, err, len)
+    })?;
     Ok(result != 0)
 }
 

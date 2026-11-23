@@ -6,7 +6,7 @@
 // request handler hands it a handler object, and the engine calls those
 // objects back on whichever of its threads published or asked. On Android the
 // objects are Roblox's own Java; here they are the three classes below, and
-// the C entry points at the end are what `crates/cordial-runtime/src/bus.rs`
+// the C entry points at the end are what `crates/intoxicated-runtime/src/bus.rs`
 // declares. Nothing else in Rust calls them: bus.rs is the only path to a
 // subscription (one per message id, fanned out to every listener) and to a
 // request handler.

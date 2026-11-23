@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/cordial-runtime",
     "crates/intoxicated-fetch",
     "crates/intoxicated-linker-sys",
+    "crates/intoxicated-runtime",
 ]
 
 [workspace.package]

@@ -3,7 +3,7 @@
 // one needs.
 //
 // Written from a behavioural spec and the engine's dex declarations as that
-// spec records them. Rust decides what to report (`crates/cordial-runtime/src/
+// spec records them. Rust decides what to report (`crates/intoxicated-runtime/src/
 // power.rs`) and hands it over as one flat struct; this file only turns it
 // into the object the engine reads.
 //
@@ -210,7 +210,7 @@ std::shared_ptr<Box> box_if(int has, V value) {
 extern "C" {
 
 /// `reportBatteryStateChanged(II)V`: Android's status and plugged values.
-int cordial_report_battery_state_changed(void* fn, int status, int plugged, char* err, size_t err_len) {
+int intoxicated_report_battery_state_changed(void* fn, int status, int plugged, char* err, size_t err_len) {
     using Call = void (*)(JNIEnv*, jclass, jint, jint);
     auto* env = intoxicated::process_env();
     if (!fn || !env) {
@@ -233,7 +233,7 @@ int cordial_report_battery_state_changed(void* fn, int status, int plugged, char
 }
 
 /// `reportBatteryStatus(Lcom/roblox/engine/jni/model/BatteryStatus;)V`.
-int cordial_report_battery_status(void* fn, const IntoxicatedBatteryWire* w, char* err, size_t err_len) {
+int intoxicated_report_battery_status(void* fn, const IntoxicatedBatteryWire* w, char* err, size_t err_len) {
     using Call = void (*)(JNIEnv*, jclass, jobject);
     auto* env = intoxicated::process_env();
     if (!fn || !env || !w) {

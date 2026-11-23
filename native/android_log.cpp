@@ -2,7 +2,7 @@
 // narrates its start-up through it.
 //
 // Reached only through `intoxicated_liblog_symbols` (installed by
-// `crates/cordial-runtime/src/bionic/mod.rs`) and the virtual liblog.so built
+// `crates/intoxicated-runtime/src/bionic/mod.rs`) and the virtual liblog.so built
 // from it. The functions themselves have internal linkage on purpose:
 // liblinker.a already defines all six names globally (bionic's own liblog,
 // for the linker), and exporting them again here would be a duplicate at the

@@ -30,7 +30,7 @@ A change is finished when it has been run, not when it compiles.
    (the count belongs to the current Roblox build). Point `XDG_DATA_HOME` at a
    scratch directory so it leaves the real profile alone:
 
-       XDG_DATA_HOME=/path/to/scratch target/release/cordial-run \
+       XDG_DATA_HOME=/path/to/scratch target/release/intoxicated-run \
          --lib-dir ~/.cache/intoxicated/apk/lib/x86_64 \
          --apk ~/.cache/intoxicated/apk/candidate-0.apk --host-libc
 
@@ -51,7 +51,7 @@ through devctl, which feeds its own input path and reads its own frames.
 
 ## One client per profile
 
-`cordial-run` holds an flock on `<profile>/.lock` for as long as it runs and
+`intoxicated-run` holds an flock on `<profile>/.lock` for as long as it runs and
 refuses a second client on the same profile with exit status 3. Two clients on
 one profile would corrupt its Roblox storage and session. For a parallel run,
 use another `--profile <name>` or its own `XDG_DATA_HOME` on disk (`/tmp` is
@@ -65,10 +65,12 @@ Profiles live in `$XDG_DATA_HOME/intoxicated/profiles`, by default
 
 Users run the launcher, `packaging/freebsd/intoxicated`, installed as
 `/usr/local/bin/intoxicated`. It fetches and verifies the APK, keeps the fps
-and video memory flags in the profile and starts `cordial-run` with the
+and video memory flags in the profile and starts `intoxicated-run` with the
 switches the client needs. A change that needs a new switch, path or flag
-belongs in the launcher as well. `just client` is a debugging shortcut, not the
-way the client is meant to be started.
+belongs in the launcher as well. Running `target/release/intoxicated-run`
+directly, as in the load check (add `--game-activity --run <secs>` to bring
+the engine up), is for debugging, not the way the client is meant to be
+started.
 
 ## Replacing inherited code
 
@@ -81,10 +83,11 @@ Inherited code is replaced clean-room, by two different people or agents:
   their history.
 - The old code is deleted in the same change that lands the new code.
 
-Until a part is replaced it keeps its inherited names: the `cordial-runtime`
-and `intoxicated-linker-sys` crates, the `cordial-run` binary and the `CORDIAL_*`
-variables that inherited code reads. Names that belong to our own code use
-`intoxicated` and `INTOXICATED_*`.
+Every name in the tree is Intoxicated's: the `intoxicated-runtime`,
+`intoxicated-linker-sys` and `intoxicated-fetch` crates, the `intoxicated-run`
+binary and the `INTOXICATED_*` switches, and new names follow suit. A switch
+renamed from `CORDIAL_*` no longer reads its old name; set on its own, the old
+name gets a one-line notice.
 
 ## Writing
 

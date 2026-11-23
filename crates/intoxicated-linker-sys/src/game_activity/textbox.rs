@@ -14,8 +14,9 @@ const NATIVES_CAPACITY: usize = 8192;
 
 /// The focused text box's spec as the engine handed it over at focus time:
 /// the fifteen arguments of `NativeTextBoxInfo.<init>`, in order, mirroring
-/// the C side's `CordialTextBoxInfo` slot for slot. The four boolean slots are
-/// `int` on both sides, so there is no one-byte member to pad around.
+/// the C side's `TextBoxSpec` (`native/jni_values.h`) slot for slot. The four
+/// boolean slots are `int` on both sides, so there is no one-byte member to
+/// pad around.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RawTextBoxInfo {
@@ -43,7 +44,7 @@ pub struct RawTextBoxInfo {
 /// box.
 pub fn focused_textbox() -> Option<i64> {
     // SAFETY: an atomic load on the C side.
-    let handle = unsafe { ffi::cordial_textbox_handle() };
+    let handle = unsafe { ffi::intoxicated_textbox_handle() };
     (handle != 0).then_some(handle)
 }
 
@@ -51,7 +52,7 @@ pub fn focused_textbox() -> Option<i64> {
 /// "a different box that happens to have the same handle". Wraps.
 pub fn textbox_generation() -> u32 {
     // SAFETY: an atomic load on the C side.
-    unsafe { ffi::cordial_textbox_generation() }
+    unsafe { ffi::intoxicated_textbox_generation() }
 }
 
 /// The focused box's spec, or `None` when nothing is focused or no spec
@@ -60,7 +61,7 @@ pub fn textbox_generation() -> u32 {
 pub fn focused_textbox_info() -> Option<RawTextBoxInfo> {
     let mut info = RawTextBoxInfo::default();
     // SAFETY: `info` is a repr(C) mirror of the struct the C side copies.
-    let known = unsafe { ffi::cordial_textbox_info(&mut info) };
+    let known = unsafe { ffi::intoxicated_textbox_info(&mut info) };
     (known != 0).then_some(info)
 }
 
@@ -68,33 +69,33 @@ pub fn focused_textbox_info() -> Option<RawTextBoxInfo> {
 /// 4095 bytes.
 pub fn textbox_text() -> String {
     // SAFETY: the helper's buffer, of the length it passes.
-    copied_text(TEXT_CAPACITY, |buf, len| unsafe { ffi::cordial_textbox_text(buf, len) })
+    copied_text(TEXT_CAPACITY, |buf, len| unsafe { ffi::intoxicated_textbox_text(buf, len) })
 }
 
 /// Bumped on every `InputConnection.setState` and `restartInput`.
 pub fn ime_state_generation() -> u32 {
     // SAFETY: an atomic load on the C side.
-    unsafe { ffi::cordial_ime_state_generation() }
+    unsafe { ffi::intoxicated_ime_state_generation() }
 }
 
 /// The text the engine last reported through `InputConnection.setState`.
 pub fn ime_state_text() -> String {
     // SAFETY: the helper's buffer, of the length it passes.
-    copied_text(TEXT_CAPACITY, |buf, len| unsafe { ffi::cordial_ime_state_text(buf, len) })
+    copied_text(TEXT_CAPACITY, |buf, len| unsafe { ffi::intoxicated_ime_state_text(buf, len) })
 }
 
 /// Selection start and end from the last `setState`.
 pub fn ime_state_selection() -> (i32, i32) {
     let (mut start, mut end) = (0, 0);
     // SAFETY: two locals as out-pointers.
-    unsafe { ffi::cordial_ime_state_selection(&mut start, &mut end) };
+    unsafe { ffi::intoxicated_ime_state_selection(&mut start, &mut end) };
     (start, end)
 }
 
 /// How many times the engine has reported a place finished loading.
 pub fn games_loaded() -> u32 {
     // SAFETY: an atomic load on the C side.
-    unsafe { ffi::cordial_games_loaded() }
+    unsafe { ffi::intoxicated_games_loaded() }
 }
 
 /// Every native the engine registered on `class_name`, as space-separated
@@ -108,7 +109,7 @@ pub fn registered_natives(class_name: &str) -> String {
     };
     let mut out = vec![0u8; NATIVES_CAPACITY];
     // SAFETY: `class` and `out` outlive the call.
-    let count = unsafe { ffi::cordial_registered_natives(class.as_ptr(), out.as_mut_ptr().cast(), out.len()) };
+    let count = unsafe { ffi::intoxicated_registered_natives(class.as_ptr(), out.as_mut_ptr().cast(), out.len()) };
     if count < 0 {
         return String::new();
     }
@@ -124,7 +125,7 @@ mod tests {
     // Test seams in native/jni_values.cpp. Declared here only: the
     // runtime has no business focusing a text box.
     extern "C" {
-        fn cordial_textbox_test_focus(
+        fn intoxicated_textbox_test_focus(
             handle: i64,
             text: *const c_char,
             s0: f32,
@@ -143,8 +144,8 @@ mod tests {
             s13: c_int,
             s14: c_int,
         );
-        fn cordial_textbox_focused(handle: i64, text: *const c_char, info: *const RawTextBoxInfo);
-        fn cordial_textbox_blurred();
+        fn intoxicated_textbox_focused(handle: i64, text: *const c_char, info: *const RawTextBoxInfo);
+        fn intoxicated_textbox_blurred();
     }
 
     /// The C side fills its struct by member name from fifteen separate
@@ -160,7 +161,7 @@ mod tests {
         let before = textbox_generation();
         // SAFETY: `text` outlives the call; the C side copies it.
         unsafe {
-            cordial_textbox_test_focus(42, text.as_ptr(), 1.5, 2.5, 3.5, 4.5, 5.5, 1, 6, 7, 8, 9, 10, 11, 0, 1, 1)
+            intoxicated_textbox_test_focus(42, text.as_ptr(), 1.5, 2.5, 3.5, 4.5, 5.5, 1, 6, 7, 8, 9, 10, 11, 0, 1, 1)
         };
         assert_eq!(focused_textbox(), Some(42));
         assert_ne!(textbox_generation(), before, "a focus bumps the generation");
@@ -187,19 +188,19 @@ mod tests {
         assert_eq!(focused_textbox_info(), Some(expected));
 
         // SAFETY: no arguments.
-        unsafe { cordial_textbox_blurred() };
+        unsafe { intoxicated_textbox_blurred() };
         assert_eq!(focused_textbox(), None);
         assert_eq!(focused_textbox_info(), None);
 
         // A focus without a spec is a box Rust may send text to but must not
         // style: there is no fallback spec in a test process.
         // SAFETY: `text` outlives the call; a null spec is allowed.
-        unsafe { cordial_textbox_focused(7, text.as_ptr(), std::ptr::null()) };
+        unsafe { intoxicated_textbox_focused(7, text.as_ptr(), std::ptr::null()) };
         assert_eq!(focused_textbox(), Some(7));
         assert_eq!(focused_textbox_info(), None);
 
         // SAFETY: no arguments.
-        unsafe { cordial_textbox_blurred() };
+        unsafe { intoxicated_textbox_blurred() };
         assert_eq!(focused_textbox(), None);
     }
 

@@ -54,13 +54,13 @@ impl fmt::Debug for Jar {
 /// `APP_READY` notification. Its argument is the app shell's state name.
 pub fn app_ready_set_sink(sink: Option<extern "C" fn(*const c_char)>) {
     // SAFETY: stores a function pointer with static lifetime.
-    unsafe { ffi::cordial_app_ready_set_sink(sink) }
+    unsafe { ffi::intoxicated_app_ready_set_sink(sink) }
 }
 
 /// Installs, or clears with `None`, the receiver of `HOME_PAGE_INTERACTIVE`.
 pub fn home_interactive_set_sink(sink: Option<extern "C" fn()>) {
     // SAFETY: stores a function pointer with static lifetime.
-    unsafe { ffi::cordial_home_interactive_set_sink(sink) }
+    unsafe { ffi::intoxicated_home_interactive_set_sink(sink) }
 }
 
 /// Installs the identity sinks.
@@ -71,7 +71,7 @@ pub fn home_interactive_set_sink(sink: Option<extern "C" fn()>) {
 /// `LUA_UNAUTHORIZED_LOG_OUT`.
 pub fn identity_set_sinks(on_login: extern "C" fn(*const c_char), on_logout: extern "C" fn()) {
     // SAFETY: stores two function pointers with static lifetime.
-    unsafe { ffi::cordial_identity_set_sinks(Some(on_login), Some(on_logout)) }
+    unsafe { ffi::intoxicated_identity_set_sinks(Some(on_login), Some(on_logout)) }
 }
 
 /// Gives the native Java mirrors the signed-in identity. The C side copies it
@@ -93,7 +93,7 @@ pub fn identity_publish(
     };
     // SAFETY: both strings outlive the call, and the C side copies them.
     unsafe {
-        ffi::cordial_identity_publish(
+        ffi::intoxicated_identity_publish(
             user_id,
             username.as_ptr(),
             display_name.as_ptr(),
@@ -107,7 +107,7 @@ pub fn identity_publish(
 /// Resets the identity mirrors to nobody signed in.
 pub fn identity_clear() {
     // SAFETY: no arguments.
-    unsafe { ffi::cordial_identity_clear() }
+    unsafe { ffi::intoxicated_identity_clear() }
 }
 
 /// Installs `sink`, then registers a handler with

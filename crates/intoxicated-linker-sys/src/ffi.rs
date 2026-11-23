@@ -37,8 +37,8 @@ extern "C" {
 
     // activity.cpp: AGDK GameActivity, by engine handle (the bootstrap hook
     // itself is kept in jni_values.cpp).
-    pub fn cordial_set_bootstrap(hook: Option<extern "C" fn()>);
-    pub fn cordial_game_activity_init(
+    pub fn intoxicated_set_bootstrap(hook: Option<extern "C" fn()>);
+    pub fn intoxicated_game_activity_init(
         native: *mut c_void,
         internal_path: *const c_char,
         obb_path: *const c_char,
@@ -46,7 +46,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> i64;
-    pub fn cordial_game_activity_start(
+    pub fn intoxicated_game_activity_start(
         handle: i64,
         width: c_int,
         height: c_int,
@@ -54,14 +54,19 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_lifecycle(
+    pub fn intoxicated_game_activity_lifecycle(
         handle: i64,
         native_name: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_window_focus(handle: i64, focused: c_int, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_game_activity_surface_resized(
+    pub fn intoxicated_game_activity_window_focus(
+        handle: i64,
+        focused: c_int,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> c_int;
+    pub fn intoxicated_game_activity_surface_resized(
         handle: i64,
         format: c_int,
         width: c_int,
@@ -69,9 +74,9 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_surface_redraw_needed(handle: i64, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_game_activity_set_input_connection(handle: i64, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_game_activity_text_input(
+    pub fn intoxicated_game_activity_surface_redraw_needed(handle: i64, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_game_activity_set_input_connection(handle: i64, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_game_activity_text_input(
         handle: i64,
         text: *const c_char,
         sel_start: c_int,
@@ -79,7 +84,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_touch(
+    pub fn intoxicated_game_activity_touch(
         handle: i64,
         action: c_int,
         x: f32,
@@ -92,7 +97,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_touch_multi(
+    pub fn intoxicated_game_activity_touch_multi(
         handle: i64,
         action: c_int,
         contacts: *const TouchContact,
@@ -103,7 +108,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_scroll(
+    pub fn intoxicated_game_activity_scroll(
         handle: i64,
         x: f32,
         y: f32,
@@ -114,7 +119,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_game_activity_key(
+    pub fn intoxicated_game_activity_key(
         handle: i64,
         down: c_int,
         key_code: c_int,
@@ -130,7 +135,7 @@ extern "C" {
     ) -> c_int;
 
     // activity.cpp: Roblox's own input natives, by raw native address.
-    pub fn cordial_input_key_event(
+    pub fn intoxicated_input_key_event(
         native: *mut c_void,
         down: c_int,
         key_code: c_int,
@@ -139,7 +144,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_pass_text(
+    pub fn intoxicated_input_pass_text(
         native: *mut c_void,
         which: i64,
         text: *const c_char,
@@ -148,14 +153,14 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_sync_textbox(
+    pub fn intoxicated_input_sync_textbox(
         native: *mut c_void,
         text: *const c_char,
         cursor: c_int,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_update_keyboard_size(
+    pub fn intoxicated_input_update_keyboard_size(
         native: *mut c_void,
         visible: c_int,
         x: c_int,
@@ -165,7 +170,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_mouse_move(
+    pub fn intoxicated_input_mouse_move(
         native: *mut c_void,
         x: f32,
         y: f32,
@@ -174,7 +179,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_mouse_button(
+    pub fn intoxicated_input_mouse_button(
         native: *mut c_void,
         x: f32,
         y: f32,
@@ -183,7 +188,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_mouse_wheel(
+    pub fn intoxicated_input_mouse_wheel(
         native: *mut c_void,
         x: f32,
         y: f32,
@@ -191,7 +196,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_input_pass_input(
+    pub fn intoxicated_input_pass_input(
         native: *mut c_void,
         pointer_id: c_int,
         x: f32,
@@ -204,13 +209,13 @@ extern "C" {
     ) -> c_int;
 
     // jni_values.cpp and activity.cpp: native-side state, no engine call.
-    pub fn cordial_ime_state_generation() -> u32;
-    pub fn cordial_ime_state_text(buf: *mut c_char, len: c_int) -> c_int;
-    pub fn cordial_ime_state_selection(start: *mut c_int, end: *mut c_int);
-    pub fn cordial_registered_natives(class_name: *const c_char, out: *mut c_char, out_len: usize) -> c_int;
+    pub fn intoxicated_ime_state_generation() -> u32;
+    pub fn intoxicated_ime_state_text(buf: *mut c_char, len: c_int) -> c_int;
+    pub fn intoxicated_ime_state_selection(start: *mut c_int, end: *mut c_int);
+    pub fn intoxicated_registered_natives(class_name: *const c_char, out: *mut c_char, out_len: usize) -> c_int;
 
     // jni_params.cpp: settings, flags and the app bridge.
-    pub fn cordial_set_init_params(
+    pub fn intoxicated_set_init_params(
         native: *mut c_void,
         assets: *const c_char,
         width: c_int,
@@ -218,31 +223,36 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_asset_manager_init(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_storage_init(
+    pub fn intoxicated_asset_manager_init(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_storage_init(
         native: *mut c_void,
         a: *const c_char,
         b: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_init_storage_manager(
+    pub fn intoxicated_init_storage_manager(
         native: *mut c_void,
         a: *const c_char,
         b: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_set_device_info(
+    pub fn intoxicated_set_device_info(
         native: *mut c_void,
         width: c_int,
         height: c_int,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_init_flags(native: *mut c_void, settings: *const c_char, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_read_local_flags(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_init_client_settings(
+    pub fn intoxicated_init_flags(
+        native: *mut c_void,
+        settings: *const c_char,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> c_int;
+    pub fn intoxicated_read_local_flags(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_init_client_settings(
         native: *mut c_void,
         a: *const c_char,
         b: *const c_char,
@@ -251,8 +261,8 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_post_client_settings_loaded(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_get_fint(
+    pub fn intoxicated_post_client_settings_loaded(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_get_fint(
         native: *mut c_void,
         name: *const c_char,
         fallback: c_int,
@@ -260,13 +270,13 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_preload_flag_overrides(
+    pub fn intoxicated_preload_flag_overrides(
         native: *mut c_void,
         json: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_appbridge_init(
+    pub fn intoxicated_appbridge_init(
         native: *mut c_void,
         assets: *const c_char,
         width: c_int,
@@ -274,7 +284,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_appbridge_start_app(
+    pub fn intoxicated_appbridge_start_app(
         native: *mut c_void,
         assets: *const c_char,
         width: c_int,
@@ -282,7 +292,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_appbridge_update_surface_app(
+    pub fn intoxicated_appbridge_update_surface_app(
         native: *mut c_void,
         assets: *const c_char,
         width: c_int,
@@ -290,7 +300,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_appbridge_update_surface_game(
+    pub fn intoxicated_appbridge_update_surface_game(
         native: *mut c_void,
         assets: *const c_char,
         width: c_int,
@@ -298,8 +308,8 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_appbridge_call_bare(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_appbridge_app_start(
+    pub fn intoxicated_appbridge_call_bare(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_appbridge_app_start(
         native: *mut c_void,
         a: *const c_char,
         b: *const c_char,
@@ -310,20 +320,20 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_call_bare(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_appbridge_call_bare_cls(
+    pub fn intoxicated_call_bare(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_appbridge_call_bare_cls(
         native: *mut c_void,
         class_name: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_activity_lifecycle(
+    pub fn intoxicated_activity_lifecycle(
         native: *mut c_void,
         activity: *const c_char,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_call_static_strings(
+    pub fn intoxicated_call_static_strings(
         native: *mut c_void,
         class_name: *const c_char,
         args: *const *const c_char,
@@ -331,7 +341,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_call_static_bool_string(
+    pub fn intoxicated_call_static_bool_string(
         native: *mut c_void,
         class_name: *const c_char,
         flag: c_int,
@@ -339,7 +349,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_call_static_bare_bool(
+    pub fn intoxicated_call_static_bare_bool(
         native: *mut c_void,
         class_name: *const c_char,
         out_result: *mut c_int,
@@ -348,10 +358,10 @@ extern "C" {
     ) -> c_int;
 
     // jni_values.cpp: display and platform setters.
-    pub fn cordial_set_ui_mode_night(night: c_int);
-    pub fn cordial_set_display_size(width: c_int, height: c_int);
-    pub fn cordial_set_display_physical_mm(width_mm: c_int, height_mm: c_int);
-    pub fn cordial_set_touchscreen_present(present: c_int);
+    pub fn intoxicated_set_ui_mode_night(night: c_int);
+    pub fn intoxicated_set_display_size(width: c_int, height: c_int);
+    pub fn intoxicated_set_display_physical_mm(width_mm: c_int, height_mm: c_int);
+    pub fn intoxicated_set_touchscreen_present(present: c_int);
 
     // deeplink.cpp: string-returning static calls on a named class.
     pub fn intoxicated_deeplink_protocol_string(
@@ -397,13 +407,13 @@ extern "C" {
     ) -> c_int;
 
     // jni_values.cpp: notification sinks, identity, text boxes, loads.
-    pub fn cordial_app_ready_set_sink(sink: Option<extern "C" fn(*const c_char)>);
-    pub fn cordial_home_interactive_set_sink(sink: Option<extern "C" fn()>);
-    pub fn cordial_identity_set_sinks(
+    pub fn intoxicated_app_ready_set_sink(sink: Option<extern "C" fn(*const c_char)>);
+    pub fn intoxicated_home_interactive_set_sink(sink: Option<extern "C" fn()>);
+    pub fn intoxicated_identity_set_sinks(
         on_login: Option<extern "C" fn(*const c_char)>,
         on_logout: Option<extern "C" fn()>,
     );
-    pub fn cordial_identity_publish(
+    pub fn intoxicated_identity_publish(
         user_id: i64,
         username: *const c_char,
         display_name: *const c_char,
@@ -411,12 +421,12 @@ extern "C" {
         is_under13: c_int,
         has_subscription: c_int,
     );
-    pub fn cordial_identity_clear();
-    pub fn cordial_textbox_handle() -> i64;
-    pub fn cordial_textbox_generation() -> u32;
-    pub fn cordial_textbox_info(out: *mut RawTextBoxInfo) -> c_int;
-    pub fn cordial_textbox_text(buf: *mut c_char, len: c_int) -> c_int;
-    pub fn cordial_games_loaded() -> u32;
+    pub fn intoxicated_identity_clear();
+    pub fn intoxicated_textbox_handle() -> i64;
+    pub fn intoxicated_textbox_generation() -> u32;
+    pub fn intoxicated_textbox_info(out: *mut RawTextBoxInfo) -> c_int;
+    pub fn intoxicated_textbox_text(buf: *mut c_char, len: c_int) -> c_int;
+    pub fn intoxicated_games_loaded() -> u32;
 
     // jni_cookies.cpp: the engine's cookie protocol.
     pub fn intoxicated_cookies_set_host_sink(sink: Option<extern "C" fn(*const c_char)>);
@@ -433,14 +443,14 @@ extern "C" {
     ) -> c_int;
 
     // battery_status.cpp: the two battery reports.
-    pub fn cordial_report_battery_state_changed(
+    pub fn intoxicated_report_battery_state_changed(
         native: *mut c_void,
         status: c_int,
         plugged: c_int,
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_report_battery_status(
+    pub fn intoxicated_report_battery_status(
         native: *mut c_void,
         status: *const BatteryWire,
         err: *mut c_char,

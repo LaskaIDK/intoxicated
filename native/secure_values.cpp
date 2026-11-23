@@ -8,7 +8,7 @@
 // and the engine calls that object from its own threads for the rest of the
 // run. This file is that object, plus the few `java.*` classes djinni's glue
 // builds real objects of while it wraps it. The values themselves live in
-// `crates/cordial-runtime/src/secure_values.rs`, which hands this file a table
+// `crates/intoxicated-runtime/src/secure_values.rs`, which hands this file a table
 // of functions (`IntoxSecureValueOps`) to call; nothing is stored here.
 //
 // Unrelated to the engine's content store (`RbxStorage`, `rbx-storage.db`) and
@@ -83,7 +83,7 @@ namespace intoxicated {
 jnivm::ENV* process_env();
 } // namespace intoxicated
 
-namespace cordial {
+namespace intoxicated::secure_values {
 
 using jnivm::Class;
 using jnivm::ENV;
@@ -388,7 +388,7 @@ void register_local_storage_classes(jnivm::ENV* env) {
     env->GetClass<Object>("java/lang/Object");
 }
 
-} // namespace cordial
+} // namespace intoxicated::secure_values
 
 extern "C" {
 
@@ -404,16 +404,16 @@ int intox_secure_values_hand_over(void* fn, const IntoxSecureValueOps* ops, char
         snprintf(err, err_len, "no JavaVM, no store, or setPlatformImpl is not exported");
         return -1;
     }
-    cordial::g_ops.store(ops, std::memory_order_release);
+    intoxicated::secure_values::g_ops.store(ops, std::memory_order_release);
     try {
-        auto cls = env->GetClass(cordial::kCoreClass);
-        auto handler = std::make_shared<cordial::PlatformLocalStorageHandler>();
+        auto cls = env->GetClass(intoxicated::secure_values::kCoreClass);
+        auto handler = std::make_shared<intoxicated::secure_values::PlatformLocalStorageHandler>();
         // Parked before the call: the engine may call back from inside it.
-        cordial::g_handler = handler;
+        intoxicated::secure_values::g_handler = handler;
         JNIEnv* jni = env->GetJNIEnv();
-        jobject core = reinterpret_cast<Call>(fn)(jni, (jclass)cordial::to_jni(env, cls),
-                                                  (jobject)cordial::to_jni(env, handler));
-        if (cordial::tracing()) {
+        jobject core = reinterpret_cast<Call>(fn)(jni, (jclass)intoxicated::secure_values::to_jni(env, cls),
+                                                  (jobject)intoxicated::secure_values::to_jni(env, handler));
+        if (intoxicated::secure_values::tracing()) {
             fprintf(stderr, "[local-storage] setPlatformImpl returned %s\n", core ? "an object" : "null");
         }
         if (jni->ExceptionCheck()) {
@@ -443,7 +443,7 @@ int intox_update_screen_orientation(void* fn, int width, int height, char* err, 
     }
     try {
         auto cls = env->GetClass("com/roblox/engine/jni/NativeInputInterface");
-        reinterpret_cast<Call>(fn)(env->GetJNIEnv(), (jclass)cordial::to_jni(env, cls),
+        reinterpret_cast<Call>(fn)(env->GetJNIEnv(), (jclass)intoxicated::secure_values::to_jni(env, cls),
                                    width >= height ? 2 : 1);
         return 0;
     } catch (const std::exception& e) {

@@ -3,7 +3,7 @@
 // rest of that file's libc shims.
 //
 // The rewrite used to match literal paths under `/home/pascal`: the engine, the
-// APK, `cordial-run` and the home directory itself. For any other user, or for
+// APK, `intoxicated-run` and the home directory itself. For any other user, or for
 // a build or APK somewhere else, none of those matched, so the real lines fell
 // through to the blanking pass below. The anticheat then saw a map in which the
 // engine's own `libroblox.so` and the APK had no path at all, which no real
@@ -100,7 +100,7 @@ inline Sources make_sources(const std::string& home_in, const std::string& lib_d
                                  : !apk_dir.empty() ? apk_dir + "/candidate-0.apk"
                                                     : std::string();
     const std::string exe_p = !exe.empty()       ? exe
-                              : !real_home.empty() ? real_home + "/intoxicated/target/release/cordial-run"
+                              : !real_home.empty() ? real_home + "/intoxicated/target/release/intoxicated-run"
                                                    : std::string();
 
     auto add = [&](const std::string& from, const char* to) {
@@ -124,9 +124,9 @@ inline Sources make_sources(const std::string& home_in, const std::string& lib_d
     add("/compat/linux/lib/", "/system/lib64/");
     add("/compat/linux", "/system");
     // libroblox's GOT resolves its libc imports (open/read/uname/...) into
-    // cordial-run's address space (the shims) -- confirmed by reading the live
+    // intoxicated-run's address space (the shims) -- confirmed by reading the live
     // GOT -- NOT into a libc.so. An anti-hook/GOT-integrity check that verifies
-    // imports land in a libc mapping would flag that. So label the cordial-run
+    // imports land in a libc mapping would flag that. So label the intoxicated-run
     // region as the Android libc.so, so a GOT entry pointing into it reads as
     // "points into libc" rather than "points into the main executable".
     // INTOXICATED_MAPS_EXE=appproc restores the old /system/bin/app_process64

@@ -1,6 +1,6 @@
 [package]
 name = "intoxicated-linker-sys"
-description = "Builds native/ (the bionic linker port, libjnivm and the Android framework shims) and binds its C surface for cordial-runtime"
+description = "Builds native/ (the bionic linker port, libjnivm and the Android framework shims) and binds its C surface for intoxicated-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

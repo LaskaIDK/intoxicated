@@ -9,7 +9,7 @@ use crate::ffi;
 /// `BatteryManager` status and plug values.
 pub fn report_battery_state_changed(native: *mut c_void, status_code: i32, plugged: i32) -> Result<(), String> {
     // SAFETY: plain values and the helper's buffer.
-    status(|err, len| unsafe { ffi::cordial_report_battery_state_changed(native, status_code, plugged, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_report_battery_state_changed(native, status_code, plugged, err, len) })
 }
 
 /// One battery reading, every field optional.
@@ -120,7 +120,7 @@ pub fn report_battery_status(native: *mut c_void, fields: &BatteryStatusFields) 
     let technology = fields.technology.as_deref().map(c_text).transpose()?;
     let wire = BatteryWire::new(fields, technology.as_ref());
     // SAFETY: `wire` and the string it points at outlive the call.
-    status(|err, len| unsafe { ffi::cordial_report_battery_status(native, &wire, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_report_battery_status(native, &wire, err, len) })
 }
 
 #[cfg(test)]

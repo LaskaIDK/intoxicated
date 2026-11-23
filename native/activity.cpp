@@ -459,20 +459,20 @@ using namespace intoxicated;
 using namespace intoxicated::java;
 
 /// One finger, as the host's `TouchContact` lays it out.
-struct CordialTouchContact {
+struct IntoxicatedTouchContact {
     int32_t id;
     float x;
     float y;
 };
-static_assert(sizeof(CordialTouchContact) == 12, "TouchContact is three 32-bit slots");
+static_assert(sizeof(IntoxicatedTouchContact) == 12, "TouchContact is three 32-bit slots");
 
 extern "C" {
 
 /// `GameActivity.initializeNativeCode` with its own GameActivity, the three
 /// paths, a stateless AssetManager, no saved state and a Configuration that
 /// carries no values. Returns the engine's handle, or 0 with a message.
-int64_t cordial_game_activity_init(void* fn, const char* internal_path, const char* obb_path,
-                                   const char* external_path, char* err, size_t err_len) {
+int64_t intoxicated_game_activity_init(void* fn, const char* internal_path, const char* obb_path,
+                                       const char* external_path, char* err, size_t err_len) {
     ENV* env = intoxicated::process_env();
     if (!fn || !env) {
         report(err, err_len, "no JavaVM, or initializeNativeCode is not exported");
@@ -503,7 +503,7 @@ int64_t cordial_game_activity_init(void* fn, const char* internal_path, const ch
 /// Start, resume, surface created and changed, the content rect, then window
 /// focus. Prints which parts ran; the INTOXICATED_SKIP_AGDK_* switches skip
 /// parts (each leaves a client that draws nothing, and exists to diagnose).
-int cordial_game_activity_start(int64_t handle, int width, int height, int format, char* err, size_t err_len) {
+int intoxicated_game_activity_start(int64_t handle, int width, int height, int format, char* err, size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -555,7 +555,7 @@ int cordial_game_activity_start(int64_t handle, int width, int height, int forma
 /// A registered `(J)V` native by name: onPauseNative, onStopNative,
 /// onSurfaceDestroyedNative (which ends the surface lifetime),
 /// terminateNativeCode and the like.
-int cordial_game_activity_lifecycle(int64_t handle, const char* native_name, char* err, size_t err_len) {
+int intoxicated_game_activity_lifecycle(int64_t handle, const char* native_name, char* err, size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -578,7 +578,7 @@ int cordial_game_activity_lifecycle(int64_t handle, const char* native_name, cha
     });
 }
 
-int cordial_game_activity_window_focus(int64_t handle, int focused, char* err, size_t err_len) {
+int intoxicated_game_activity_window_focus(int64_t handle, int focused, char* err, size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -597,8 +597,8 @@ int cordial_game_activity_window_focus(int64_t handle, int focused, char* err, s
 /// After the host window resized: surface changed and content rect again,
 /// with the existing Surface, each only if registered. The handle is not
 /// checked here.
-int cordial_game_activity_surface_resized(int64_t handle, int format, int width, int height, char* err,
-                                          size_t err_len) {
+int intoxicated_game_activity_surface_resized(int64_t handle, int format, int width, int height, char* err,
+                                              size_t err_len) {
     ENV* env = intoxicated::process_env();
     if (!env) {
         report(err, err_len, "no JavaVM");
@@ -623,7 +623,7 @@ int cordial_game_activity_surface_resized(int64_t handle, int format, int width,
     });
 }
 
-int cordial_game_activity_surface_redraw_needed(int64_t handle, char* err, size_t err_len) {
+int intoxicated_game_activity_surface_redraw_needed(int64_t handle, char* err, size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -645,7 +645,7 @@ int cordial_game_activity_surface_redraw_needed(int64_t handle, char* err, size_
 }
 
 /// Hands the process's one InputConnection to the engine.
-int cordial_game_activity_set_input_connection(int64_t handle, char* err, size_t err_len) {
+int intoxicated_game_activity_set_input_connection(int64_t handle, char* err, size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -663,8 +663,8 @@ int cordial_game_activity_set_input_connection(int64_t handle, char* err, size_t
 
 /// onTextInputEventNative with the field's whole text and selection, and no
 /// composing region. An unregistered native is a failure here.
-int cordial_game_activity_text_input(int64_t handle, const char* text, int sel_start, int sel_end, char* err,
-                                     size_t err_len) {
+int intoxicated_game_activity_text_input(int64_t handle, const char* text, int sel_start, int sel_end, char* err,
+                                         size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -686,9 +686,9 @@ int cordial_game_activity_text_input(int64_t handle, const char* text, int sel_s
 }
 
 /// A mouse-pointer MotionEvent: one contact, id 0.
-int cordial_game_activity_touch(int64_t handle, int action, float x, float y, int button_state, int action_button,
-                                int64_t event_time_ms, int64_t down_time_ms, int* consumed, char* err,
-                                size_t err_len) {
+int intoxicated_game_activity_touch(int64_t handle, int action, float x, float y, int button_state, int action_button,
+                                    int64_t event_time_ms, int64_t down_time_ms, int* consumed, char* err,
+                                    size_t err_len) {
     auto e = std::make_shared<MotionEvent>();
     e->source = kSourceMouse;
     e->tool = kToolMouse;
@@ -703,9 +703,9 @@ int cordial_game_activity_touch(int64_t handle, int action, float x, float y, in
 
 /// A finger MotionEvent: one contact per finger in pointer-index order, the
 /// action already packed with its pointer index.
-int cordial_game_activity_touch_multi(int64_t handle, int action, const CordialTouchContact* contacts, int count,
-                                      int64_t event_time_ms, int64_t down_time_ms, int* consumed, char* err,
-                                      size_t err_len) {
+int intoxicated_game_activity_touch_multi(int64_t handle, int action, const IntoxicatedTouchContact* contacts,
+                                          int count, int64_t event_time_ms, int64_t down_time_ms, int* consumed,
+                                          char* err, size_t err_len) {
     if (!contacts || count <= 0) {
         report(err, err_len, "a touch event needs at least one contact; got no contacts");
         return -1;
@@ -723,8 +723,8 @@ int cordial_game_activity_touch_multi(int64_t handle, int action, const CordialT
 }
 
 /// ACTION_SCROLL at a point, with the axis values in detents.
-int cordial_game_activity_scroll(int64_t handle, float x, float y, float hscroll, float vscroll,
-                                 int64_t event_time_ms, int* consumed, char* err, size_t err_len) {
+int intoxicated_game_activity_scroll(int64_t handle, float x, float y, float hscroll, float vscroll,
+                                     int64_t event_time_ms, int* consumed, char* err, size_t err_len) {
     auto e = std::make_shared<MotionEvent>();
     e->source = kSourceMouse;
     e->tool = kToolMouse;
@@ -738,9 +738,9 @@ int cordial_game_activity_scroll(int64_t handle, float x, float y, float hscroll
 }
 
 /// onKeyDownNative or onKeyUpNative.
-int cordial_game_activity_key(int64_t handle, int down, int key_code, int scan_code, int meta_state,
-                              int repeat_count, int unicode_char, int64_t event_time_ms, int64_t down_time_ms,
-                              int* consumed, char* err, size_t err_len) {
+int intoxicated_game_activity_key(int64_t handle, int down, int key_code, int scan_code, int meta_state,
+                                  int repeat_count, int unicode_char, int64_t event_time_ms, int64_t down_time_ms,
+                                  int* consumed, char* err, size_t err_len) {
     ENV* env = usable(handle, err, err_len);
     if (!env) {
         return -1;
@@ -772,7 +772,7 @@ int cordial_game_activity_key(int64_t handle, int down, int key_code, int scan_c
 /// Every native the engine registered on `class_name`, as space-separated
 /// `name@address` entries into `out`; an entry that does not fit is left
 /// out whole. Returns how many were written.
-int cordial_registered_natives(const char* class_name, char* out, size_t out_len) {
+int intoxicated_registered_natives(const char* class_name, char* out, size_t out_len) {
     ENV* env = intoxicated::process_env();
     if (!env) {
         return -1;
@@ -817,57 +817,57 @@ int cordial_registered_natives(const char* class_name, char* out, size_t out_len
 
 // ------------------------------------------------------------ the engine's own input natives
 
-int cordial_input_key_event(void* fn, int down, int key_code, int modifiers, int is_repeat, char* err,
-                            size_t err_len) {
+int intoxicated_input_key_event(void* fn, int down, int key_code, int modifiers, int is_repeat, char* err,
+                                size_t err_len) {
     return input_call(fn, kNativeGL, err, err_len, [&](ENV*, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jboolean, jint, jint, jboolean)>(fn)(
             jni, cls, down ? JNI_TRUE : JNI_FALSE, key_code, modifiers, is_repeat ? JNI_TRUE : JNI_FALSE);
     });
 }
 
-int cordial_input_pass_text(void* fn, int64_t which, const char* text, int flag, int cursor, char* err,
-                            size_t err_len) {
+int intoxicated_input_pass_text(void* fn, int64_t which, const char* text, int flag, int cursor, char* err,
+                                size_t err_len) {
     return input_call(fn, kNativeGL, err, err_len, [&](ENV* env, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jlong, jstring, jboolean, jint)>(fn)(
             jni, cls, which, jtext(env, text), flag ? JNI_TRUE : JNI_FALSE, cursor);
     });
 }
 
-int cordial_input_sync_textbox(void* fn, const char* text, int cursor, char* err, size_t err_len) {
+int intoxicated_input_sync_textbox(void* fn, const char* text, int cursor, char* err, size_t err_len) {
     return input_call(fn, kNativeGL, err, err_len, [&](ENV* env, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jstring, jint)>(fn)(jni, cls, jtext(env, text), cursor);
     });
 }
 
-int cordial_input_update_keyboard_size(void* fn, int visible, int x, int y, int w, int h, char* err,
-                                       size_t err_len) {
+int intoxicated_input_update_keyboard_size(void* fn, int visible, int x, int y, int w, int h, char* err,
+                                           size_t err_len) {
     return input_call(fn, kNativeGL, err, err_len, [&](ENV*, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jboolean, jint, jint, jint, jint)>(fn)(
             jni, cls, visible ? JNI_TRUE : JNI_FALSE, x, y, w, h);
     });
 }
 
-int cordial_input_mouse_move(void* fn, float x, float y, float dx, float dy, char* err, size_t err_len) {
+int intoxicated_input_mouse_move(void* fn, float x, float y, float dx, float dy, char* err, size_t err_len) {
     return input_call(fn, kNativeInput, err, err_len, [&](ENV*, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jfloat, jfloat, jfloat, jfloat)>(fn)(jni, cls, x, y, dx, dy);
     });
 }
 
-int cordial_input_mouse_button(void* fn, float x, float y, int down, int button, char* err, size_t err_len) {
+int intoxicated_input_mouse_button(void* fn, float x, float y, int down, int button, char* err, size_t err_len) {
     return input_call(fn, kNativeInput, err, err_len, [&](ENV*, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jfloat, jfloat, jboolean, jint)>(fn)(
             jni, cls, x, y, down ? JNI_TRUE : JNI_FALSE, button);
     });
 }
 
-int cordial_input_mouse_wheel(void* fn, float x, float y, float delta, char* err, size_t err_len) {
+int intoxicated_input_mouse_wheel(void* fn, float x, float y, float delta, char* err, size_t err_len) {
     return input_call(fn, kNativeInput, err, err_len, [&](ENV*, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jfloat, jfloat, jfloat)>(fn)(jni, cls, x, y, delta);
     });
 }
 
-int cordial_input_pass_input(void* fn, int pointer_id, float x, float y, int action, int width, int height,
-                             char* err, size_t err_len) {
+int intoxicated_input_pass_input(void* fn, int pointer_id, float x, float y, int action, int width, int height,
+                                 char* err, size_t err_len) {
     return input_call(fn, kNativeInput, err, err_len, [&](ENV*, JNIEnv* jni, jclass cls) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jint, jfloat, jfloat, jint, jint, jint)>(fn)(
             jni, cls, pointer_id, x, y, action, width, height);

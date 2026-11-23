@@ -1,7 +1,7 @@
 // symbol_table.h: the entry type of the `intoxicated_*_symbols(size_t* count)`
 // tables this directory hands the Rust side.
 //
-// `crates/cordial-runtime/src/bionic/mod.rs` reads each table as an array of
+// `crates/intoxicated-runtime/src/bionic/mod.rs` reads each table as an array of
 // (name, address) pairs, treats a null table as empty, skips entries with a
 // null name and installs the rest into the engine's import resolution, a
 // later table replacing an earlier one by name. So a table has static

@@ -4,7 +4,7 @@
 // The engine imports `__sF`, bionic's array of three FILE slots (stdin,
 // stdout, stderr) that its old `stdin`/`stdout`/`stderr` macros pointed into.
 // The runtime gives it zeroed storage for that array
-// (`crates/cordial-runtime/src/bionic/overrides.rs`: `intoxicated_legacy_sf_base`,
+// (`crates/intoxicated-runtime/src/bionic/overrides.rs`: `intoxicated_legacy_sf_base`,
 // 3 x `intoxicated_legacy_sf_stride` = 3 x 152 bytes, bionic's LP64 FILE). A
 // host stdio call handed a pointer into that storage would read the zeros as
 // a FreeBSD FILE. So each FILE-taking import the engine has is installed as one

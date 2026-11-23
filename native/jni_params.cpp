@@ -694,7 +694,7 @@ extern "C" {
 
 /// `MainGameActivity.nativeAppBridgeSetInitParams(InitParams)`, an instance
 /// native, on a plain object.
-int cordial_set_init_params(void* fn, const char* assets, int width, int height, char* err, size_t err_len) {
+int intoxicated_set_init_params(void* fn, const char* assets, int width, int height, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto self = std::make_shared<Object>();
         auto params = build_init_params(env, assets ? assets : "", width, height);
@@ -705,7 +705,7 @@ int cordial_set_init_params(void* fn, const char* assets, int width, int height,
 }
 
 /// `NativeGLInterface.nativeAppBridgeV2InitWithParams(InitParams)`.
-int cordial_appbridge_init(void* fn, const char* assets, int width, int height, char* err, size_t err_len) {
+int intoxicated_appbridge_init(void* fn, const char* assets, int width, int height, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto params = build_init_params(env, assets ? assets : "", width, height);
         reinterpret_cast<void (*)(JNIEnv*, jclass, jobject)>(fn)(jni, find_class(env, kNativeGL),
@@ -716,7 +716,7 @@ int cordial_appbridge_init(void* fn, const char* assets, int width, int height, 
 }
 
 /// `nativeAppBridgeV2StartAppWithParams(StartAppParams)`, with a new Surface.
-int cordial_appbridge_start_app(void* fn, const char* assets, int width, int height, char* err, size_t err_len) {
+int intoxicated_appbridge_start_app(void* fn, const char* assets, int width, int height, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto surface = make<Surface>(env);
         auto params = build_start_app_params(env, assets ? assets : "", width, height, surface);
@@ -728,8 +728,8 @@ int cordial_appbridge_start_app(void* fn, const char* assets, int width, int hei
 }
 
 /// `nativeAppBridgeV2UpdateSurfaceAppWithPlatformParams(Surface, PlatformParams)`.
-int cordial_appbridge_update_surface_app(void* fn, const char* assets, int width, int height, char* err,
-                                         size_t err_len) {
+int intoxicated_appbridge_update_surface_app(void* fn, const char* assets, int width, int height, char* err,
+                                             size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto surface = make<Surface>(env);
         auto params = build_platform_params(env, assets ? assets : "", width, height);
@@ -741,8 +741,8 @@ int cordial_appbridge_update_surface_app(void* fn, const char* assets, int width
 }
 
 /// `nativeAppBridgeV2UpdateSurfaceGameWithPlatformParams(Surface, PlatformParams, Activity)`.
-int cordial_appbridge_update_surface_game(void* fn, const char* assets, int width, int height, char* err,
-                                          size_t err_len) {
+int intoxicated_appbridge_update_surface_game(void* fn, const char* assets, int width, int height, char* err,
+                                              size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto surface = make<Surface>(env);
         auto params = build_platform_params(env, assets ? assets : "", width, height);
@@ -755,7 +755,7 @@ int cordial_appbridge_update_surface_game(void* fn, const char* assets, int widt
 }
 
 /// `NativeSettingsInterface.nativeSetDeviceInfo(DeviceParams)`.
-int cordial_set_device_info(void* fn, int width, int height, char* err, size_t err_len) {
+int intoxicated_set_device_info(void* fn, int width, int height, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto params = build_device_params(env, width, height);
         reinterpret_cast<void (*)(JNIEnv*, jclass, jobject)>(fn)(jni, find_class(env, kNativeSettings),
@@ -765,7 +765,7 @@ int cordial_set_device_info(void* fn, int width, int height, char* err, size_t e
 }
 
 /// `JNIAAssetManagerSetup.initNative(AssetManager)`, with a plain object.
-int cordial_asset_manager_init(void* fn, char* err, size_t err_len) {
+int intoxicated_asset_manager_init(void* fn, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto object = std::make_shared<Object>();
         reinterpret_cast<void (*)(JNIEnv*, jclass, jobject)>(fn)(jni, find_class(env, kAssetSetup),
@@ -777,7 +777,7 @@ int cordial_asset_manager_init(void* fn, char* err, size_t err_len) {
 
 /// `LocalStorageManager.initStorageManagerNativeV3`, static form: the class,
 /// a plain object and two strings.
-int cordial_storage_init(void* fn, const char* a, const char* b, char* err, size_t err_len) {
+int intoxicated_storage_init(void* fn, const char* a, const char* b, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto object = std::make_shared<Object>();
         reinterpret_cast<void (*)(JNIEnv*, jclass, jobject, jstring, jstring)>(fn)(
@@ -789,7 +789,7 @@ int cordial_storage_init(void* fn, const char* a, const char* b, char* err, size
 
 /// The same native, instance form: a LocalStorageManager, an AssetManager and
 /// two strings.
-int cordial_init_storage_manager(void* fn, const char* a, const char* b, char* err, size_t err_len) {
+int intoxicated_init_storage_manager(void* fn, const char* a, const char* b, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto manager = instance_of(env, find_class(env, kStorageManager));
         auto assets = make<AssetManager>(env);
@@ -803,7 +803,7 @@ int cordial_init_storage_manager(void* fn, const char* a, const char* b, char* e
 /// `FlagJniInterface.nativeInitializeNativeFlags(String[])`: one name per
 /// line of `names`, trailing CR and spaces dropped, blank lines skipped. The
 /// result object is the engine's and is not read here.
-int cordial_init_flags(void* fn, const char* names, char* err, size_t err_len) {
+int intoxicated_init_flags(void* fn, const char* names, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         std::vector<std::string> list;
         const std::string text = names ? names : "";
@@ -833,7 +833,7 @@ int cordial_init_flags(void* fn, const char* names, char* err, size_t err_len) {
 }
 
 /// `NativeGLInterface.readLocalFlags()`. The engine's answer is not used.
-int cordial_read_local_flags(void* fn, char* err, size_t err_len) {
+int intoxicated_read_local_flags(void* fn, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         reinterpret_cast<jobject (*)(JNIEnv*, jclass)>(fn)(jni, find_class(env, kNativeGL));
         return 0;
@@ -841,8 +841,8 @@ int cordial_read_local_flags(void* fn, char* err, size_t err_len) {
 }
 
 /// `NativeGLInterface.nativeInitClientSettings(String, String, String)I`.
-int cordial_init_client_settings(void* fn, const char* a, const char* b, const char* c, int* out_result, char* err,
-                                 size_t err_len) {
+int intoxicated_init_client_settings(void* fn, const char* a, const char* b, const char* c, int* out_result, char* err,
+                                     size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         const jint r = reinterpret_cast<jint (*)(JNIEnv*, jclass, jstring, jstring, jstring)>(fn)(
             jni, find_class(env, kNativeGL), jtext(env, a), jtext(env, b), jtext(env, c));
@@ -854,7 +854,7 @@ int cordial_init_client_settings(void* fn, const char* a, const char* b, const c
 }
 
 /// `nativePostClientSettingsLoadedInitialization3(List)`, with an empty list.
-int cordial_post_client_settings_loaded(void* fn, char* err, size_t err_len) {
+int intoxicated_post_client_settings_loaded(void* fn, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto list = make<ArrayList>(env);
         reinterpret_cast<void (*)(JNIEnv*, jclass, jobject)>(fn)(jni, find_class(env, kNativeGL), to_jni(env, list));
@@ -863,7 +863,7 @@ int cordial_post_client_settings_loaded(void* fn, char* err, size_t err_len) {
 }
 
 /// `FlagJniInterface.nativeGetFInt(String, int)I`.
-int cordial_get_fint(void* fn, const char* name, int fallback, int* out_result, char* err, size_t err_len) {
+int intoxicated_get_fint(void* fn, const char* name, int fallback, int* out_result, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         const jint r = reinterpret_cast<jint (*)(JNIEnv*, jclass, jstring, jint)>(fn)(
             jni, find_class(env, kFlagJni), jtext(env, name), fallback);
@@ -876,7 +876,7 @@ int cordial_get_fint(void* fn, const char* name, int fallback, int* out_result, 
 
 /// `MainGameActivity.nativePreloadFlagOverrides(String)`, an instance native,
 /// on a plain object, with the text unchanged.
-int cordial_preload_flag_overrides(void* fn, const char* json, char* err, size_t err_len) {
+int intoxicated_preload_flag_overrides(void* fn, const char* json, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto self = std::make_shared<Object>();
         reinterpret_cast<void (*)(JNIEnv*, jobject, jstring)>(fn)(jni, to_jni(env, self), jtext(env, json));
@@ -886,7 +886,7 @@ int cordial_preload_flag_overrides(void* fn, const char* json, char* err, size_t
 
 /// A bare static native on `NativeGLInterface`: nativeGameGlobalInit,
 /// nativeUpdateAdapterInit, nativeAppBridgeStartLuaAppDM.
-int cordial_appbridge_call_bare(void* fn, char* err, size_t err_len) {
+int intoxicated_appbridge_call_bare(void* fn, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         reinterpret_cast<void (*)(JNIEnv*, jclass)>(fn)(jni, find_class(env, kNativeGL));
         return 0;
@@ -894,7 +894,7 @@ int cordial_appbridge_call_bare(void* fn, char* err, size_t err_len) {
 }
 
 /// A bare static native on a named class.
-int cordial_appbridge_call_bare_cls(void* fn, const char* class_name, char* err, size_t err_len) {
+int intoxicated_appbridge_call_bare_cls(void* fn, const char* class_name, char* err, size_t err_len) {
     if (!class_name) {
         report(err, err_len, "no class name");
         return -1;
@@ -908,8 +908,8 @@ int cordial_appbridge_call_bare_cls(void* fn, const char* class_name, char* err,
 /// `NativeAppBridgeInterface.nativeAppBridgeAppStart(String, String, boolean,
 /// String, String, String)`, which is where the engine builds its start-up
 /// controller.
-int cordial_appbridge_app_start(void* fn, const char* a, const char* b, int flag, const char* c, const char* d,
-                                const char* e, char* err, size_t err_len) {
+int intoxicated_appbridge_app_start(void* fn, const char* a, const char* b, int flag, const char* c, const char* d,
+                                    const char* e, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jstring, jstring, jboolean, jstring, jstring, jstring)>(fn)(
             jni, find_class(env, kAppBridge), jtext(env, a), jtext(env, b), flag ? JNI_TRUE : JNI_FALSE,
@@ -919,7 +919,7 @@ int cordial_appbridge_app_start(void* fn, const char* a, const char* b, int flag
 }
 
 /// An instance native taking nothing (nativeRetryInit), on a plain object.
-int cordial_call_bare(void* fn, char* err, size_t err_len) {
+int intoxicated_call_bare(void* fn, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         auto self = std::make_shared<Object>();
         reinterpret_cast<void (*)(JNIEnv*, jobject)>(fn)(jni, to_jni(env, self));
@@ -928,7 +928,7 @@ int cordial_call_bare(void* fn, char* err, size_t err_len) {
 }
 
 /// `JNIActivityLifecycleCallbacks.nativeOn*(String)`, given an activity name.
-int cordial_activity_lifecycle(void* fn, const char* activity, char* err, size_t err_len) {
+int intoxicated_activity_lifecycle(void* fn, const char* activity, char* err, size_t err_len) {
     return bridge(fn, err, err_len, [&](ENV* env, JNIEnv* jni) {
         reinterpret_cast<void (*)(JNIEnv*, jclass, jstring)>(fn)(jni, find_class(env, kLifecycle),
                                                                   jtext(env, activity));
@@ -938,8 +938,8 @@ int cordial_activity_lifecycle(void* fn, const char* activity, char* err, size_t
 
 /// A static native on a named class taking zero to three Strings; a null
 /// string is passed as empty.
-int cordial_call_static_strings(void* fn, const char* class_name, const char* const* args, size_t count, char* err,
-                                size_t err_len) {
+int intoxicated_call_static_strings(void* fn, const char* class_name, const char* const* args, size_t count, char* err,
+                                    size_t err_len) {
     if (count > 3) {
         report(err, err_len, "more than three String arguments is not a call shape this bridge has");
         return -1;
@@ -973,8 +973,8 @@ int cordial_call_static_strings(void* fn, const char* class_name, const char* co
 }
 
 /// A static `(boolean, String)` native on a named class.
-int cordial_call_static_bool_string(void* fn, const char* class_name, int flag, const char* text, char* err,
-                                    size_t err_len) {
+int intoxicated_call_static_bool_string(void* fn, const char* class_name, int flag, const char* text, char* err,
+                                        size_t err_len) {
     if (!class_name) {
         report(err, err_len, "no class name");
         return -1;
@@ -987,7 +987,7 @@ int cordial_call_static_bool_string(void* fn, const char* class_name, int flag, 
 }
 
 /// A static `()Z` native on a named class; its answer in `*out_result`.
-int cordial_call_static_bare_bool(void* fn, const char* class_name, int* out_result, char* err, size_t err_len) {
+int intoxicated_call_static_bare_bool(void* fn, const char* class_name, int* out_result, char* err, size_t err_len) {
     if (!class_name) {
         report(err, err_len, "no class name");
         return -1;

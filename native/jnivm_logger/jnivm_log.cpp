@@ -6,7 +6,7 @@
 // lookup it could not answer ("Constructed Unresolved symbol", printed only
 // when libjnivm is built with its JNI trace, INTOXICATED_JNI_TRACE in cargo's
 // environment) also goes to the gap register in
-// `crates/cordial-runtime/src/gap_log.rs`, quiet or not, under kind 0 (JNI).
+// `crates/intoxicated-runtime/src/gap_log.rs`, quiet or not, under kind 0 (JNI).
 
 #include "log.h"
 

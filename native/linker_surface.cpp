@@ -38,7 +38,7 @@ long long monotonic_us() {
 
 } // namespace
 
-// cordial's hooked libc shims (s_open/s_openat/s_access/... with the root-file
+// The runtime's hooked libc shims (s_open/s_openat/s_access/... with the root-file
 // hiding, /proc redirect and bionic struct translation) are installed into the
 // engine's import table. But the engine also resolves symbols dynamically via
 // dlsym, and Roblox's Android anti-cheat uses that to fetch the *raw* host libc

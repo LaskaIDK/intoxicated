@@ -73,7 +73,7 @@ fn main() {
     let lib_dir = prefix.join("lib");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     // Cargo's default static kind bundles each archive into this crate's
-    // rlib, which the final link places after cordial-runtime's. That
+    // rlib, which the final link places after intoxicated-runtime's. That
     // ordering is load-bearing: the runtime declares about a hundred of these
     // archives' symbols itself (the fortify and bionic_* shims, the audio and
     // MessageBus entry points), and they resolve only because this rlib comes
@@ -86,7 +86,7 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=c++");
     // The linker archive's zip reader (core/libziparchive) is written against
     // zlib, and mcpelauncher-linker's CMakeLists links it publicly. Nothing
-    // in cordial-run keeps a reference to it, so --as-needed leaves libz out
+    // in intoxicated-run keeps a reference to it, so --as-needed leaves libz out
     // of DT_NEEDED; the request stays because the archive's dependency is real.
     println!("cargo:rustc-link-lib=dylib=z");
     // libthr. dlopen and dlsym are in FreeBSD's libc, so there is no libdl.

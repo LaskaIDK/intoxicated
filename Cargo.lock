@@ -73,20 +73,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
-name = "cordial-runtime"
-version = "0.13.2"
-dependencies = [
- "crc32fast",
- "iced-x86",
- "intoxicated-linker-sys",
- "libc",
- "miniz_oxide",
- "serde_json",
- "sha2",
- "ureq",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,6 +191,20 @@ name = "intoxicated-linker-sys"
 version = "0.13.2"
 dependencies = [
  "cmake",
+]
+
+[[package]]
+name = "intoxicated-runtime"
+version = "0.13.2"
+dependencies = [
+ "crc32fast",
+ "iced-x86",
+ "intoxicated-linker-sys",
+ "libc",
+ "miniz_oxide",
+ "serde_json",
+ "sha2",
+ "ureq",
 ]
 
 [[package]]

@@ -385,7 +385,7 @@ static int g_pipe_wr[PIPE_TAB];
 static int g_pipe_n;
 static pthread_mutex_t g_pipe_lock = PTHREAD_MUTEX_INITIALIZER;
 int pipe2(int fds[2], int flags) {
-    // Raw syscall, NOT the libc pipe2 (this IS the libc pipe2 for cordial-run, so
+    // Raw syscall, NOT the libc pipe2 (this IS the libc pipe2 for intoxicated-run, so
     // calling it would recurse).
     int r = (int)syscall(SYS_pipe2, fds, flags);
     if (r == 0) {
@@ -765,11 +765,11 @@ int bionic_timerfd_settime(int fd, int flags, const void *new_value, void *old_v
 // of the whole raw-syscall trap (native/syscall_trap.c). Linux-convention errno
 // is applied by the caller via the -1 return; the shims set a FreeBSD errno which
 // intoxicated_fbsd_errno_to_linux maps there.
-struct CordialSystemSymbolDecl { const char* name; void* addr; };
-extern const struct CordialSystemSymbolDecl* intoxicated_system_symbols(size_t* count);
+struct IntoxicatedSystemSymbolDecl { const char* name; void* addr; };
+extern const struct IntoxicatedSystemSymbolDecl* intoxicated_system_symbols(size_t* count);
 static void* intoxicated_shim(const char* name) {
     size_t n = 0;
-    const struct CordialSystemSymbolDecl* t = intoxicated_system_symbols(&n);
+    const struct IntoxicatedSystemSymbolDecl* t = intoxicated_system_symbols(&n);
     for (size_t i = 0; i < n; i++) {
         if (t[i].name && strcmp(t[i].name, name) == 0) return t[i].addr;
     }
@@ -1059,8 +1059,8 @@ int uname(struct intoxicated_bionic_utsname *u) {
     // a Linux kernel, not FreeBSD. x86_64 matches what the client runs and what the
     // x86_64 Roblox APK targets.
     // The trailing `-g<hash>` must read as a real 12-hex kernel git hash: the old
-    // `-gcordial` suffix was a literal "this is Cordial" fingerprint in a string
-    // the anti-cheat can report verbatim.
+    // suffix spelled the inherited project's name, a literal fingerprint in a
+    // string the anti-cheat can report verbatim.
     strlcpy(u->release, "5.10.157-android13-4-00003-gb5a8f0e7c2d1", sizeof u->release);
     strlcpy(u->version, "#1 SMP PREEMPT Thu Jan 1 00:00:00 UTC 2026",
             sizeof u->version);

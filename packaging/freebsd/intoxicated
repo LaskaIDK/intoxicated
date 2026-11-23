@@ -12,8 +12,15 @@
 #   intoxicated --update-apk         # re-download the Roblox build, then exit
 # Where the checkout lives; INTOXICATED_REPO overrides it.
 REPO="${INTOXICATED_REPO:-$HOME/intoxicated}"
-BIN="$REPO/target/release/cordial-run"
+BIN="$REPO/target/release/intoxicated-run"
 FETCH="$REPO/target/release/intoxicated-fetch"
+# The client was target/release/cordial-run before the rename. A checkout last
+# built before it has only that binary, so that one is run (the launch below
+# says so) until the next cargo build adds intoxicated-run, which then wins.
+OLD_BIN="$REPO/target/release/cordial-run"
+if [ ! -x "$BIN" ] && [ -x "$OLD_BIN" ]; then
+  BIN="$OLD_BIN"
+fi
 # Where the Roblox build lives. native/system_paths.cpp derives what it hides in
 # /proc/self/maps from the --lib-dir and --apk actually passed, so this is a
 # convention, not a requirement.
@@ -21,7 +28,7 @@ APKDIR="${XDG_CACHE_HOME:-$HOME/.cache}/intoxicated/apk"
 APK="$APKDIR/candidate-0.apk"
 ENGINE="$APKDIR/lib/x86_64/libroblox.so"
 # The client's data. profiles/<name>/ holds the session, flags.json and Roblox's
-# own storage; cordial-run derives the same directory from XDG_DATA_HOME.
+# own storage; intoxicated-run derives the same directory from XDG_DATA_HOME.
 DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/intoxicated"
 
 # DISPLAY/XAUTHORITY are inherited from the terminal's X session, not hard-coded.
@@ -115,7 +122,7 @@ fetch_apk() {
 
 # Flags the launcher keeps in the profile's flags.json. Each is put back on every
 # launch, but only when its key is absent, so a value chosen by hand is left
-# alone and a new or reset profile gets them too. cordial-run re-sends the
+# alone and a new or reset profile gets them too. intoxicated-run re-sends the
 # document every five seconds, so the engine's own flag reloader cannot revert
 # them mid-session.
 FLAGS_FILE="${INTOXICATED_FLAGS:-$DATADIR/profiles/default/flags.json}"
@@ -151,12 +158,12 @@ ensure_flags() {
   ensure_flag FIntRenderForceVideoMemorySize "${INTOXICATED_VIDEO_MEMORY:-1610612736}" "video memory budget raised"
 }
 
-# join_link ARG: print the link cordial-run will be given for ARG (a place id or
-# a link), or fail after cordial-run has said on stderr why it is refused. The
-# check is cordial-run's own, the one --join-url applies, so the launcher takes
-# exactly what the client takes. ARG is never echoed: roblox.com's link carries
-# a one-time sign-in ticket, which the check drops. It goes in on stdin, so it
-# is not in another process's arguments either.
+# join_link ARG: print the link intoxicated-run will be given for ARG (a place
+# id or a link), or fail after intoxicated-run has said on stderr why it is
+# refused. The check is intoxicated-run's own, the one --join-url applies, so
+# the launcher takes exactly what the client takes. ARG is never echoed:
+# roblox.com's link carries a one-time sign-in ticket, which the check drops.
+# It goes in on stdin, so it is not in another process's arguments either.
 join_link() {
   case "$1" in
     *[!0-9]*) link="$1" ;;
@@ -206,6 +213,10 @@ set -- --lib-dir "$APKDIR/lib/x86_64" --apk "$APK" --host-libc --game-activity -
 # Any Game.launch stops it, and only one for the link's own place counts as the
 # link arriving, so a join is never doubled.
 [ -n "$JOIN" ] && export INTOXICATED_DEEPLINK_RETRY=1
+
+if [ "$BIN" = "$OLD_BIN" ]; then
+  echo "intoxicated: running $BIN, built before the rename; cargo build --release in $REPO builds intoxicated-run" >&2
+fi
 
 i=0
 while [ $i -lt 4 ]; do

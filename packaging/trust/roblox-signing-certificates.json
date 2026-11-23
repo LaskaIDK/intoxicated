@@ -14,7 +14,7 @@
     "download fails closed until a digest is added here, which is the correct",
     "direction to fail and needs to be a one-line fix somebody can make quickly.",
     "",
-    "Adding one is a decision, not a chore: a digest added here is a key Cordial",
+    "Adding one is a decision, not a chore: a digest added here is a key Intoxicated",
     "will accept builds from forever. Take it from an APK you already trust, and",
     "record where it came from."
   ],

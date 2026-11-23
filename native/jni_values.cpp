@@ -790,8 +790,9 @@ bool trace_class_loader() {
     return on;
 }
 bool trace_text() {
-    // Shared with the runtime's input module, which reads the same variable.
-    static const bool on = switch_on("CORDIAL_TRACE_TEXT");
+    // Shared with the runtime's input module, which reads the same variable
+    // and says so once when only its old name, CORDIAL_TRACE_TEXT, is set.
+    static const bool on = switch_on("INTOXICATED_TRACE_TEXT");
     return on;
 }
 
@@ -827,29 +828,29 @@ using namespace intoxicated;
 
 extern "C" {
 
-void cordial_set_display_size(int width, int height) {
+void intoxicated_set_display_size(int width, int height) {
     set_display_size(width, height);
 }
 
-void cordial_set_display_physical_mm(int width_mm, int height_mm) {
+void intoxicated_set_display_physical_mm(int width_mm, int height_mm) {
     set_physical_mm(width_mm, height_mm);
 }
 
-void cordial_set_touchscreen_present(int present) {
+void intoxicated_set_touchscreen_present(int present) {
     set_touchscreen(present);
 }
 
-void cordial_set_ui_mode_night(int night_mode) {
+void intoxicated_set_ui_mode_night(int night_mode) {
     set_night(night_mode);
 }
 
-void cordial_set_files_dir(const char* dir) {
+void intoxicated_set_files_dir(const char* dir) {
     set_files_dir(dir);
 }
 
 /// The User-Agent into `buf`, truncated to `n - 1` bytes and NUL-terminated.
 /// Returns the full length, so a short buffer can be told from a short value.
-size_t cordial_build_user_agent(char* buf, size_t n) {
+size_t intoxicated_build_user_agent(char* buf, size_t n) {
     const std::string ua = user_agent();
     if (buf && n > 0) {
         const size_t copied = ua.size() < n - 1 ? ua.size() : n - 1;
@@ -859,43 +860,43 @@ size_t cordial_build_user_agent(char* buf, size_t n) {
     return ua.size();
 }
 
-void cordial_set_bootstrap(void (*hook)()) {
+void intoxicated_set_bootstrap(void (*hook)()) {
     g_bootstrap.store(hook, std::memory_order_release);
 }
 
-void cordial_identity_set_sinks(void (*on_login)(const char*), void (*on_logout)()) {
+void intoxicated_identity_set_sinks(void (*on_login)(const char*), void (*on_logout)()) {
     g_login_sink.store(on_login, std::memory_order_release);
     g_logout_sink.store(on_logout, std::memory_order_release);
 }
 
-void cordial_app_ready_set_sink(void (*sink)(const char*)) {
+void intoxicated_app_ready_set_sink(void (*sink)(const char*)) {
     g_app_ready_sink.store(sink, std::memory_order_release);
 }
 
-void cordial_home_interactive_set_sink(void (*sink)()) {
+void intoxicated_home_interactive_set_sink(void (*sink)()) {
     g_home_sink.store(sink, std::memory_order_release);
 }
 
-void cordial_identity_publish(int64_t user_id, const char* username, const char* display_name,
-                              int64_t membership_type, int is_under13, int has_subscription) {
+void intoxicated_identity_publish(int64_t user_id, const char* username, const char* display_name,
+                                  int64_t membership_type, int is_under13, int has_subscription) {
     identity_publish(user_id, username, display_name, membership_type, is_under13 != 0, has_subscription != 0);
 }
 
-void cordial_identity_clear() {
+void intoxicated_identity_clear() {
     identity_clear();
 }
 
-int64_t cordial_textbox_handle() {
+int64_t intoxicated_textbox_handle() {
     return textbox_handle();
 }
 
-uint32_t cordial_textbox_generation() {
+uint32_t intoxicated_textbox_generation() {
     return textbox_generation();
 }
 
 /// 1 with the focused box's spec in `*out`, 0 with `*out` untouched when no
 /// spec is known.
-int cordial_textbox_info(TextBoxSpec* out) {
+int intoxicated_textbox_info(TextBoxSpec* out) {
     TextBoxSpec spec{};
     if (!textbox_spec(&spec)) {
         return 0;
@@ -906,15 +907,15 @@ int cordial_textbox_info(TextBoxSpec* out) {
     return 1;
 }
 
-int cordial_textbox_text(char* buf, int len) {
+int intoxicated_textbox_text(char* buf, int len) {
     return copy_out(textbox_text(), buf, len);
 }
 
 /// Test seam: focus `handle` with a spec built from fifteen separate scalars,
 /// in `NativeTextBoxInfo`'s argument order.
-void cordial_textbox_test_focus(int64_t handle, const char* text, float s0, float s1, float s2, float s3, float s4,
-                                int s5, int s6, int s7, int s8, int s9, int s10, int s11, int s12, int s13,
-                                int s14) {
+void intoxicated_textbox_test_focus(int64_t handle, const char* text, float s0, float s1, float s2, float s3, float s4,
+                                    int s5, int s6, int s7, int s8, int s9, int s10, int s11, int s12, int s13,
+                                    int s14) {
     TextBoxSpec spec{};
     spec.x = s0;
     spec.y = s1;
@@ -935,27 +936,27 @@ void cordial_textbox_test_focus(int64_t handle, const char* text, float s0, floa
 }
 
 /// Test seams: focus and blur as `showKeyboard` and `hideKeyboard` would.
-void cordial_textbox_focused(int64_t handle, const char* text, const TextBoxSpec* spec) {
+void intoxicated_textbox_focused(int64_t handle, const char* text, const TextBoxSpec* spec) {
     textbox_focus(handle, text ? text : "", spec);
 }
 
-void cordial_textbox_blurred() {
+void intoxicated_textbox_blurred() {
     textbox_blur();
 }
 
-uint32_t cordial_ime_state_generation() {
+uint32_t intoxicated_ime_state_generation() {
     return ime_generation();
 }
 
-int cordial_ime_state_text(char* buf, int len) {
+int intoxicated_ime_state_text(char* buf, int len) {
     return copy_out(ime_text(), buf, len);
 }
 
-void cordial_ime_state_selection(int* start, int* end) {
+void intoxicated_ime_state_selection(int* start, int* end) {
     ime_selection(start, end);
 }
 
-uint32_t cordial_games_loaded() {
+uint32_t intoxicated_games_loaded() {
     return games_loaded();
 }
 

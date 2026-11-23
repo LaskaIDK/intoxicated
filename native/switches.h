@@ -3,7 +3,7 @@
 //
 // AGENTS.md: replaced code takes the INTOXICATED_ name. The old name is not
 // read any more, but a run that still sets it is told so once per read,
-// the same notice `crates/cordial-runtime/src/android/mod.rs`'s
+// the same notice `crates/intoxicated-runtime/src/android/mod.rs`'s
 // `warn_if_renamed` gives for the switches renamed on the Rust side.
 #pragma once
 

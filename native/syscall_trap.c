@@ -34,7 +34,7 @@
 //
 // `INTOXICATED_SYSCALL_TRAP=off` disables the whole thing (control). The sites are
 // not listed here: they move with every Roblox build, so the loader finds them
-// in the library file at load (crates/cordial-runtime/src/syscall_sites.rs) and
+// in the library file at load (crates/intoxicated-runtime/src/syscall_sites.rs) and
 // passes the list in.
 #if defined(__FreeBSD__)
 

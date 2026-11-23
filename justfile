@@ -127,10 +127,10 @@ client *args:
     fi
     # The development control surface (devctl.rs), on by default because this
     # recipe exists to be poked at. It costs a socket in the profile directory
-    # and nothing else until something connects. CORDIAL_DEV_CONTROL=0 turns it
-    # off.
-    export CORDIAL_DEV_CONTROL="${CORDIAL_DEV_CONTROL:-1}"
-    if [ "$CORDIAL_DEV_CONTROL" != 0 ]; then
+    # and nothing else until something connects. INTOXICATED_DEV_CONTROL=0 turns
+    # it off.
+    export INTOXICATED_DEV_CONTROL="${INTOXICATED_DEV_CONTROL:-1}"
+    if [ "$INTOXICATED_DEV_CONTROL" != 0 ]; then
         echo "dev control on" >&2
     fi
     # A long default timer on purpose: a run that ends on its own while somebody

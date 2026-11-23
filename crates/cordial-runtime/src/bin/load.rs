@@ -87,7 +87,7 @@ env:
   INTOXICATED_TRACE=1                log libc calls (WARNING: wraps variadic
                                      functions with fixed-arity ones, which is
                                      not ABI-safe — it changes behaviour)
-  CORDIAL_ANDROID_TRACE=1            log Android API calls (safe; no variadics)
+  INTOXICATED_ANDROID_TRACE=1        log Android API calls (safe; no variadics)
   INTOXICATED_MONITOR=<n>            open the window centred on the nth
                                      Xinerama monitor (0 is the first) rather
                                      than at 0,0
@@ -1186,7 +1186,7 @@ fn main() -> ExitCode {
         }
     }
 
-    cordial_runtime::android::set_trace(std::env::var_os("CORDIAL_ANDROID_TRACE").is_some());
+    cordial_runtime::android::set_trace(std::env::var_os("INTOXICATED_ANDROID_TRACE").is_some());
 
     // Who is signed in, before anything can ask.
     //

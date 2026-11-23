@@ -1,23 +1,24 @@
-//! Cordial's runtime layer.
+//! Intoxicated's runtime: everything `cordial-run` needs to run Roblox's
+//! Android x86-64 engine as a native FreeBSD process.
 //!
-//! Today this is the symbol table and the load path: it registers the Android
-//! shared libraries Roblox links against as virtual libraries backed by Cordial's
-//! own implementations, then loads `libroblox.so` against them with the AOSP
-//! bionic linker.
-//!
-//! Nothing here runs Roblox yet. See docs/findings.md.
+//! The engine is loaded by the bionic linker in `intoxicated-linker-sys` and
+//! linked against the tables built here: [`bionic`] answers its libc imports
+//! with FreeBSD's own functions, translated where the two disagree, and
+//! [`android`] answers the NDK (assets, the window, the looper, the
+//! configuration) over the APK, X11, Vulkan and kqueue. The rest is the
+//! client around it: the profile and its session, flags, links, the web view
+//! hand-off and the development control socket. `src/bin/load.rs` puts it
+//! together.
 
-/// Window title: name, version, and which graphics API is actually in use.
-///
-/// Roblox links GLES2 and EGL and only `dlopen`s Vulkan, so GLES is the path
-/// that has to work; naming it in the title means a screenshot says which
-/// backend produced it without anyone having to ask.
+/// The title of a window this process opens, naming the build and the
+/// `backend` drawing into it.
 pub fn window_title(backend: &str) -> String {
     format!("Intoxicated {} ({backend})", env!("CARGO_PKG_VERSION"))
 }
 
 pub mod account;
 pub mod android;
+pub mod bionic;
 pub mod bus;
 pub mod cookie_jar;
 pub mod deeplink;
@@ -36,9 +37,9 @@ pub mod profile_lock;
 pub mod roblox_settings;
 pub mod secrets;
 pub mod secure_values;
-pub mod bionic;
-pub mod mimalloc_lib;
 pub mod storage;
+pub mod webview;
+
 pub mod stub_table;
 pub use stub_table as stubs;
 pub mod resolve;
@@ -46,4 +47,3 @@ pub use resolve as symtab;
 pub mod syscall_sites;
 pub mod gap_log;
 pub use gap_log as unimplemented;
-pub mod webview;

@@ -1,93 +1,45 @@
-//! `Linking.openURL` — the engine asking the host to open a link.
+//! `Linking.openURL`: the engine asking the host to open a link.
 //!
-//! Clicking Terms, Privacy, or an experience's external link did nothing in
-//! Cordial while Sober opened a browser. Not a bug: nothing was ever bound to
-//! answer the request.
+//! Terms, Privacy and an experience's external links do not go through an
+//! Android `Intent`. The engine sends a message bus request, protocol
+//! `Linking`, method `openURL`, carrying `{"url": ...}`, and waits for
+//! `{"success": <bool>}`, which decides what it shows the user next. Nothing
+//! answered that request before this module, so every such link silently did
+//! nothing.
 //!
-//! **It is not an `Intent`.** Roblox's own Java builds the `ACTION_VIEW`
-//! intent on Android, and Roblox's Java is exactly the layer Cordial replaces,
-//! so no `android/content/Intent` appears anywhere in this path -- consistent
-//! with `docs/analysis/deep-links.md`, which found every `Intent` line in the
-//! Android capture belonging to Google Play services rather than to Roblox's
-//! own pid. What the engine actually does is bind a message-bus *request*:
-//! protocol `Linking`, method `openURL`, payload `{"url": "..."}`, and it
-//! waits for `{"success": <bool>}` back.
+//! The vocabulary is what the engine's own `Linking` protocol getters
+//! (`getProtocolName`, `getOpenURLId`, `getUrlKey`, `getSuccessKey`) returned
+//! in the notes this project started from; it is fixed here rather than read
+//! back from the engine.
 //!
-//! The vocabulary is not guessed. `libroblox.so` exports zero-argument getters
-//! for every piece of it -- `getProtocolName`, `getOpenURLId`, `getUrlKey`,
-//! `getSuccessKey` -- and their values were read out of a running engine and
-//! recorded in `docs/analysis/deep-links.md`: `"Linking"`, `"openURL"`,
-//! `"url"`. The live ClientSettings for this build corroborate the shape by
-//! name, `FFlagKeepLinkingOpenUrlRequestHandlerBound` among them.
-//!
-//! This is the request/response half of the bus, which is why it needs
-//! `setRequestHandlerRaw` rather than the `doSubscribeRaw` the inbound
-//! direction uses. `deeplink.cpp` handles links coming *in*; this is the way
-//! out.
+//! The URL is never printed, at any verbosity: a link from the app can carry
+//! a sign-in ticket.
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr};
 
-/// Read out of a running engine, not inferred from the class names. See the
-/// module doc.
+/// The bus protocol the engine sends link requests on.
 const PROTOCOL: &str = "Linking";
+/// The method of an open request.
 const METHOD: &str = "openURL";
 
-/// What the engine hands over, and the only field of it Cordial reads.
-const URL_KEY: &str = "url";
-
-/// Answer one `openURL` request.
-///
-/// Runs on whichever engine thread issued the request. `urlopen::open` talks
-/// to the portal over a fresh session-bus connection, so it does not need the
-/// GTK thread and must not take it -- blocking the engine's thread on a GTK
-/// round trip is how the pump gets stalled.
-extern "C" fn on_open_url(request: *const c_char, out: *mut c_char, out_len: usize) -> c_int {
-    if request.is_null() || out.is_null() || out_len == 0 {
-        return 0;
-    }
-    // SAFETY: the bus hands over a NUL-terminated string it owns for the
-    // duration of the call.
-    let raw = unsafe { CStr::from_ptr(request) }.to_string_lossy().into_owned();
-    let opened = open_from_request(&raw);
-
-    let body = if opened { "{\"success\":true}" } else { "{\"success\":false}" };
-    let Ok(c) = CString::new(body) else { return 0 };
-    let bytes = c.as_bytes_with_nul();
-    if bytes.len() > out_len {
-        return 0;
-    }
-    // SAFETY: length checked against the caller's buffer immediately above.
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, out, bytes.len()) };
-    1
-}
-
-/// Parse the request and open the URL, returning whether it actually opened.
-///
-/// **Never logs the URL.** A link can carry credentials in its query string,
-/// and this codebase has printed one in full before -- `docs/analysis/deep-links.md`
-/// section 6.3 records it. Failures name the reason, not the address.
-///
-/// **Never reports success it did not achieve.** The engine's Lua shows the
-/// user something based on that boolean, so a refused scheme returning `true`
-/// would put "link opened" in front of somebody whose browser never moved.
-/// That is AGENTS.md's rule about stubs that lie, with a user-visible
-/// consequence attached.
-fn open_from_request(raw: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+/// What to tell the engine about one request's text. True only when the
+/// desktop took the link: the engine acts on the answer, so a success that
+/// did not happen would mislead the user.
+fn handle(request: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(request) else {
         eprintln!("[linking] openURL request was not JSON");
         return false;
     };
-    let Some(url) = value.get(URL_KEY).and_then(|u| u.as_str()) else {
-        eprintln!("[linking] openURL request carried no {URL_KEY:?}");
+    let Some(url) = value.get("url").and_then(serde_json::Value::as_str) else {
+        eprintln!("[linking] openURL request carried no \"url\"");
         return false;
     };
-    // The URL comes from the engine, which got it from Lua, which got it from
-    // an experience's script or a web page. Attacker-controlled, and treated
+    // A game script can put anything in the request, so the scheme is checked,
+    // and it is checked once, the same way for every caller that opens links
     // that way: `desktop::open_url` refuses anything that is not http or
     // https before it spawns anything, which covers `file://`, `javascript:` and
-    // `mailto:`. The engine has its own scheme validation
-    // (`DFFlagEnableOpenUrlSchemeValidation`) and it is not relied on -- it
-    // runs on the far side of this call and its lists are not visible here.
+    // custom handlers. It also reaps the browser on a thread of its own, so the
+    // engine thread that asked is never held up.
     match crate::desktop::open_url(url) {
         Ok(()) => true,
         Err(e) => {
@@ -97,11 +49,37 @@ fn open_from_request(raw: &str) -> bool {
     }
 }
 
-/// Bind the handler. `symbol` resolves a name in the loaded engine.
-///
-/// Called once, after the message bus exists. A failure is reported and not
-/// fatal: a client that cannot open links is worth having, and this is exactly
-/// the shape of thing that should not stop a launch.
+/// The answer for `success`, NUL-terminated, into `out`. False, writing
+/// nothing, when it does not fit.
+fn write_answer(success: bool, out: &mut [u8]) -> bool {
+    let answer: &[u8] = if success { b"{\"success\":true}\0" } else { b"{\"success\":false}\0" };
+    match out.get_mut(..answer.len()) {
+        Some(dst) => {
+            dst.copy_from_slice(answer);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The bus's request sink for `Linking.openURL`, called on whichever engine
+/// thread sends the request. Returns non-zero after writing an answer; zero
+/// lets the bus layer answer `{"success":false}` itself.
+extern "C" fn on_open_url(request: *const c_char, out: *mut c_char, len: usize) -> c_int {
+    if request.is_null() || out.is_null() || len == 0 {
+        return 0;
+    }
+    // SAFETY: the bus layer hands a NUL-terminated request and a zeroed
+    // buffer of `len` bytes, both live for the call.
+    let (text, buf) = unsafe {
+        (CStr::from_ptr(request).to_string_lossy(), std::slice::from_raw_parts_mut(out.cast::<u8>(), len))
+    };
+    c_int::from(write_answer(handle(&text), buf))
+}
+
+/// Answer the engine's `Linking.openURL` from now on. `symbol` resolves a
+/// name in the loaded engine. Call once, before the looper starts; nothing
+/// here can stop the launch.
 pub fn arm(symbol: impl Fn(&str) -> Option<*mut c_void>) {
     let Some(set) = symbol(crate::bus::SET_REQUEST_HANDLER_RAW) else {
         println!("  linking: setRequestHandlerRaw is not exported; external links will not open");
@@ -117,30 +95,73 @@ pub fn arm(symbol: impl Fn(&str) -> Option<*mut c_void>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_request_with_no_url_is_refused_rather_than_guessed_at() {
-        assert!(!open_from_request("{}"));
-        assert!(!open_from_request(r#"{"notaurl":"https://example.com"}"#));
+    /// The sink as the bus layer calls it, with a zeroed buffer of `len`.
+    fn ask(request: &str, len: usize) -> (c_int, Vec<u8>) {
+        let request = std::ffi::CString::new(request).unwrap();
+        let mut buf = vec![0u8; len];
+        let rc = on_open_url(request.as_ptr(), buf.as_mut_ptr().cast(), buf.len());
+        (rc, buf)
     }
 
-    #[test]
-    fn a_malformed_request_is_refused() {
-        assert!(!open_from_request("not json at all"));
-        assert!(!open_from_request(""));
+    fn answer_of(buf: &[u8]) -> &str {
+        CStr::from_bytes_until_nul(buf).unwrap().to_str().unwrap()
     }
 
+    // No vector here may be an http or https URL: that would start a browser.
     #[test]
-    fn a_refused_scheme_reports_failure_and_does_not_lie() {
-        // The engine's Lua shows the user something based on this boolean, so
-        // these must be false rather than optimistic. They also never reach
-        // the bus: `urlopen` validates before connecting.
-        for hostile in [
+    fn a_request_that_cannot_be_opened_is_answered_false() {
+        for request in [
+            "{}",
+            r#"{"notaurl":"https://example.com"}"#,
+            "not json at all",
+            "",
             r#"{"url":"file:///etc/passwd"}"#,
             r#"{"url":"javascript:alert(1)"}"#,
-            r#"{"url":"mailto:someone@example.com"}"#,
+            r#"{"url":"mailto:nobody"}"#,
             r#"{"url":"example.com"}"#,
+            r#"{"url":5}"#,
+            "5",
         ] {
-            assert!(!open_from_request(hostile), "{hostile} must be refused");
+            assert!(!handle(request), "{request}");
+            let (rc, buf) = ask(request, 64);
+            assert_eq!(rc, 1, "{request}");
+            assert_eq!(answer_of(&buf), r#"{"success":false}"#, "{request}");
         }
+    }
+
+    #[test]
+    fn an_answer_that_does_not_fit_is_not_written() {
+        // `{"success":false}` and its NUL are 18 bytes.
+        let (rc, buf) = ask("{}", 16);
+        assert_eq!(rc, 0);
+        assert!(buf.iter().all(|&b| b == 0));
+        let (rc, buf) = ask("{}", 18);
+        assert_eq!(rc, 1);
+        assert_eq!(answer_of(&buf), r#"{"success":false}"#);
+        let mut exact = [0u8; 17];
+        assert!(write_answer(true, &mut exact));
+        assert_eq!(&exact, b"{\"success\":true}\0");
+    }
+
+    #[test]
+    fn null_arguments_are_left_to_the_bus_layer() {
+        let mut buf = [0u8; 64];
+        assert_eq!(on_open_url(std::ptr::null(), buf.as_mut_ptr().cast(), buf.len()), 0);
+        assert_eq!(on_open_url(c"{}".as_ptr(), std::ptr::null_mut(), 64), 0);
+        assert_eq!(on_open_url(c"{}".as_ptr(), buf.as_mut_ptr().cast(), 0), 0);
+        assert!(buf.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn invalid_utf8_is_read_lossily() {
+        let mut buf = [0u8; 64];
+        let request = b"{\"url\":\"\xff\"}\0";
+        assert_eq!(on_open_url(request.as_ptr().cast(), buf.as_mut_ptr().cast(), buf.len()), 1);
+        assert_eq!(answer_of(&buf), r#"{"success":false}"#);
+    }
+
+    #[test]
+    fn a_missing_native_is_reported_not_fatal() {
+        arm(|_| None);
     }
 }

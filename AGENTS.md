@@ -35,7 +35,7 @@ A change is finished when it has been run, not when it compiles.
          --apk ~/.cache/intoxicated/apk/candidate-0.apk --host-libc
 
 4. Behaviour in game is checked in game, through the devctl socket: start the
-   client with `CORDIAL_DEV_CONTROL=1` and talk to `<profile>/devctl.sock`.
+   client with `INTOXICATED_DEV_CONTROL=1` and talk to `<profile>/devctl.sock`.
 
 Anything not tested this way is labelled INFERRED, in the code comment and in
 the commit message. Never report a result that was not observed.

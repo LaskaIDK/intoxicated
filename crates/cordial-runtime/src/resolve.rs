@@ -401,10 +401,6 @@ pub fn build(host_libc: bool) -> SymbolTable {
 
     register_vulkan(&mut table);
 
-    for (symbol, address) in crate::mimalloc_lib::overrides() {
-        table.add(crate::mimalloc_lib::LIBRARY_NAME, symbol, address, Source::Cordial);
-    }
-
     // Always registered. Whether FMOD opens it is decided by
     // `org.fmod.FMOD.supportsAAudio()` (native/fmod_java.cpp).
     table.ensure(AAUDIO_SONAME);

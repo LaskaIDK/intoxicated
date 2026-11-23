@@ -1968,7 +1968,7 @@ mod tests {
     /// copy. Needs a Vulkan GPU without ETC2 (NVIDIA, or llvmpipe), so it is
     /// ignored by default:
     ///
-    /// `CORDIAL_GRAPHICS=vulkan cargo test --release -p cordial-runtime --lib -- --ignored etc2_round_trip`
+    /// `INTOXICATED_GRAPHICS=vulkan cargo test --release -p cordial-runtime --lib -- --ignored etc2_round_trip`
     ///
     /// With `INTOXICATED_ETC_EMULATION=off` it checks the control instead:
     /// the feature stays unreported.

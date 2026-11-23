@@ -1,66 +1,60 @@
-//! A development control surface: a socket that drives Cordial's own input and
-//! captures its own framebuffer, so an agent can test the client without a
-//! human at the keyboard.
+//! The development control socket: how a harness drives the running client
+//! and reads it back, without touching the X server.
 //!
-//! This exists because of what debugging Cordial actually costs. On 2026-08-21
-//! a rendering bug took most of a session and every wrong turn in it was an
-//! instrument failure rather than a reasoning failure: `mainWorkCallback` was
-//! read as a per-frame heartbeat when it fires exactly twice in healthy runs
-//! too, `onFlagsLoaded`'s byte count looked like a delivery readout and is a
-//! constant, and present counts collapse to 1.0/s from the idle throttle
-//! whenever input is not being driven. Meanwhile nothing here could screenshot
-//! a Wayland surface at all -- five methods were tried and all five were
-//! refused by the compositor or the kernel -- so every visual check ended with
-//! a human being asked to look at the window and describe it.
+//! Off unless `INTOXICATED_DEV_CONTROL` is set to anything but empty or `0`.
+//! Then [`start`] binds a Unix stream socket, `<profile>/devctl.sock` unless
+//! `INTOXICATED_DEV_CONTROL_SOCKET` names another path, makes it `0600`, and
+//! serves it on one thread. Connections are served one at a time; each line
+//! in gets exactly one line out.
 //!
-//! **Two rules shape the whole design, and both come from AGENTS.md.**
+//! - Input (`move`, `click`, `down`, `up`, `key`, `tap`, `text`, `scroll`,
+//!   `fullscreen`, `windowed`, `focus`, `xkey`) is queued and answered `ok`
+//!   at once. `ok` means queued, not applied: the looper pump applies the
+//!   queue on its own thread, through the client's own input path, as if the
+//!   events had come from the window ([`apply_queued`]). The engine's input
+//!   natives are never called from the socket thread.
+//! - State (`info`, `textbox`, `natives`, `loopers`, `pointerlock`, `latency`)
+//!   is read and answered on the socket thread.
+//! - `screenshot <path>` asks the Vulkan layer for the next frame.
+//! - `bussub`, `buslast` and `deeplink` reach the engine's message bus through
+//!   `deeplink::dev_request`, which blocks this thread for at most 5 s.
 //!
-//! Input is delivered by calling Cordial's own `input::pass_*` entry points,
-//! never by synthesising events at the compositor. `XTestFake*`, `ydotool`,
-//! `wlr-virtual-keyboard` and the RemoteDesktop portal all land on whatever
-//! has focus, which is the developer's session, and one of them has already
-//! hijacked a cursor mid-session. Cordial *is* the client, so there is nothing
-//! to send through: the calls go straight in.
-//!
-//! And nothing here reads Roblox's internal state. The engine publishes no
-//! accessibility tree -- measured on 2026-08-21, four ways, all negative; see
+//! Nothing is sent to the X server: XTest or anything like it lands on
+//! whatever has focus, which is the user's desktop. And nothing can be asked
+//! but coordinates, counters and frames. The engine draws its interface
+//! itself and hands the Android side no view hierarchy (see
 //! ADR-019 -- so there is no semantic element list to offer
-//! and obtaining one would mean engine introspection, which ADR-001 and
-//! ADR-003 place permanently out of scope. This surface works in coordinates
-//! and pixels, which is exactly what a human tester has.
+//! a harness), which works from coordinates and `screenshot` instead.
 //!
-//! Off unless asked for. The socket is created only when `CORDIAL_DEV_CONTROL`
-//! is set, it lives inside the profile directory so ADR-012's one-instance
-//! rule covers it, and no plugin can reach it: ADR-007 gives plugins effects
-//! rather than channels, and a socket that drives input is precisely the
-//! channel ADR-003 exists to prevent.
+//! The reply formats are fixed: harnesses parse them, and the fields of
+//! `info` are only ever appended to.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// One queued instruction, drained by the pump.
-///
-/// Queued rather than executed on the socket thread because the engine's input
-/// natives are called from the pump everywhere else in this codebase --
-/// `CORDIAL_SCRIPT` included -- and an engine that has only ever been handed
-/// input from one thread is not somewhere to discover thread-safety from.
-#[derive(Debug, Clone)]
+/// The switch.
+const ENV: &str = "INTOXICATED_DEV_CONTROL";
+/// The socket path override.
+const SOCKET_ENV: &str = "INTOXICATED_DEV_CONTROL_SOCKET";
+
+/// One queued input command.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// Pointer motion to window coordinates.
     Move { x: f32, y: f32 },
+    /// One press or release of `button` at window coordinates.
     Button { x: f32, y: f32, down: bool, button: i32 },
+    /// One key event: an evdev code and the modifier state.
     Key { down: bool, evdev: i32, modifiers: i32 },
+    /// Text, typed one character at a time.
     Text(String),
+    /// A wheel turn of `detents` at window coordinates.
     Scroll { x: f32, y: f32, detents: f32 },
-    /// Fullscreen the window, or restore it.
-    ///
-    /// Here because a resize is the one condition that has ever produced the
-    /// render stall this surface was built to investigate, and until now the
-    /// only way to drive one was `CORDIAL_SCRIPT`, which is fixed at launch --
-    /// so provoking it meant restarting the client, which loses the state you
-    /// were trying to provoke it in.
+    /// Fullscreen on or off.
     Fullscreen(bool),
     /// A real focus change, handled exactly as a `FocusIn`/`FocusOut` from
     /// the X server would be (keys and buttons released on a loss, the
@@ -75,12 +69,13 @@ pub enum Cmd {
 /// Queued commands, each with when its line was read, for the latency trace.
 static QUEUE: Mutex<Vec<(std::time::Instant, Cmd)>> = Mutex::new(Vec::new());
 
-/// Commands accepted since start, so `info` can show the surface is live even
-/// when the thing being driven is not.
+/// Commands accepted since start. A `click` is three, a `tap` two.
 static ACCEPTED: AtomicU64 = AtomicU64::new(0);
 
+/// Queue one command and wake the pump to apply it.
 fn push(c: Cmd) {
-    if let Ok(mut q) = QUEUE.lock() {
+    {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         q.push((std::time::Instant::now(), c));
     }
     ACCEPTED.fetch_add(1, Ordering::Relaxed);
@@ -89,138 +84,164 @@ fn push(c: Cmd) {
     crate::android::looper::wake_pump();
 }
 
-/// Take everything queued. Called once per pump tick.
+/// Everything queued so far, oldest first, leaving the queue empty.
 pub fn drain() -> Vec<(std::time::Instant, Cmd)> {
-    match QUEUE.lock() {
-        Ok(mut q) if !q.is_empty() => std::mem::take(&mut *q),
-        _ => Vec::new(),
-    }
+    std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Where the socket lives for this profile.
-///
-/// Inside the profile directory rather than `XDG_RUNTIME_DIR` so that the
-/// profile lock already decides who owns it: two instances cannot share a
-/// profile, so they cannot collide on this either.
-pub fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("CORDIAL_DEV_CONTROL_SOCKET") {
-        return PathBuf::from(p);
-    }
-    crate::profile::active().join("devctl.sock")
+/// Whether the switch is on: valid UTF-8, neither empty nor exactly `0`.
+fn switch_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Whether the surface was asked for.
+/// Whether this run asked for the socket. Read once.
 pub fn enabled() -> bool {
-    matches!(std::env::var("CORDIAL_DEV_CONTROL").as_deref(), Ok(v) if v != "0" && !v.is_empty())
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::android::warn_if_renamed("CORDIAL_DEV_CONTROL", ENV);
+        switch_on(std::env::var(ENV).ok().as_deref())
+    })
 }
 
-/// Start the listener, if it was asked for.
-///
-/// Failure to bind is reported and then ignored: a development aid that
-/// refuses to launch the client would be worse than one that is absent, and
-/// the caller has no better answer than carrying on without it.
+/// Where the socket goes: `INTOXICATED_DEV_CONTROL_SOCKET` as given, else
+/// `devctl.sock` in the active profile.
+pub fn socket_path() -> PathBuf {
+    match std::env::var_os(SOCKET_ENV) {
+        Some(p) => PathBuf::from(p),
+        None => crate::profile::active().join("devctl.sock"),
+    }
+}
+
+/// Bind the socket at `path`, owner-only.
+fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // A socket a killed client left behind. Removing it is safe because this
+    // process already holds the profile's lock. Anything that is not a
+    // socket is left where it is, and the bind below reports it.
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        let _ = std::fs::remove_file(path);
+    }
+    let listener = UnixListener::bind(path)?;
+    // The umask's mode keeps other users out only while the socket is inside
+    // the `0700` profile; an override path may not be. FreeBSD needs write
+    // permission on a socket to connect to it.
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(listener)
+}
+
+/// Bind and start serving, if this run asked for the socket. Called once,
+/// after the profile is latched and before the engine loads. A failure is
+/// one line on stdout and never stops the launch.
 pub fn start() {
     if !enabled() {
         return;
     }
+    crate::android::warn_if_renamed("CORDIAL_DEV_CONTROL_SOCKET", SOCKET_ENV);
     let path = socket_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // A stale socket from a killed instance would otherwise make every later
-    // run fail to bind. Safe because the profile lock has already established
-    // that no other instance owns this directory.
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
-        Ok(l) => l,
-        Err(e) => {
-            println!("  devctl: could not bind {} ({e}); continuing without it", path.display());
-            return;
-        }
-    };
-    println!("  devctl: listening on {}", path.display());
-    std::thread::Builder::new()
-        .name("cordial-devctl".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                // One connection at a time, handled inline. The clients are
-                // test harnesses issuing a command and reading one reply;
-                // concurrency here would buy nothing and would make the
-                // ordering of queued input ambiguous, which is the one
-                // property a test harness actually needs.
-                serve(stream);
-            }
-        })
-        .ok();
-}
-
-fn serve(stream: UnixStream) {
-    let reader = match stream.try_clone() {
-        Ok(s) => BufReader::new(s),
-        Err(_) => return,
-    };
-    let mut out = stream;
-    for line in reader.lines().map_while(Result::ok) {
-        let reply = handle(line.trim());
-        if writeln!(out, "{reply}").is_err() {
-            return;
-        }
-        let _ = out.flush();
+    let started = bind(&path).and_then(|listener| {
+        std::thread::Builder::new().name("intoxicated-devctl".into()).spawn(move || serve(listener))
+    });
+    match started {
+        Ok(_) => println!("  devctl: listening on {}", path.display()),
+        Err(e) => println!("  devctl: could not bind {} ({e}); continuing without it", path.display()),
     }
 }
 
-/// The whole protocol: one line in, one line out, `ok` or `err <why>`.
-///
-/// Line-oriented and textual rather than a framed binary format because every
-/// client of this is either a test script or an agent, and both benefit far
-/// more from being drivable by `socat` in a pinch than from an efficient
-/// encoding. Screenshots are the exception and are written to a path rather
-/// than returned inline, so the reply stays one short line.
-fn handle(line: &str) -> String {
+/// Serve connections one at a time, in the order they arrive.
+fn serve(listener: UnixListener) {
+    for conn in listener.incoming() {
+        match conn {
+            Ok(stream) => connection(stream),
+            // Out of descriptors, say. Waiting a moment keeps a persistent
+            // error from spinning this thread.
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+/// One connection: any number of lines, each answered before the next is
+/// read. Ends silently at end of stream, on a write error, or on a line that
+/// is not UTF-8.
+fn connection(stream: UnixStream) {
+    let Ok(read_side) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_side);
+    let mut writer = stream;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            return;
+        };
+        let mut out = reply(line.trim());
+        out.push('\n');
+        if writer.write_all(out.as_bytes()).and_then(|()| writer.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+/// A coordinate or a detent count, as Rust's `f32` parsing reads it.
+fn num(v: Option<&str>) -> Option<f32> {
+    v?.parse().ok()
+}
+
+/// An integer: optional sign and decimal digits.
+fn int(v: Option<&str>) -> Option<i32> {
+    v?.parse().ok()
+}
+
+/// The reply to one line, already trimmed.
+fn reply(line: &str) -> String {
     let mut it = line.split_whitespace();
-    let Some(verb) = it.next() else { return "ok".into() };
-    let num = |s: Option<&str>| s.and_then(|v| v.parse::<f32>().ok());
+    let Some(verb) = it.next() else {
+        return "ok".into();
+    };
     match verb {
         "ping" => "ok".into(),
-        "info" => info_line(),
-        "textbox" => textbox_line(),
-        // Every input to the pointer-lock decision, including the engine's own
+        "info" => info(),
+        "textbox" => textbox(),
+        "loopers" => loopers(),
+        // The window module's own report, verbatim: it owns the format and the
         // answer. See `x11_window::pointer_lock_report`.
         "pointerlock" => crate::android::x11_window::pointer_lock_report(),
-        // A test seam for the one input to the lock decision that cannot be
-        // produced from outside a game. See `input::FAKE_ENGINE_LOCK` for what
-        // a reading taken with it set does and does not establish.
-        "fakeenginelock" => match it.next() {
-            Some(v @ ("true" | "false" | "clear")) => {
-                let code = match v {
-                    "true" => 2,
-                    "false" => 1,
-                    _ => 0,
-                };
-                crate::android::input::FAKE_ENGINE_LOCK
-                    .store(code, std::sync::atomic::Ordering::Relaxed);
-                format!("ok fakeenginelock={v}")
-            }
-            _ => "err fakeenginelock <true|false|clear>".into(),
-        },
-        // `natives <class>` -- what the engine registered on a Java class, as
-        // opposed to what it exported. See `registered_natives`' own doc for
-        // the weeks-old wrong conclusion this exists to settle.
+        // What the engine's own pointer-lock getter is made to answer: 2 true,
+        // 1 false, 0 the engine's real answer.
+        "fakeenginelock" => {
+            let (value, word) = match it.next() {
+                Some("true") => (2, "true"),
+                Some("false") => (1, "false"),
+                Some("clear") => (0, "clear"),
+                _ => return "err fakeenginelock <true|false|clear>".into(),
+            };
+            crate::android::input::FAKE_ENGINE_LOCK.store(value, Ordering::Relaxed);
+            format!("ok fakeenginelock={word}")
+        }
+        // The natives the engine registered on a Java class. For a class it
+        // never registered the linker answers `class not registered`, which
+        // is counted as three words like any other answer.
         "natives" => match it.next() {
             Some(class) => {
                 let list = intoxicated_linker_sys::game_activity::registered_natives(class);
-                if list.is_empty() {
+                let words = list.split_whitespace().count();
+                if words == 0 {
                     format!("ok class={class} natives=0")
                 } else {
-                    format!(
-                        "ok class={class} natives={} {list}",
-                        list.split_whitespace().count()
-                    )
+                    format!("ok class={class} natives={words} {list}")
                 }
             }
             None => "err natives <java/class/Name>".into(),
         },
-        "loopers" => loopers_line(),
         // `buslast <id>`, `bussub <id>` and `deeplink <url>`: the engine's
         // message bus, read and written from the looper the way
         // `deeplink::tick` does it. What a join link publishes and what the
@@ -237,12 +258,9 @@ fn handle(line: &str) -> String {
             }
             _ => "err move <x> <y>".into(),
         },
-        // A click is a press and a release with a move in front of it, because
-        // the engine tracks the pointer position separately from the button
-        // and a button arriving at a stale position lands somewhere else.
         "click" => match (num(it.next()), num(it.next())) {
             (Some(x), Some(y)) => {
-                let button = it.next().and_then(|b| b.parse::<i32>().ok()).unwrap_or(1);
+                let button = int(it.next()).unwrap_or(1);
                 push(Cmd::Move { x, y });
                 push(Cmd::Button { x, y, down: true, button });
                 push(Cmd::Button { x, y, down: false, button });
@@ -252,43 +270,42 @@ fn handle(line: &str) -> String {
         },
         "down" | "up" => match (num(it.next()), num(it.next())) {
             (Some(x), Some(y)) => {
-                let button = it.next().and_then(|b| b.parse::<i32>().ok()).unwrap_or(1);
+                let button = int(it.next()).unwrap_or(1);
                 push(Cmd::Button { x, y, down: verb == "down", button });
                 "ok".into()
             }
             _ => format!("err {verb} <x> <y> [button]"),
         },
-        // Keys are evdev codes, matching `input::pass_key_event` and every
-        // other caller in the tree. Naming them would mean a second keymap to
-        // keep correct, and the one that already exists is the compositor's.
+        // A press only for exactly `down`; any other word, or none, is a
+        // release.
         "key" => {
-            let down = matches!(it.next(), Some("down"));
-            match it.next().and_then(|v| v.parse::<i32>().ok()) {
+            let down = it.next() == Some("down");
+            match int(it.next()) {
                 Some(evdev) => {
-                    let modifiers = it.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                    let modifiers = int(it.next()).unwrap_or(0);
                     push(Cmd::Key { down, evdev, modifiers });
                     "ok".into()
                 }
                 None => "err key <down|up> <evdev-code> [modifiers]".into(),
             }
         }
-        "tap" => match it.next().and_then(|v| v.parse::<i32>().ok()) {
+        "tap" => match int(it.next()) {
             Some(evdev) => {
-                let modifiers = it.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                let modifiers = int(it.next()).unwrap_or(0);
                 push(Cmd::Key { down: true, evdev, modifiers });
                 push(Cmd::Key { down: false, evdev, modifiers });
                 "ok".into()
             }
             None => "err tap <evdev-code> [modifiers]".into(),
         },
-        "text" => {
-            let rest = line.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim();
-            if rest.is_empty() {
-                return "err text <string>".into();
+        // The rest of the line, inner whitespace kept.
+        "text" => match line[verb.len()..].trim() {
+            "" => "err text <string>".into(),
+            text => {
+                push(Cmd::Text(text.to_string()));
+                "ok".into()
             }
-            push(Cmd::Text(rest.to_string()));
-            "ok".into()
-        }
+        },
         "fullscreen" | "windowed" => {
             push(Cmd::Fullscreen(verb == "fullscreen"));
             "ok".into()
@@ -327,8 +344,8 @@ fn handle(line: &str) -> String {
             _ => format!("ok {}", crate::android::input::latency_summary()),
         },
         "scroll" => match (num(it.next()), num(it.next()), num(it.next())) {
-            (Some(x), Some(y), Some(d)) => {
-                push(Cmd::Scroll { x, y, detents: d });
+            (Some(x), Some(y), Some(detents)) => {
+                push(Cmd::Scroll { x, y, detents });
                 "ok".into()
             }
             _ => "err scroll <x> <y> <detents>".into(),
@@ -336,24 +353,19 @@ fn handle(line: &str) -> String {
         // The capture the compositor would not give us. See `android::frame_capture`.
         "screenshot" => match it.next() {
             Some(path) => match crate::android::vk_layer::request_capture(path) {
-                Ok(desc) => format!("ok {desc}"),
-                Err(e) => format!("err {e}"),
+                Ok(description) => format!("ok {description}"),
+                Err(reason) => format!("err {reason}"),
             },
             None => "err screenshot <path>".into(),
         },
-        _ => format!("err unknown verb {verb:?}"),
+        other => format!("err unknown verb {other:?}"),
     }
 }
 
-/// Counters worth having in one place, so a harness can tell a frozen client
-/// from a slow one without a debugger.
-///
-/// `presents` is the number that actually distinguishes them: a wedged engine
-/// leaves it fixed while `polls` keeps climbing, which is exactly the shape the
-/// 2026-08-21 freeze turned out to have -- 42 presents and 74 million polls.
-fn info_line() -> String {
-    let presents =
-        crate::android::glcount::QUEUE_PRESENT.load(Ordering::Relaxed);
+/// `info`: presents, the frame summary when there is one, commands accepted,
+/// the swapchain's extent, the pid, the worst frame and the present mode.
+fn info() -> String {
+    let presents = crate::android::glcount::QUEUE_PRESENT.load(Ordering::Relaxed);
     let (w, h) = crate::android::vk_layer::last_extent();
     // Fields are only ever appended here: harnesses parse this line.
     // `worst30s` is the longest frame since the last health line (which the
@@ -369,44 +381,31 @@ fn info_line() -> String {
     )
 }
 
-/// What the focused field currently contains, so a test can assert on it.
-///
-/// This is the one reading the text harness could not take. Nothing else here
-/// reports it: the editor's own change signal prints nothing, `text ->` prints
-/// a byte count rather than the string, and `cordial_screenshot` reads the
-/// engine's swapchain, which cannot see a GTK widget at all. So every check of
-/// typing before this verb existed asserted on the *path* -- that a spec
-/// arrived, that the client survived -- and left "did the right characters end
-/// up in the box" to a human squinting at a screenshot. A guard that inserted
-/// every character twice would have passed all of it.
-///
-/// **The text itself is withheld by default**, on the same switch the trace
-/// lines use, because a focused field is as often a password box as a search
-/// bar and this socket is a development aid rather than a place to leak one.
-/// The counts and the caret are always given, and they are enough to catch the
-/// failure that switch exists to make visible: doubled characters change
-/// `chars`, and the harness can assert on that without ever seeing a field.
+/// `textbox`: the focused box, its generation, and the text buffer as the
+/// client holds it, the text itself redacted unless the input module's show
+/// switch is on.
 ///
 /// The value is the field `input` keeps for the focused box, read without
 /// refilling it: exactly the text and caret the engine was last told.
-fn textbox_line() -> String {
+fn textbox() -> String {
     let focus = intoxicated_linker_sys::game_activity::focused_textbox();
     let (text, caret) = crate::android::input::text_buffer_peek();
     format!(
         "ok focus={} gen={} rev={} chars={} bytes={} caret={caret}{} text={}",
-        focus.map(|h| h.to_string()).unwrap_or_else(|| "none".into()),
+        focus.map_or_else(|| "none".to_string(), |h| h.to_string()),
         intoxicated_linker_sys::game_activity::textbox_generation(),
         crate::android::input::text_buffer_revision(),
         text.chars().count(),
         text.len(),
-        textbox_font_fields(),
+        font_block(),
         crate::android::input::redacted(&text),
     )
 }
 
 /// The focused box's font-and-alignment ints.
 ///
-/// **`xAlign`/`yAlign` are confirmed (mocktail's `NativeTextBoxInfo`
+/// **`xAlign`, `yAlign` and `multiline` are named from the engine's own
+/// `TextBoxInfo` (the Java
 /// constructor field order, 2026-08-30), and so is `i9` as `font`.**
 /// `i10`/`i11` (`textInputType`, `returnKeyType`) are settled by the same
 /// evidence but kept numbered here because nothing downstream reads them yet.
@@ -416,33 +415,29 @@ fn textbox_line() -> String {
 /// still how a slot this file gets wrong in a future Roblox build would be
 /// caught.
 ///
-/// Nothing here is sensitive, so unlike the text there is no switch on it: an
-/// alignment, an input type and a font id say nothing about what was typed.
-fn textbox_font_fields() -> String {
+/// Empty when the linker has no info for the focused box. None of these is
+/// sensitive, so none is ever withheld.
+fn font_block() -> String {
     let Some(info) = intoxicated_linker_sys::game_activity::focused_textbox_info() else {
         return String::new();
     };
     format!(
         " xAlign={} yAlign={} multiline={} font={} textInputType={} returnKeyType={} \
          textWrapped={}",
-        info.x_alignment, info.y_alignment, info.multiline, info.font,
-        info.text_input_type, info.return_key_type, info.text_wrapped
+        info.x_alignment,
+        info.y_alignment,
+        info.multiline,
+        info.font,
+        info.text_input_type,
+        info.return_key_type,
+        info.text_wrapped,
     )
 }
 
-/// Every ALooper in the process, and whether anything is still happening on it.
-///
-/// **The reading this exists for is a frozen client.** The startup freeze
-/// leaves the engine's own thread inside `ALooper_pollOnce` with the process
-/// near idle, and a backtrace cannot tell "waiting between events" from
-/// "waiting for an event that can never come" -- both are `epoll_wait`. Three
-/// numbers separate them: how many descriptors the looper has registered (zero
-/// means only `ALooper_wake` can ever make it return), how long since a poll
-/// last found anything, and how long since anybody woke it.
-///
-/// One line per looper, `tid=` first, because loopers are per-thread and the
-/// thread id is what a backtrace gives you to join on.
-fn loopers_line() -> String {
+/// `loopers`: every looper in creation order, with how long since each last
+/// found work and was last woken (`since_wake` equals `now` for one never
+/// woken).
+fn loopers() -> String {
     let (now, stats) = crate::android::looper::snapshot();
     let mut out = format!("ok now={now} loopers={}", stats.len());
     for s in &stats {
@@ -450,9 +445,9 @@ fn loopers_line() -> String {
             " | tid={} fds={} [{}] polls={} events={} wakes={} since_event={}ms since_wake={}ms",
             s.tid,
             s.fds,
-            // The descriptors themselves, as `fd:ident:cb`. A count told us a
-            // spinning looper had exactly one registration; naming it is what
-            // turns that into something to go and look at.
+            // `fd:ident:flag` per registration, the pump's display
+            // connection included, so a descriptor that stopped being
+            // watched shows up here before it shows up as a hang.
             s.list,
             s.polls,
             s.events,
@@ -466,18 +461,21 @@ fn loopers_line() -> String {
 
 /// Monotonic milliseconds since the surface first ran, for the input paths
 /// that want an event time. Started lazily rather than at load so that a run
-/// which never enables this pays nothing for it.
+/// driven late does not begin with a large timestamp: the clock starts the
+/// first time devctl needs one.
 fn now_ms() -> i64 {
-    static CLOCK: OnceLock<std::time::Instant> = OnceLock::new();
-    CLOCK.get_or_init(std::time::Instant::now).elapsed().as_millis() as i64
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
-/// Apply everything queued. Called from the pump, once per tick.
-///
-/// The handle is the pump's own `game_activity_handle`; the wheel path is the
-/// only one that needs it, because it goes through AGDK's motion queue rather
-/// than through a bare native the way the others do.
+/// Apply everything queued, in order, on the pump thread. Called by the
+/// looper pump on every iteration, after the host input was drained, with
+/// the GameActivity handle the pump holds.
 pub fn apply_queued(handle: i64) {
+    if !enabled() {
+        return;
+    }
     for (queued_at, cmd) in drain() {
         crate::android::input::note_devctl_command(queued_at);
         match cmd {
@@ -485,33 +483,18 @@ pub fn apply_queued(handle: i64) {
             Cmd::Button { x, y, down, button } => {
                 crate::android::input::script_button(handle, x, y, down, button, now_ms())
             }
-            Cmd::Key { down, evdev, modifiers } => {
-                crate::android::input::pass_key_event(down, evdev, modifiers)
-            }
-            Cmd::Text(s) => {
-                // **Per character, through the same path a keystroke takes.**
-                //
-                // This used to call `pass_text` once with the whole string,
-                // which reaches the engine but never touches Cordial's own text
-                // buffer -- and the editor draws from that buffer. So the MCP
-                // could type into a box, the engine would act on it (search
-                // suggestions updated), and the editor showed an empty field
-                // with a caret. That is not a bug in the editor; it is this
-                // command bypassing the thing the editor reads.
-                //
-                // It also meant `cordial_text` could not exercise the
-                // per-keystroke path at all, so an agent testing text entry
-                // through the MCP was testing a paste and reporting on typing.
-                // `handle` here is the **GameActivity** handle, which is what
+            Cmd::Key { down, evdev, modifiers } => crate::android::input::pass_key_event(down, evdev, modifiers),
+            Cmd::Text(text) => {
+                // Typed per character through the path a keystroke takes, so
+                // the client's own text buffer and the editor both see it.
+                // The handle is the GameActivity handle
                 // `script_type` wants -- the handle the pump was given and
                 // passes to `apply_queued`. Handing it the *focused textbox*
-                // handle instead segfaulted the client on the first keystroke,
-                // silently, with no panic and the log ending mid-`pass_key_event`.
-                crate::android::input::script_type(handle, &s, now_ms());
+                // handle instead crashed the client on the first keystroke
+                // (recorded in the inherited notes, not re-run).
+                crate::android::input::script_type(handle, &text, now_ms());
             }
-            Cmd::Scroll { x, y, detents } => {
-                crate::android::input::wheel(handle, x, y, 0.0, detents, now_ms())
-            }
+            Cmd::Scroll { x, y, detents } => crate::android::input::wheel(handle, x, y, 0.0, detents, now_ms()),
             Cmd::Fullscreen(on) => crate::android::backend_set_fullscreen(on),
             Cmd::Focus(focus_in) => {
                 if let Some(w) = crate::android::x11_window::current() {
@@ -526,4 +509,207 @@ pub fn apply_queued(handle: i64) {
         }
     }
     crate::android::input::clear_input_origin();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The queue and the counter are process-wide; tests that use them take
+    /// turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn queued() -> Vec<Cmd> {
+        drain().into_iter().map(|(_, c)| c).collect()
+    }
+
+    fn mv(x: f32, y: f32) -> Cmd {
+        Cmd::Move { x, y }
+    }
+
+    fn button(x: f32, y: f32, down: bool, button: i32) -> Cmd {
+        Cmd::Button { x, y, down, button }
+    }
+
+    fn key(down: bool, evdev: i32, modifiers: i32) -> Cmd {
+        Cmd::Key { down, evdev, modifiers }
+    }
+
+    #[test]
+    fn every_line_gets_its_reply_and_queues_what_it_says() {
+        let _serial = serial();
+        drain();
+        let cases: Vec<(&str, &str, Vec<Cmd>)> = vec![
+            ("", "ok", vec![]),
+            ("ping", "ok", vec![]),
+            ("move 10 20", "ok", vec![mv(10.0, 20.0)]),
+            ("move 10", "err move <x> <y>", vec![]),
+            ("click 5 6", "ok", vec![mv(5.0, 6.0), button(5.0, 6.0, true, 1), button(5.0, 6.0, false, 1)]),
+            ("click 5 6 x", "ok", vec![mv(5.0, 6.0), button(5.0, 6.0, true, 1), button(5.0, 6.0, false, 1)]),
+            ("click 1e3 -2.5 3", "ok", vec![mv(1000.0, -2.5), button(1000.0, -2.5, true, 3), button(1000.0, -2.5, false, 3)]),
+            ("down 1 2 3", "ok", vec![button(1.0, 2.0, true, 3)]),
+            ("up 1 2", "ok", vec![button(1.0, 2.0, false, 1)]),
+            ("up a b", "err up <x> <y> [button]", vec![]),
+            ("down 1", "err down <x> <y> [button]", vec![]),
+            ("key down 30 1", "ok", vec![key(true, 30, 1)]),
+            ("key DOWN 30", "ok", vec![key(false, 30, 0)]),
+            ("key up +30 junk", "ok", vec![key(false, 30, 0)]),
+            ("key down", "err key <down|up> <evdev-code> [modifiers]", vec![]),
+            ("key", "err key <down|up> <evdev-code> [modifiers]", vec![]),
+            ("tap 28", "ok", vec![key(true, 28, 0), key(false, 28, 0)]),
+            ("tap", "err tap <evdev-code> [modifiers]", vec![]),
+            ("text   hello  world  ", "ok", vec![Cmd::Text("hello  world".into())]),
+            ("text", "err text <string>", vec![]),
+            ("fullscreen", "ok", vec![Cmd::Fullscreen(true)]),
+            ("windowed", "ok", vec![Cmd::Fullscreen(false)]),
+            ("focus in", "ok", vec![Cmd::Focus(true)]),
+            ("focus out", "ok", vec![Cmd::Focus(false)]),
+            ("focus sideways", "err focus <in|out>", vec![]),
+            ("focus", "err focus <in|out>", vec![]),
+            ("xkey down 7", "err xkey <down|up> <x-keycode 8..255> [x-state]", vec![]),
+            ("xkey down 256", "err xkey <down|up> <x-keycode 8..255> [x-state]", vec![]),
+            ("xkey down", "err xkey <down|up> <x-keycode 8..255> [x-state]", vec![]),
+            ("xkey press 25", "err xkey <down|up> <x-keycode> [x-state]", vec![]),
+            ("xkey up 255 1", "ok", vec![Cmd::XKey { down: false, keycode: 255, state: 1 }]),
+            ("xkey down 8", "ok", vec![Cmd::XKey { down: true, keycode: 8, state: 0 }]),
+            ("scroll 1 2", "err scroll <x> <y> <detents>", vec![]),
+            ("scroll 1 2 -3", "ok", vec![Cmd::Scroll { x: 1.0, y: 2.0, detents: -3.0 }]),
+            ("screenshot", "err screenshot <path>", vec![]),
+            ("fakeenginelock maybe", "err fakeenginelock <true|false|clear>", vec![]),
+            ("natives", "err natives <java/class/Name>", vec![]),
+            ("frobnicate", "err unknown verb \"frobnicate\"", vec![]),
+            ("PING", "err unknown verb \"PING\"", vec![]),
+            ("say\"hi\\", "err unknown verb \"say\\\"hi\\\\\"", vec![]),
+        ];
+        for (line, want, cmds) in cases {
+            assert_eq!(reply(line), want, "{line:?}");
+            assert_eq!(queued(), cmds, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn accepted_counts_each_queued_command() {
+        let _serial = serial();
+        drain();
+        let before = ACCEPTED.load(Ordering::Relaxed);
+        reply("click 1 2");
+        reply("tap 30");
+        reply("move 1");
+        reply("ping");
+        assert_eq!(ACCEPTED.load(Ordering::Relaxed) - before, 5);
+        let info = reply("info");
+        assert!(info.contains(&format!(" accepted={} ", before + 5)), "{info}");
+        drain();
+    }
+
+    #[test]
+    fn fakeenginelock_sets_the_override() {
+        let lock = &crate::android::input::FAKE_ENGINE_LOCK;
+        let _serial = serial();
+        let was = lock.load(Ordering::Relaxed);
+        assert_eq!(reply("fakeenginelock true"), "ok fakeenginelock=true");
+        assert_eq!(lock.load(Ordering::Relaxed), 2);
+        assert_eq!(reply("fakeenginelock false"), "ok fakeenginelock=false");
+        assert_eq!(lock.load(Ordering::Relaxed), 1);
+        assert_eq!(reply("fakeenginelock clear"), "ok fakeenginelock=clear");
+        assert_eq!(lock.load(Ordering::Relaxed), 0);
+        lock.store(was, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn state_replies_have_their_fields_in_order() {
+        let info = reply("info");
+        let pid = std::process::id();
+        assert!(info.starts_with("ok presents="), "{info}");
+        let fields = [" accepted=", " extent=", &format!(" pid={pid} "), " worst30s=", "ms present_mode="];
+        let mut at = 0;
+        for f in fields {
+            at += info[at..].find(f).unwrap_or_else(|| panic!("{f} in {info}"));
+        }
+        let textbox = reply("textbox");
+        assert!(textbox.starts_with("ok focus="), "{textbox}");
+        for f in [" gen=", " rev=", " chars=", " bytes=", " caret=", " text=<"] {
+            assert!(textbox.contains(f), "{f} in {textbox}");
+        }
+        assert!(reply("loopers").starts_with("ok now="));
+        assert!(reply("natives java/lang/Object").starts_with("ok class=java/lang/Object natives="));
+        assert!(reply("latency").starts_with("ok "));
+        assert_eq!(reply("latency reset"), "ok");
+        assert_eq!(reply("pointerlock"), "err no X11 window");
+    }
+
+    #[test]
+    fn the_switch_is_off_unless_set_to_something_but_zero() {
+        assert!(!switch_on(None));
+        assert!(!switch_on(Some("")));
+        assert!(!switch_on(Some("0")));
+        assert!(switch_on(Some("1")));
+        assert!(switch_on(Some("00")));
+        assert!(switch_on(Some("yes")));
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("intoxicated-devctl-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_connection_carries_lines_until_it_ends() {
+        let _serial = serial();
+        drain();
+        let dir = scratch("conn");
+        let path = dir.join("sub/devctl.sock");
+        let listener = bind(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (s, _) = listener.accept().unwrap();
+                connection(s);
+            }
+        });
+
+        let mut c = UnixStream::connect(&path).unwrap();
+        // CRLF, blank and padded lines, and a last line with no newline.
+        c.write_all(b"ping\r\n   \n  frobnicate  \nmove 1 2").unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut c, &mut got).unwrap();
+        assert_eq!(got, "ok\nok\nerr unknown verb \"frobnicate\"\nok\n");
+        assert_eq!(queued(), vec![mv(1.0, 2.0)]);
+
+        // A line that is not UTF-8 ends the connection without a reply.
+        let mut c = UnixStream::connect(&path).unwrap();
+        c.write_all(b"ping\n\xff\xfe\nping\n").unwrap();
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut c, &mut got).unwrap();
+        assert_eq!(got, "ok\n");
+        server.join().unwrap();
+
+        // A stale socket is replaced; anything else in the way is not.
+        drop(bind(&path).unwrap());
+        let file = dir.join("not-a-socket");
+        std::fs::write(&file, b"keep").unwrap();
+        assert!(bind(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_applied_while_the_switch_is_off() {
+        let _serial = serial();
+        drain();
+        reply("move 3 4");
+        if !enabled() {
+            apply_queued(0);
+            assert_eq!(queued(), vec![mv(3.0, 4.0)]);
+        }
+        drain();
+    }
 }

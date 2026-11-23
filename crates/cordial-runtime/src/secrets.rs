@@ -12,23 +12,26 @@
 //! somewhere the user did not ask for. The name stays because the check is for
 //! somebody who set it under that name.
 //!
-//! **Nothing in this module prints a secret at any verbosity.** Bodies are
-//! passed as strings and never formatted into a message; where a length is
+//! A body is never printed, logged or formatted into an error here, and no
+//! caller is handed one for a message. Where its size is
 //! useful, a length is what is reported.
 
-use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io;
 use std::path::Path;
 
 /// Which of the two stores a body belongs to. The name is the file name.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// The cookie jar, `.ROBLOSECURITY` among it (`cookie_jar.rs`).
     Cookies,
+    /// The signed-in username and user id (`account.rs`).
     Identity,
 }
 
 impl Kind {
-    pub const fn name(self) -> &'static str {
+    /// The file name in the profile. This is the on-disk format: renaming
+    /// one signs every existing profile out.
+    pub fn name(self) -> &'static str {
         match self {
             Kind::Cookies => "cookies",
             Kind::Identity => "identity",
@@ -38,13 +41,13 @@ impl Kind {
 
 /// Where this instance keeps a session. One variant now; kept as a type so
 /// the call sites say which store they mean.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Store {
     /// A `0600` file in the profile, in plaintext.
     File,
 }
 
-/// The setting, as an environment variable.
+/// The setting that once chose a store.
 pub const SETTING: &str = "CORDIAL_SECRET_STORE";
 
 /// Refuse any `CORDIAL_SECRET_STORE` other than `file` or unset.
@@ -81,14 +84,14 @@ pub fn load(store: Store, dir: &Path, kind: Kind) -> Option<String> {
 }
 
 /// Write a body, replacing what was there.
-pub fn save(store: Store, dir: &Path, kind: Kind, body: &str) -> std::io::Result<()> {
+pub fn save(store: Store, dir: &Path, kind: Kind, body: &str) -> io::Result<()> {
     match store {
-        Store::File => write_private(dir, kind.name(), body),
+        Store::File => write_private(dir, kind.name(), body.as_bytes()),
     }
 }
 
 /// Remove a body. Absent is success.
-pub fn erase(store: Store, dir: &Path, kind: Kind) -> std::io::Result<()> {
+pub fn erase(store: Store, dir: &Path, kind: Kind) -> io::Result<()> {
     match store {
         Store::File => {
             let file = dir.join(kind.name());
@@ -100,7 +103,7 @@ pub fn erase(store: Store, dir: &Path, kind: Kind) -> std::io::Result<()> {
     }
 }
 
-/// Where a session is kept, for a startup line to name.
+/// Where a body of `kind` is kept, for messages: the path, never the body.
 pub fn where_kept(store: Store, dir: &Path, kind: Kind) -> String {
     match store {
         Store::File => dir.join(kind.name()).display().to_string(),
@@ -110,37 +113,40 @@ pub fn where_kept(store: Store, dir: &Path, kind: Kind) -> String {
 /// Write `dir/name` at `0600` through a temporary and a rename, so a reader
 /// sees the old body or the new one and never half a cookie. The mode is set
 /// before anything is written.
-fn write_private(dir: &Path, name: &str, body: &str) -> std::io::Result<()> {
+fn write_private(dir: &Path, name: &str, body: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let tmp = dir.join(format!("{name}.new"));
-    let mut f = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(&tmp)?;
     // `mode` applies only when the open creates the file; a leftover temp
     // keeps whatever it had.
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    f.write_all(body.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(body)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, dir.join(name))
 }
 
 /// Overwrite a file with zeros, then unlink it. A floor rather than a
 /// guarantee: copy-on-write filesystems and snapshots keep the old blocks.
-fn shred(path: &Path) -> std::io::Result<()> {
-    let len = std::fs::metadata(path)?.len();
+fn shred(path: &Path) -> io::Result<()> {
+    use std::io::Write;
     {
-        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
         let zeros = [0u8; 4096];
-        let mut left = len;
+        let mut left = file.metadata()?.len();
         while left > 0 {
             let n = left.min(zeros.len() as u64) as usize;
-            f.write_all(&zeros[..n])?;
+            file.write_all(&zeros[..n])?;
             left -= n as u64;
         }
-        f.sync_all()?;
+        file.sync_all()?;
     }
     std::fs::remove_file(path)
 }
@@ -148,6 +154,7 @@ fn shred(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     fn scratch(tag: &str) -> PathBuf {
@@ -164,22 +171,51 @@ mod tests {
         save(Store::File, &dir, Kind::Cookies, "a=2\n").unwrap();
         let mode = std::fs::metadata(dir.join("cookies")).unwrap().permissions().mode();
         assert_eq!(mode & 0o177, 0, "a session must not be readable by anyone else");
-        assert!(!dir.join("cookies.new").exists(), "the temp file must not survive");
+        assert!(!dir.join("cookies.new").exists(), "the temporary must be renamed away");
         assert_eq!(load(Store::File, &dir, Kind::Cookies).as_deref(), Some("a=2\n"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn nothing_saved_is_not_a_failure() {
-        let dir = scratch("absent");
-        assert!(load(Store::File, &dir, Kind::Cookies).is_none());
-        assert!(erase(Store::File, &dir, Kind::Identity).is_ok());
+    fn a_leftover_temporary_does_not_lend_its_mode() {
+        let dir = scratch("leftover");
+        std::fs::write(dir.join("cookies.new"), b"half").unwrap();
+        std::fs::set_permissions(dir.join("cookies.new"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        save(Store::File, &dir, Kind::Cookies, "a=3\n").unwrap();
+        let mode = std::fs::metadata(dir.join("cookies")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(load(Store::File, &dir, Kind::Cookies).as_deref(), Some("a=3\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_saved_is_none_and_erasing_nothing_succeeds() {
+        let dir = scratch("empty");
+        assert_eq!(load(Store::File, &dir, Kind::Cookies), None);
+        assert_eq!(load(Store::File, &dir, Kind::Identity), None);
+        erase(Store::File, &dir, Kind::Identity).unwrap();
+        // Not UTF-8 is "nothing saved" too.
+        std::fs::write(dir.join("identity"), [0xff, 0xfe]).unwrap();
+        assert_eq!(load(Store::File, &dir, Kind::Identity), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn erasing_removes_the_file() {
-        let dir = scratch("shred");
-        save(Store::File, &dir, Kind::Cookies, ".ROBLOSECURITY=fake\n").unwrap();
-        erase(Store::File, &dir, Kind::Cookies).unwrap();
-        assert!(!dir.join("cookies").exists());
+        let dir = scratch("erase");
+        save(Store::File, &dir, Kind::Identity, &"x".repeat(10_000)).unwrap();
+        assert!(dir.join("identity").is_file());
+        erase(Store::File, &dir, Kind::Identity).unwrap();
+        assert!(!dir.join("identity").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_kinds_keep_their_file_names() {
+        assert_eq!(Kind::Cookies.name(), "cookies");
+        assert_eq!(Kind::Identity.name(), "identity");
+        let dir = Path::new("/p/default");
+        assert_eq!(where_kept(Store::File, dir, Kind::Cookies), "/p/default/cookies");
+        assert_eq!(where_kept(Store::File, dir, Kind::Identity), "/p/default/identity");
     }
 }

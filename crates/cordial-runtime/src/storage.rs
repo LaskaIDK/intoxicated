@@ -1,112 +1,102 @@
-//! One line, at exit, about whether Roblox's own storage came up.
+//! One line at exit about the engine's own database, `rbx-storage.db`.
 //!
-//! **The engine's answer to this question is emitted into nothing.**
-//! `RbxStorage::init [INIT]` logs at Critical *before* the engine has opened
-//! its log file, so the line that would say whether storage initialised never
-//! reaches disk or the terminal. That is why storage looked broken here for
-//! something like fifty runs while it was working, and it is a fair share of
-//! why the logging is not trusted. Cordial can answer the same question
-//! cheaply from outside — the database is a file, and a file can be looked at
-//! — so it does.
+//! The engine logs whether `RbxStorage` initialised before its log file is
+//! open, so that line never reaches disk. This looks at the database from the
+//! outside instead and says what is there: its size, its page count and how
+//! many rows its tables hold. It is a report, not a verdict.
 //!
-//! Deliberately not a health check and not a verdict. It reports what is
-//! there; whether ten rows is the right number for a given session is not
-//! something this can know.
+//! No SQLite library is involved. The file is read once and its b-tree pages
+//! are counted from the format's own header fields:
+//! <https://www.sqlite.org/fileformat2.html>. Free and overflow pages are not
+//! told apart from b-tree pages, so a free page whose first byte happens to be
+//! a table leaf's type would be counted, and rows still only in the WAL are
+//! not (INFERRED limits, kept on purpose: this is a count, not a check).
 
 use std::path::Path;
 
-/// What `rbx-storage.db` looks like from outside the engine.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Storage {
-    /// No file. Either the engine never got as far as creating one, or it
-    /// created it somewhere else.
+/// The first 16 bytes of every SQLite 3 database.
+const MAGIC: &[u8; 16] = b"SQLite format 3\0";
+/// The database header's length, which is also where page 1's b-tree header starts.
+const HEADER: usize = 100;
+/// A table b-tree leaf page, the only page type whose cells are rows.
+const TABLE_LEAF: u8 = 0x0d;
+
+/// What [`inspect`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inspection {
+    /// No file at the path.
     Missing,
-    /// The file is there but is not a SQLite database, or is truncated past
-    /// the point where its own header stops making sense. Reported rather
-    /// than swallowed: a zero-length `rbx-storage.db` is a different failure
-    /// from an absent one and the two used to look the same.
+    /// A file that could not be read as a database, and why.
     Unreadable(&'static str),
-    Present { bytes: u64, pages: u32, rows: u64 },
+    /// A database: its length in bytes, the header's page count (even when
+    /// the file is shorter) and the rows across every table, SQLite's own
+    /// `sqlite_master` and `sqlite_stat1` included.
+    Present { bytes: u64, pages: u64, rows: u64 },
 }
 
-/// Count the rows a SQLite file holds, by summing the cell count in the header
-/// of every table-leaf page.
-///
-/// **Why not open it with a SQLite library.** The whole cost of this is meant
-/// to be a `stat` and a read; pulling `rusqlite` in for one line at exit would
-/// add a C dependency and a build to every configuration of this workspace.
-/// The file format is stable and the part being read is the first five bytes
-/// of each page.
-///
-/// What it counts is every table's rows, including SQLite's own `sqlite_master`
-/// and `sqlite_stat1`, because separating them out means decoding
-/// `sqlite_master`'s records to find one root page and that is where a
-/// hand-written reader starts being able to be subtly wrong. Index leaves
-/// (`0x0A`) are not rows and are not counted.
-///
-/// Checked against `sqlite3` on a real `rbx-storage.db` from a 45-second run:
-/// `select count(*)` over the three tables gave 7 + 10 + 5 = 22, and this
-/// returned 22.
-fn scan(data: &[u8]) -> Storage {
-    if data.len() < 100 || !data.starts_with(b"SQLite format 3\0") {
-        return Storage::Unreadable("not a SQLite database");
+fn be16(b: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([b[at], b[at + 1]])
+}
+
+fn be32(b: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// Read and count the database at `path`.
+pub fn inspect(path: &Path) -> Inspection {
+    match std::fs::read(path) {
+        Ok(bytes) => count(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Inspection::Missing,
+        Err(_) => Inspection::Unreadable("could not be read"),
     }
-    // Page size lives at offset 16 as a big-endian u16, where the value 1
-    // means 65536 -- the one size that does not fit the field.
-    let page_size = match u16::from_be_bytes([data[16], data[17]]) {
-        1 => 65536u32,
-        n if n >= 512 && n.is_power_of_two() => u32::from(n),
-        _ => return Storage::Unreadable("implausible page size"),
+}
+
+/// Count the rows in a database's bytes.
+fn count(file: &[u8]) -> Inspection {
+    if file.len() < HEADER || &file[..16] != MAGIC {
+        return Inspection::Unreadable("not a SQLite database");
+    }
+    let page_size: usize = match be16(file, 16) {
+        1 => 65536,
+        n if n >= 512 && n.is_power_of_two() => n as usize,
+        _ => return Inspection::Unreadable("implausible page size"),
     };
-    let pages = u32::from_be_bytes([data[28], data[29], data[30], data[31]]);
-    let mut rows: u64 = 0;
-    for i in 0..pages {
-        // Page 1 carries the 100-byte file header before its own b-tree header.
-        let header_offset = if i == 0 { 100usize } else { 0 };
-        let Some(start) = (i as usize).checked_mul(page_size as usize) else {
-            return Storage::Unreadable("page count overflows the file");
+    let pages = be32(file, 28);
+    let mut rows = 0u64;
+    for page in 1..=u64::from(pages) {
+        let start = if page == 1 {
+            HEADER
+        } else {
+            match usize::try_from(page - 1).ok().and_then(|p| p.checked_mul(page_size)) {
+                Some(s) => s,
+                None => return Inspection::Unreadable("page count overflows the file"),
+            }
         };
-        let at = start + header_offset;
-        if at + 5 > data.len() {
-            // A page count larger than the file. Truncated mid-write, most
-            // likely; count what is there rather than refusing to say anything.
+        // A truncated file: report what was counted.
+        if start.checked_add(5).is_none_or(|end| end > file.len()) {
             break;
         }
-        // 0x0D is a table b-tree leaf: the only page kind whose cells are rows.
-        if data[at] == 0x0D {
-            rows += u64::from(u16::from_be_bytes([data[at + 3], data[at + 4]]));
+        if file[start] == TABLE_LEAF {
+            rows += u64::from(be16(file, start + 3));
         }
     }
-    Storage::Present { bytes: data.len() as u64, pages, rows }
+    Inspection::Present { bytes: file.len() as u64, pages: u64::from(pages), rows }
 }
 
-pub fn inspect(path: &Path) -> Storage {
-    match std::fs::read(path) {
-        Ok(data) => scan(&data),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Storage::Missing,
-        Err(_) => Storage::Unreadable("could not be read"),
-    }
-}
-
-/// Print the line. `files_dir` is the engine's `files` directory -- the
-/// database sits at `appData/rbx-storage.db` under it, which is where the
-/// engine put it on every run this was checked against.
+/// Print one line about `<files_dir>/appData/rbx-storage.db`.
 pub fn report(files_dir: &Path) {
     let path = files_dir.join("appData/rbx-storage.db");
     match inspect(&path) {
-        Storage::Present { bytes, pages, rows } => println!(
-            "[storage] rbx-storage.db: {bytes} bytes, {pages} pages, {rows} rows across its tables \
-             ({})",
+        Inspection::Present { bytes, pages, rows } => println!(
+            "[storage] rbx-storage.db: {bytes} bytes, {pages} pages, {rows} rows across its tables ({})",
             path.display()
         ),
-        Storage::Missing => println!(
-            "[storage] no rbx-storage.db at {} -- the engine's own RbxStorage::init line logs \
-             before its log file is open, so this is the only report of it there is",
+        Inspection::Missing => println!(
+            "[storage] no rbx-storage.db at {} -- the engine's own RbxStorage::init line logs before its log \
+             file is open, so this is the only report of it there is",
             path.display()
         ),
-        Storage::Unreadable(why) => {
-            println!("[storage] rbx-storage.db at {}: {why}", path.display())
-        }
+        Inspection::Unreadable(reason) => println!("[storage] rbx-storage.db at {}: {reason}", path.display()),
     }
 }
 
@@ -114,46 +104,64 @@ pub fn report(files_dir: &Path) {
 mod tests {
     use super::*;
 
-    /// A two-page file built by hand rather than by SQLite, so the test needs
-    /// no database engine to run. Page 1 is a table leaf with three cells,
-    /// page 2 an index leaf with nine -- the index leaf is the point: it must
-    /// not be counted.
-    fn synthetic() -> Vec<u8> {
-        let mut d = vec![0u8; 8192];
-        d[..16].copy_from_slice(b"SQLite format 3\0");
-        d[16..18].copy_from_slice(&4096u16.to_be_bytes());
-        d[28..32].copy_from_slice(&2u32.to_be_bytes());
-        d[100] = 0x0D;
-        d[103..105].copy_from_slice(&3u16.to_be_bytes());
-        d[4096] = 0x0A;
-        d[4099..4101].copy_from_slice(&9u16.to_be_bytes());
-        d
+    /// Two pages of 4096: a table leaf with 3 cells on page 1 and an index
+    /// leaf with 9 on page 2, the header claiming `pages`.
+    fn synthetic(pages: u32) -> Vec<u8> {
+        let mut f = vec![0u8; 8192];
+        f[..16].copy_from_slice(MAGIC);
+        f[16..18].copy_from_slice(&4096u16.to_be_bytes());
+        f[28..32].copy_from_slice(&pages.to_be_bytes());
+        f[100] = TABLE_LEAF;
+        f[103..105].copy_from_slice(&3u16.to_be_bytes());
+        f[4096] = 0x0a;
+        f[4099..4101].copy_from_slice(&9u16.to_be_bytes());
+        f
     }
 
     #[test]
-    fn index_leaves_are_not_rows() {
-        assert_eq!(scan(&synthetic()), Storage::Present { bytes: 8192, pages: 2, rows: 3 });
+    fn only_table_leaf_cells_are_rows() {
+        assert_eq!(count(&synthetic(2)), Inspection::Present { bytes: 8192, pages: 2, rows: 3 });
     }
 
     #[test]
-    fn a_file_that_is_not_a_database_says_so_rather_than_reporting_zero_rows() {
-        // Zero rows and "this is not a database" are different answers, and
-        // the whole point of the line is that somebody reads it and believes
-        // it.
-        assert_eq!(scan(b"not a database at all, but long enough to have a header\0\0\0"),
-                   Storage::Unreadable("not a SQLite database"));
+    fn a_header_that_claims_more_pages_than_the_file_has_is_reported_as_claimed() {
+        assert_eq!(count(&synthetic(9)), Inspection::Present { bytes: 8192, pages: 9, rows: 3 });
     }
 
     #[test]
-    fn a_page_count_past_the_end_of_the_file_counts_what_is_there() {
-        // An interrupted write, which is exactly the state a crash leaves.
-        let mut d = synthetic();
-        d[28..32].copy_from_slice(&9u32.to_be_bytes());
-        assert_eq!(scan(&d), Storage::Present { bytes: 8192, pages: 9, rows: 3 });
+    fn text_is_not_a_database() {
+        let short = b"hello, this is not sqlite".to_vec();
+        let long = "not sqlite at all. ".repeat(20).into_bytes();
+        assert_eq!(count(&short), Inspection::Unreadable("not a SQLite database"));
+        assert_eq!(count(&long), Inspection::Unreadable("not a SQLite database"));
     }
 
     #[test]
-    fn a_missing_file_is_missing_and_not_an_error() {
-        assert_eq!(inspect(Path::new("/nonexistent/rbx-storage.db")), Storage::Missing);
+    fn a_page_size_that_is_not_a_power_of_two_is_refused() {
+        let mut f = synthetic(2);
+        f[16..18].copy_from_slice(&1000u16.to_be_bytes());
+        assert_eq!(count(&f), Inspection::Unreadable("implausible page size"));
+        f[16..18].copy_from_slice(&256u16.to_be_bytes());
+        assert_eq!(count(&f), Inspection::Unreadable("implausible page size"));
+        // 1 is how the format writes 65536.
+        f[16..18].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(count(&f), Inspection::Present { bytes: 8192, pages: 2, rows: 3 });
+    }
+
+    #[test]
+    fn a_missing_file_is_missing() {
+        assert_eq!(inspect(Path::new("/nonexistent/rbx-storage.db")), Inspection::Missing);
+    }
+
+    #[test]
+    fn a_file_on_disk_is_read_once_and_counted() {
+        let dir = std::env::temp_dir().join(format!("intoxicated-storage-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rbx-storage.db");
+        std::fs::write(&path, synthetic(2)).unwrap();
+        assert_eq!(inspect(&path), Inspection::Present { bytes: 8192, pages: 2, rows: 3 });
+        // A directory where the file should be cannot be read as one.
+        assert_eq!(inspect(&dir), Inspection::Unreadable("could not be read"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

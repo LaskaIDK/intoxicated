@@ -148,6 +148,13 @@ the CA bundle, in `~/.cache/intoxicated/assets`. Earlier versions unpacked every
 asset into `~/.cache/cordial/assets` (about 67 MB); nothing uses that directory
 any more and it can be deleted.
 
+The engine looks for Android system fonts under `/system/fonts`; the client
+answers from `~/.cache/intoxicated/system`, a tree of links to the fonts in
+`/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`. Earlier
+versions built it in `~/.cache/cordial/system`; the client moves it to the new
+place on its first run, and removes `~/.cache/cordial` if nothing else is left
+in it.
+
 The launcher also keeps two flags in your profile's `flags.json`, adding each
 only if it is missing so a value you set by hand wins:
 

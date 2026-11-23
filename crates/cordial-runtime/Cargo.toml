@@ -1,6 +1,6 @@
 [package]
 name = "cordial-runtime"
-description = "Loads and (eventually) runs Roblox's Android x86-64 build on Linux"
+description = "Runs Roblox's Android x86-64 engine as a native FreeBSD process: the libc and Android layers it links against, its window, input and launch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,26 +10,19 @@ name = "cordial-run"
 path = "src/bin/load.rs"
 
 [dependencies]
+# The guest linker, libjnivm and the framework shims under native/.
 intoxicated-linker-sys = { path = "../intoxicated-linker-sys" }
 # flock and the kern.proc sysctls behind the profile lock (`profile_lock.rs`).
 libc = "0.2"
 # `net::get_text` (client settings) and `browser_tracker`.
 ureq.workspace = true
-# The client-settings document is JSON and user flag overrides have to be merged
-# into it correctly. A textual splice on a 1.2 MB document is not correctness.
+# Client settings and flag documents are parsed as JSON and written back
+# through it, never spliced together as text.
 serde_json = "1"
 # Assets are read out of the APK (a zip) by `android::assets`: raw deflate
 # and the CRC32 every entry is checked against, both pure Rust.
 miniz_oxide = "0.8"
 crc32fast = "1"
-# Roblox's engine detects mimalloc at runtime and logs `[DFLog::Mimalloc]
-# Mimalloc integration detected` when it finds it; libroblox.so does not link
-# it (zero `mi_` symbols in its own undefined-symbols table), so it must be
-# offered as a discoverable library rather than a stub. Sober ships a real
-# `libmimalloc.so` beside its binary for the same reason. `extended` pulls in
-# `mi_option_get`/`mi_option_set`/`mi_version`, which is the shape the option
-# dump in the DFLog line implies the engine queries by.
-libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 # syscall_sites decodes libroblox's code to find its raw `syscall`
 # instructions. Decoder only: no formatter, encoder or instruction tables.
 # syscall_sites::DECODER names this version in its cache files.

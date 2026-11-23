@@ -1,23 +1,23 @@
-//! Profiles: which one this instance runs, and where it lives.
+//! Which profile this instance runs against.
 //!
-//! See [ADR-012](../../../docs/adr/ADR-012-profiles-and-instances.md) for the
-//! vocabulary, which matters here. An *instance* is a running Cordial process —
-//! a window, which is what Roblox means by the word. A *profile* is the
+//! A profile is a directory under [`root`], named on the command line with
+//! `--profile <name>` and `default` otherwise. It is the one
 //! directory this module resolves: one account's Roblox storage, session and
-//! flag overrides. An instance runs a profile.
+//! settings, kept apart from every other profile's.
 //!
 //! **The lock that makes "one instance per profile" true is in
 //! [`crate::profile_lock`]**, claimed by `main` in `bin/load.rs` before anything
 //! touches the directory. This module decides *which* directory that is.
 //!
-//! Nothing structurally prevents two Cordial processes opening the same profile.
-//! Unlike Fishstrap on Windows there is no singleton mutex to defeat, because
-//! each Cordial process is genuinely independent — which is what makes
-//! multi-instance nearly free here. That same freedom is the hazard: two
-//! instances on one profile are two processes writing one `appData` and one
-//! cookie store, and Roblox's storage is not built for it. The failure does not
-//! look like "you did something unsupported"; it looks like Cordial corrupting a
-//! login.
+//! The decision is made once per process and latched: [`set_active`] while
+//! the arguments are parsed, or the default the first time [`active`] is read
+//! without one. A profile cannot change under a running client, because the
+//! lock, the session and Roblox's own storage would then belong to two
+//! directories at once.
+//!
+//! Names are refused rather than cleaned up ([`is_valid_name`]): a name is one
+//! path component, and a name that is not usable as one is an error the user
+//! sees, never a different directory than the one asked for.
 //!
 //! A profile holds configuration as well as storage: the user's `flags.json`
 //! and the session (`cookies` and `identity`, both `0600`, see `secrets.rs`).
@@ -26,9 +26,11 @@
 //! `flags.rs` and the others, which take the directory rather than looking it
 //! up for themselves.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+/// The profile used when no `--profile` is given.
+pub const DEFAULT_NAME: &str = "default";
 
 /// Where profiles live: `$XDG_DATA_HOME/intoxicated/profiles`, else
 /// `~/.local/share/intoxicated/profiles`. `INTOXICATED_PROFILE_ROOT` replaces
@@ -115,66 +117,65 @@ fn migrate_root(old: &Path, new: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// The profile an instance runs when it was told nothing else.
-///
-/// Not arbitrary: `migrate_legacy_layout` lands pre-existing storage here, so
-/// picking any other name would present as being logged out.
-pub const DEFAULT_NAME: &str = "default";
-
-/// The profile this instance is running, once something has said which.
-///
-/// One process runs one profile for its whole life — that is ADR-012's
-/// definition of an instance, and the `flock`
-/// [`crate::profile_lock::claim`] takes in `main` is what makes
-/// it true rather than a convention — so this is a fact about the process and
-/// is recorded once as one.
+/// The latched profile directory.
 static ACTIVE: OnceLock<PathBuf> = OnceLock::new();
 
-/// Record which profile this instance runs.
+/// Fix this instance's profile to `dir`, creating it owner-only.
 ///
-/// **The profile arrives as a command-line argument, and everything else lives
+/// The first call decides; calling again with the same path is a no-op, and
+/// a different path is refused, leaving the first in place. Paths are compared
+/// as given, not canonicalised. The lock
+/// [`crate::profile_lock::claim`] takes in `main` is what makes
+/// a second *process* on the same directory impossible; this is what makes a
+/// second directory in the same process impossible.
+///
+/// **There is deliberately no way to name the session or the flags file
+/// separately: the profile is the one decision, and everything else is read
+/// from
 /// underneath it.** Flag overrides and the session are resolved from this one
 /// directory, so a second argument naming either would be a second source of truth for something already decided.
-/// Settings in particular must not be passed in on the command line: they are
-/// read from the profile while the client runs, and the `DFFlag`/`DFInt`/
-/// `DFString` families exist precisely so that a value can change mid-session
-/// (ADR-005). An argument is fixed at exec and could never express that.
-///
-/// Refuses a second, different answer rather than taking it. Changing profile
-/// under a running engine would mean two `appData` directories in one session,
-/// which is the corruption ADR-012's lock exists to prevent — arriving by a
-/// different door.
 pub fn set_active(dir: PathBuf) -> Result<(), String> {
+    if let Some(first) = ACTIVE.get() {
+        return same_or_refused(first, &dir);
+    }
     // Created and tightened here because this runs first: `parse()` resolves
     // `--profile` before `main` claims anything, and `create_dir_all` alone
     // would leave the umask's `0755` on a directory that holds a session token
     // (see `cookies.rs` and ADR-012).
     let _ = std::fs::create_dir_all(&dir);
-    restrict_to_owner(&dir);
-    match ACTIVE.set(dir.clone()) {
+    owner_only(&dir);
+    match ACTIVE.set(dir) {
         Ok(()) => Ok(()),
-        Err(_) if ACTIVE.get() == Some(&dir) => Ok(()),
-        Err(_) => Err(format!(
-            "this instance already runs {}; a profile cannot be changed while the client is up",
-            ACTIVE.get().expect("set failed, so it is set").display()
-        )),
+        // Another thread latched first, between the check and the set.
+        Err(dir) => same_or_refused(ACTIVE.get().expect("set failed because it is set"), &dir),
     }
 }
 
-/// The profile directory everything else in this process hangs off.
-///
-/// Falls back to [`DEFAULT_NAME`] for a `cordial-run` started by hand, which
-/// has been told no profile and must not therefore write somewhere new — that
-/// would look exactly like being logged out.
-pub fn active() -> PathBuf {
-    ACTIVE.get().cloned().unwrap_or_else(|| root().join(DEFAULT_NAME))
+fn same_or_refused(first: &Path, dir: &Path) -> Result<(), String> {
+    if first == dir {
+        Ok(())
+    } else {
+        Err(format!(
+            "this instance already runs {}; a profile cannot be changed while the client is up",
+            first.display()
+        ))
+    }
 }
 
-/// A profile name that cannot escape the profile root.
-///
-/// Names reach this from a command line and, later, from the launcher's own UI,
-/// so `../` and absolute paths are refused rather than sanitised — quietly
-/// rewriting a name would mean the profile a user selected is not the one they
+/// This instance's profile directory: the one [`set_active`] latched, or
+/// `root()/default` while nothing has. Reading neither latches nor creates
+/// anything.
+pub fn active() -> PathBuf {
+    match ACTIVE.get() {
+        Some(dir) => dir.clone(),
+        None => root().join(DEFAULT_NAME),
+    }
+}
+
+/// Whether `name` can name a profile. It becomes one path component under
+/// [`root`], so a name that could leave it, or that a shell or a file manager
+/// would mangle, is refused outright: a cleaned-up name would be a directory
+/// the user did not ask for, and a session in it they would not know how to
 /// get.
 ///
 /// ASCII letters, digits, `-` and `_`, at most 64 of them.
@@ -192,11 +193,7 @@ pub fn dir(name: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Make a profile directory readable only by its owner.
-///
-/// The profile holds a live session, so `create_dir_all` applying the process
-/// umask — `0755` on a normal desktop — would let any other account on the
-/// machine take it.
+/// Take group and other access away from a profile directory.
 ///
 /// The engine keeps its cookies in memory and expects the Java side of the app
 /// to persist them, so Cordial reads the jar out of the engine and writes it
@@ -205,52 +202,41 @@ pub fn dir(name: &str) -> Result<PathBuf, String> {
 /// This mode still matters: the profile holds `flags.json`, Roblox's own
 /// `appData` and the `0600` session store.
 ///
-/// Best-effort: a filesystem without Unix permissions is not a reason to refuse
-/// to launch, and the failure is reported by the launch continuing rather than
-/// by a panic.
-fn restrict_to_owner(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        if perms.mode() & 0o077 != 0 {
-            perms.set_mode(0o700);
-            let _ = std::fs::set_permissions(path, perms);
-        }
+/// A mode with any group or other bit becomes exactly `0700`; anything already
+/// owner-only is left as it is (`0500` stays `0500`). Errors are ignored: a
+/// filesystem without Unix modes must not stop the launch.
+fn owner_only(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return;
+    };
+    if meta.permissions().mode() & 0o077 != 0 {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
 }
 
-/// Move a pre-ADR-012 layout into place, once.
+/// Move the profile of the layout before profiles existed,
+/// `<data home>/cordial/instances/default`, to `root()/default`, once.
 ///
-/// Storage used to live at `cordial/instances/default/run`, which named a window
-/// and contained a login. Renaming without moving would present as being logged
-/// out for no reason, which is the class of failure this project keeps a list
-/// of, so the directory is moved rather than abandoned.
-///
-/// Runs only when the old path exists and the new one does not, so it cannot
-/// clobber a profile someone has already used.
-
+/// Nothing happens, and nothing is printed, when there is no such directory
+/// or the target already exists: a profile is never overwritten. Returns the
+/// target when it moved.
 pub fn migrate_legacy_layout() -> Option<PathBuf> {
     let legacy = data_home().join("cordial/instances/default");
-    let target = root().join("default");
+    migrate_legacy(&legacy, &root().join(DEFAULT_NAME))
+}
+
+fn migrate_legacy(legacy: &Path, target: &Path) -> Option<PathBuf> {
     if !legacy.is_dir() || target.exists() {
         return None;
     }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).ok()?;
-    }
-    match std::fs::rename(&legacy, &target) {
+    std::fs::create_dir_all(target.parent()?).ok()?;
+    match std::fs::rename(legacy, target) {
         Ok(()) => {
-            // The legacy directory was created with the old umask, so tighten it
-            // on the way in rather than inheriting a world-readable cookie.
-            restrict_to_owner(&target);
-            println!(
-                "  profiles: moved {} to {} (ADR-012)",
-                legacy.display(),
-                target.display()
-            );
-            Some(target)
+            owner_only(target);
+            println!("  profiles: moved {} to {}", legacy.display(), target.display());
+            Some(target.to_path_buf())
         }
-        // A cross-device rename is the one plausible failure. Leaving the old
-        // directory in place and saying so beats a half-copied login.
         Err(e) => {
             println!(
                 "  profiles: could not move {} to {} ({e}); the old location is untouched",
@@ -265,78 +251,111 @@ pub fn migrate_legacy_layout() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
     /// `INTOXICATED_PROFILE_ROOT` is process-wide and cargo runs tests in parallel
-    /// threads of one process, so two tests pointing it at different scratch
-    /// directories will interleave and read each other's. They passed anyway on
-    /// the first run, which is exactly how a one-in-three flake gets committed —
-    /// this project already has one of those in its history. Serialised instead.
-    static ENV: Mutex<()> = Mutex::new(());
+    /// threads, so every test that sets it holds this.
+    static ROOT_VARIABLE: Mutex<()> = Mutex::new(());
 
-    fn scratch(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
-        let guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    /// A fresh scratch root, set as `INTOXICATED_PROFILE_ROOT` while the
+    /// returned guard is held.
+    fn scratch_root(tag: &str) -> (std::sync::MutexGuard<'static, ()>, PathBuf) {
+        let guard = ROOT_VARIABLE.lock().unwrap_or_else(|e| e.into_inner());
         let p = std::env::temp_dir().join(format!("intoxicated-profile-test-{tag}"));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         std::env::set_var("INTOXICATED_PROFILE_ROOT", &p);
-        (p, guard)
+        (guard, p)
     }
 
     #[test]
-    fn a_name_cannot_escape_the_profile_root() {
-        // A profile name reaches this from a command line and from the
-        // launcher's UI. Sanitising rather than refusing would mean the profile
-        // someone selected is not the one they get.
-        assert!(!is_valid_name("../../etc"));
-        assert!(!is_valid_name("/absolute"));
-        assert!(!is_valid_name("has/slash"));
-        assert!(!is_valid_name(""));
-        assert!(is_valid_name("default"));
-        assert!(is_valid_name("alt_account-2"));
+    fn names_are_refused_never_sanitised() {
+        for bad in ["../../etc", "/absolute", "has/slash", "", &"a".repeat(65), "sp ace", "dot.ted", "\u{e9}"] {
+            assert!(!is_valid_name(bad), "{bad:?}");
+        }
+        for good in ["default", "alt_account-2", &"b".repeat(64)] {
+            assert!(is_valid_name(good), "{good:?}");
+        }
+        assert_eq!(
+            dir("../x").unwrap_err(),
+            "\"../x\" is not a usable profile name; use letters, digits, - and _"
+        );
     }
 
     // The lock's own tests live with the lock, in `profile_lock.rs`.
 
+    /// The latch is once per process, so this is one test, in order.
     #[test]
-    fn the_active_profile_is_decided_once_and_defaults_to_the_migrated_one() {
-        // One test rather than three, because `ACTIVE` is a `OnceLock` and the
-        // fallback can only be observed before anything has set it. Written as
-        // a sequence for that reason, not for brevity.
-        let (_root, _g) = scratch("active");
-        assert_eq!(
-            active(),
-            root().join(DEFAULT_NAME),
-            "a client told nothing must use the profile the migration lands storage in, \
-             or a hand-started run presents as being logged out"
-        );
+    fn the_first_profile_is_latched_owner_only_and_cannot_change() {
+        let (_guard, root) = scratch_root(&format!("latch-{}", std::process::id()));
+        assert_eq!(active(), root.join("default"));
+        assert!(!root.join("default").exists(), "reading the default creates nothing");
 
-        let chosen = dir("alt_account").unwrap();
-        set_active(chosen.clone()).unwrap();
-        assert_eq!(active(), chosen);
-
-        // And the directory it just made is `0700`. Asserted here rather than
-        // in a test of its own because `ACTIVE` is a `OnceLock`: a second test
-        // calling `set_active` would be refused by whichever ran first, and a
-        // test that passes because of test ordering is worse than no test.
-        // `create_dir_all` applies the umask, which on a normal desktop gives
+        let alt = dir("alt_account").unwrap();
+        assert_eq!(alt, root.join("alt_account"));
+        set_active(alt.clone()).unwrap();
+        assert_eq!(active(), alt);
+        let mode = std::fs::metadata(&alt).unwrap().permissions().mode();
+        // Under the usual umask `create_dir_all` alone would have left this
         // `0755`, so another account could read the flag overrides, Roblox's
         // own appData and the session store. This is the door a hand-run
-        // `cordial-run --profile <name>` comes through, and it has to hold
-        // whether or not the lock is taken afterwards.
-        let mode = std::fs::metadata(&chosen).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "profile must not be group- or world-accessible");
+        // client would otherwise leave open.
+        assert_eq!(mode & 0o077, 0, "mode {mode:o}");
 
-        // Saying yes to the same answer twice is not a conflict; the launcher
-        // and the client both resolving the same argument is ordinary.
-        assert!(set_active(chosen.clone()).is_ok());
+        assert_eq!(set_active(alt.clone()), Ok(()));
+        let main = dir("main").unwrap();
+        let err = set_active(main.clone()).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "this instance already runs {}; a profile cannot be changed while the client is up",
+                alt.display()
+            )
+        );
+        assert_eq!(active(), alt);
+        assert!(!main.exists(), "a refused profile is not created");
+        std::env::remove_var("INTOXICATED_PROFILE_ROOT");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
-        // A different answer is. Two profiles in one session means two appData
-        // directories, which is the corruption the lock exists to prevent
-        // arriving by another door.
-        let refused = set_active(dir("main").unwrap());
-        assert!(refused.is_err(), "a second, different profile must be refused");
-        assert_eq!(active(), chosen, "and the first answer must still stand");
+    #[test]
+    fn owner_only_tightens_open_modes_and_leaves_tight_ones() {
+        let base = std::env::temp_dir().join(format!("intoxicated-profile-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (name, before, after) in [("open", 0o755, 0o700), ("group", 0o710, 0o700), ("tight", 0o500, 0o500)] {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(before)).unwrap();
+            owner_only(&d);
+            assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, after, "{name}");
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        owner_only(&base.join("absent"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_legacy_profile_moves_once_and_never_over_an_existing_one() {
+        let base = std::env::temp_dir().join(format!("intoxicated-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let legacy = base.join("cordial/instances/default");
+        let target = base.join("intoxicated/profiles/default");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("cookies"), b"session").unwrap();
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(migrate_legacy(&legacy, &target), Some(target.clone()));
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read(target.join("cookies")).unwrap(), b"session");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(migrate_legacy(&legacy, &target), None);
+
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("cookies"), b"stale").unwrap();
+        assert_eq!(migrate_legacy(&legacy, &target), None);
+        assert_eq!(std::fs::read(target.join("cookies")).unwrap(), b"session");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn migration_scratch(tag: &str) -> (PathBuf, PathBuf, PathBuf) {

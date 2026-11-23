@@ -1,282 +1,216 @@
-//! Which graphics backend the engine is given, and who asked for it.
+//! Which graphics backend the engine is offered.
 //!
-//! ## This is not a FastFlag, and the measurement that says so
+//! The engine links no Vulkan. It `dlopen`s `libvulkan.so`, then
+//! `libvulkan.so.1`, and falls back to GLES3 when neither opens. This process
+//! answers that `dlopen` (`android::vk_layer`), so withholding the host's
+//! Vulkan loader is how GLES is chosen. The decision is made once per process,
+//! from two inputs:
 //!
-//! There is an obvious-looking way to do this and it does not work.
-//! `FStringDebugGraphicsPreferredBackend` is a real Roblox flag, the shell used
-//! to expose it as the Renderer row, and `flags_file.rs` described `"Vulkan"` as
-//! "the only value confirmed anywhere in this repository". **It changes
-//! nothing.** Measured 2026-08-03 on 2.730.0.790, one launch each, reading the
-//! engine's own `Loaded N shaders from pack <name>` line:
+//! 1. `INTOXICATED_GRAPHICS` (`automatic`, `vulkan` or `gles`), the Graphics
+//!    setting. A backend named here wins outright; `automatic` is the absence
+//!    of a choice, not a veto, so the flag below still counts; a word that is
+//!    not a backend means Automatic and the flag is not consulted.
+//! 2. The `CordialGraphicsBackend` key in the profile's `flags.json`, resolved
+//!    through `flag_layers` like any client key. Only `flags.json` can carry it.
 //!
-//! ```text
-//! (no flag)                     -> pack vulkan_mobile
-//! "CordialProbeNotABackend"     -> pack vulkan_mobile
-//! "OpenGL" "GLES" "GLES3"       -> pack vulkan_mobile
-//! "OpenGLES" "glsles3"          -> pack vulkan_mobile
-//! ```
+//! With neither, the engine gets Automatic: Vulkan if the host has it, else
+//! GLES3. There is no fallback from GLES back to Vulkan within a process: once
+//! the loader is withheld there is nothing to fall back to.
 //!
-//! Deliberate rubbish is accepted in silence, which is the important half: a
-//! wrong value is indistinguishable from no value, so a settings row built on
-//! this flag would have looked like it worked and done nothing. That was the
-//! exact risk `flags_file.rs` named when it refused to guess a GLES spelling,
-//! and it was right — but its own "confirmed" value is confirmed only as a
-//! string that appears in our README. `"Vulkan"` produces output identical to
-//! setting nothing, because Vulkan is what the engine takes anyway.
-//!
-//! ## What does work
-//!
-//! `libroblox.so` links no Vulkan at all — it is not in `DT_NEEDED`, and the
-//! engine `dlopen`s `libvulkan.so` and then `libvulkan.so.1` (see
-//! [`crate::android::vulkan`]). So the backend is chosen by whether that
-//! `dlopen` finds anything, and Cordial is what answers it. Withhold the
-//! virtual soname and the engine takes its own documented fall-through to
-//! GLES3. Measured, same day, with the Vulkan ICD made unavailable:
-//!
-//! ```text
-//! [FLog::Graphics] Trying to choose EGL config r8 g8 b8 vsync0
-//! [FLog::Graphics] Initialized EGL context ... with renderbuffer 1280x720
-//! Loaded ... from pack glsles3 variant default
-//! Compiled 618 shaders in 75 ms
-//! -> onDataModelNotification: Received type(APP_READY, 10), data(Landing)
-//! ```
-//!
-//! The APK ships exactly two shader packs — `shaders_vulkan_mobile.pack` and
-//! `shaders_glsles3.pack` — so that log line names the backend unambiguously
-//! and is the way to check any claim made here.
-//!
-//! That run forced it the blunt way, by making the Vulkan ICD unavailable to
-//! the whole process. **Withholding the virtual soname was then shown to be
-//! equivalent**, through this module rather than around it:
-//!
-//! ```text
-//! CORDIAL_GRAPHICS=gles     -> from pack glsles3
-//! CORDIAL_GRAPHICS=vulkan   -> from pack vulkan_mobile
-//! (unset)                   -> from pack vulkan_mobile
-//! CordialGraphicsBackend=gles in a flag layer, no env -> from pack glsles3
-//! ```
-//!
-//! The last two are the control: the same binary, the same profile, the switch
-//! being the only difference.
-//!
-//! **Still not established:** that GLES3 is *stable*. One launch to Landing is
-//! not a stability result, this project has a bug that reproduced on roughly one
-//! launch in three, and nothing here has been signed in or run inside an
-//! experience. The setting is offered because withholding Vulkan demonstrably
-//! selects the backend, not because the backend is known to be good.
-//!
-//! ## Precedence, which is the user's and then the plugins'
-//!
-//! The same rule [`crate::flags`] already applies to everything else: an
-//! explicit setting is the one thing that must not be quietly overridden, and a
-//! plugin gets its say only where the user has not had one. `Automatic` is not
-//! a third opinion competing with those two — it is the absence of a user
-//! opinion, which is exactly what leaves the door open for a plugin.
-//!
-//! A plugin asks by writing [`KEY`] into its own flag layer. That key is
-//! Cordial's rather than Roblox's, so it never reaches the engine's settings —
-//! see `client_settings.rs`, which drops the `Cordial` prefix before applying.
+//! The engine's `Loaded <n> shaders from pack <name>` line says which backend
+//! actually ran: `vulkan_mobile` or `glsles3`. `INTOXICATED_NO_VULKAN`
+//! (`vk_layer.rs`) withholds Vulkan independently of this module.
 
 use std::sync::OnceLock;
 
-/// The Cordial-owned key a plugin writes to ask for a backend.
-///
-/// Deliberately not a Roblox flag name. It rides the flag layering because that
-/// machinery already carries precedence and provenance, not because the engine
-/// has any idea what it means.
-pub const KEY: &str = "CordialGraphicsBackend";
+/// The environment switch.
+pub const ENV: &str = "INTOXICATED_GRAPHICS";
+/// Its name before the rename; only warned about.
+pub const OLD_ENV: &str = "CORDIAL_GRAPHICS";
+/// The flag key. The `Cordial` prefix is what makes `flag_layers` treat it as
+/// a client key that never reaches the engine.
+pub const FLAG_KEY: &str = "CordialGraphicsBackend";
 
-/// The environment variable the shell sets from the Graphics row.
-///
-/// Set only when the user has chosen something other than Automatic: an absent
-/// variable and `automatic` mean the same thing, and the shell sends the
-/// variable rather than a file because the backend has to be known before the
-/// first `dlopen`, which is well before anything reads a profile.
-pub const ENV: &str = "CORDIAL_GRAPHICS";
+/// The backend words, for messages.
+const KNOWN: &str = "automatic, vulkan, gles";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the engine is offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
-    /// Let the engine choose: Vulkan if Cordial can offer it, GLES3 otherwise.
+    /// Vulkan if the host loader opens, else GLES3: the engine's own choice.
     Automatic,
-    /// Offer Vulkan. **Not a promise that Vulkan is used** — if the engine's own
-    /// initialisation fails it still falls through to GLES3, which is its
-    /// behaviour and not something Cordial could prevent.
+    /// Vulkan, as asked.
     Vulkan,
-    /// Withhold Vulkan, so the engine takes GLES3.
-    ///
-    /// There is no fallback from here. Withholding happens before the engine has
-    /// tried anything, so if GLES3 fails there is nothing left in the process to
-    /// fall back *to*; recovering would mean relaunching with Vulkan restored.
-    /// The asymmetry is the engine's: Vulkan-then-GLES is a path it implements
-    /// and GLES-then-Vulkan is not.
-    GlEs,
+    /// GLES3, with the Vulkan loader withheld.
+    Gles,
 }
 
 impl Backend {
-    pub fn parse(text: &str) -> Option<Backend> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "automatic" | "auto" | "" => Some(Backend::Automatic),
+    /// Parse a backend word, ignoring case and surrounding whitespace. Empty
+    /// is Automatic; a word that names no backend is `None`.
+    pub fn parse(word: &str) -> Option<Backend> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "" | "automatic" | "auto" => Some(Backend::Automatic),
             "vulkan" => Some(Backend::Vulkan),
-            "gles" | "gles3" | "glsles3" | "opengl" | "opengles" => Some(Backend::GlEs),
+            "gles" | "gles3" | "glsles3" | "opengl" | "opengles" => Some(Backend::Gles),
             _ => None,
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Backend::Automatic => "automatic",
-            Backend::Vulkan => "vulkan",
-            Backend::GlEs => "gles",
-        }
+    /// Whether the engine may open the host's Vulkan loader.
+    pub fn offers_vulkan(self) -> bool {
+        !matches!(self, Backend::Gles)
     }
 
-    /// Whether Cordial should offer the engine a Vulkan loader.
-    pub fn offers_vulkan(self) -> bool {
-        !matches!(self, Backend::GlEs)
+    /// How the startup line names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Backend::Automatic => "automatic (Vulkan if available, else GLES3)",
+            Backend::Vulkan => "Vulkan",
+            Backend::Gles => "GLES3; Vulkan is being withheld deliberately",
+        }
     }
 }
 
-/// The backend in force, and the words for who asked.
-#[derive(Debug, Clone)]
+/// The decision and what made it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub backend: Backend,
-    /// Human-readable provenance — `"the Graphics setting"`, `"plugin:foo"`.
-    ///
-    /// Carried rather than derived because the whole point is that a plugin
-    /// silently changing somebody's renderer must be diagnosable: "my game got
-    /// slow after installing a plugin" should be one line in a log, not an
-    /// afternoon.
+    /// `the Graphics setting`, the flag layer's description, `Automatic`, or
+    /// `Automatic (after a bad INTOXICATED_GRAPHICS)`.
     pub source: String,
 }
 
-/// Resolve once, per process.
+/// Decide from the variable's text and, only when the variable leaves the
+/// choice open, the flag key's `(source, value)`. Returns the choice and the
+/// lines to print on stderr.
+pub fn decide(env: Option<&str>, flag: impl FnOnce() -> Option<(String, String)>) -> (Choice, Vec<String>) {
+    let mut warnings = Vec::new();
+    if let Some(text) = env.map(str::trim).filter(|t| !t.is_empty()) {
+        match Backend::parse(text) {
+            Some(backend @ (Backend::Vulkan | Backend::Gles)) => {
+                return (Choice { backend, source: "the Graphics setting".into() }, warnings);
+            }
+            Some(Backend::Automatic) => {}
+            None => {
+                warnings.push(format!("[graphics] {ENV}={text:?} is not a backend; using Automatic. Known: {KNOWN}"));
+                let source = format!("Automatic (after a bad {ENV})");
+                return (Choice { backend: Backend::Automatic, source }, warnings);
+            }
+        }
+    }
+    if let Some((source, value)) = flag() {
+        match Backend::parse(&value) {
+            Some(backend @ (Backend::Vulkan | Backend::Gles)) => return (Choice { backend, source }, warnings),
+            Some(Backend::Automatic) => {}
+            None => warnings.push(format!(
+                "[graphics] {source} asked for {FLAG_KEY}={value:?}, which is not a backend; ignoring"
+            )),
+        }
+    }
+    (Choice { backend: Backend::Automatic, source: "Automatic".into() }, warnings)
+}
+
+/// The flag key's source and value, read from the profile now.
+fn flag_request() -> Option<(String, String)> {
+    let resolved = crate::flag_layers::resolve(crate::flag_layers::collect());
+    resolved.get(FLAG_KEY).map(|r| (r.source.describe(), r.value.clone()))
+}
+
+/// The decision for this process, made on the first call. Its warnings go to
+/// stderr then, once.
 pub fn choice() -> &'static Choice {
     static CHOICE: OnceLock<Choice> = OnceLock::new();
-    CHOICE.get_or_init(|| resolve(std::env::var(ENV).ok(), plugin_request()))
-}
-
-/// The decision itself, with both inputs passed in so it can be tested.
-pub fn resolve(from_env: Option<String>, from_plugin: Option<(String, String)>) -> Choice {
-    // The user first, and an unparseable value is reported rather than
-    // silently treated as Automatic: a Graphics row that does nothing is the
-    // failure this whole module exists because of.
-    if let Some(text) = from_env.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        match Backend::parse(text) {
-            Some(Backend::Automatic) => {}
-            Some(backend) => {
-                return Choice { backend, source: "the Graphics setting".into() };
-            }
-            None => {
-                eprintln!(
-                    "[graphics] {ENV}={text:?} is not a backend; using Automatic. \
-                     Known: automatic, vulkan, gles"
-                );
-                return Choice { backend: Backend::Automatic, source: "Automatic (after a bad {ENV})".into() };
-            }
+    CHOICE.get_or_init(|| {
+        crate::android::warn_if_renamed(OLD_ENV, ENV);
+        let env = std::env::var_os(ENV).map(|v| v.to_string_lossy().into_owned());
+        let (choice, warnings) = decide(env.as_deref(), flag_request);
+        for w in warnings {
+            eprintln!("{w}");
         }
-    }
-
-    // Then a plugin, which only gets here because the user said Automatic.
-    if let Some((id, text)) = from_plugin {
-        match Backend::parse(&text) {
-            Some(Backend::Automatic) | None => {
-                eprintln!(
-                    "[graphics] {id} asked for {KEY}={text:?}, which is not a backend; ignoring"
-                );
-            }
-            Some(backend) => return Choice { backend, source: id },
-        }
-    }
-
-    Choice { backend: Backend::Automatic, source: "Automatic".into() }
+        choice
+    })
 }
 
-/// What the flag layers say, if anything, and who said it.
-fn plugin_request() -> Option<(String, String)> {
-    let resolved = crate::flag_layers::resolve(crate::flag_layers::collect());
-    let entry = resolved.get(KEY)?;
-    Some((entry.source.describe(), entry.value.clone()))
-}
-
-/// Say which backend is in force and why, once, at startup.
-///
-/// Printed unconditionally rather than behind a trace switch. It is one line,
-/// and the question it answers — "why is this slow" / "why does this look
-/// different from yesterday" — is asked from a support thread where nobody is
-/// going to be asked to reproduce with an environment variable set.
+/// The one startup line saying what the engine is offered and why.
 pub fn report() {
-    let choice = choice();
-    match choice.backend {
-        Backend::Automatic => println!(
-            "[graphics] backend: automatic (Vulkan if available, else GLES3), from {}",
-            choice.source
-        ),
-        Backend::Vulkan => {
-            println!("[graphics] backend: Vulkan, from {}", choice.source)
-        }
-        Backend::GlEs => println!(
-            "[graphics] backend: GLES3 — Vulkan is being withheld deliberately, from {}",
-            choice.source
-        ),
-    }
+    let c = choice();
+    println!("[graphics] backend: {}, from {}", c.backend.label(), c.source);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn user(value: &str) -> impl FnOnce() -> Option<(String, String)> {
+        let value = value.to_string();
+        move || Some(("user".to_string(), value))
+    }
+
+    fn decided(env: Option<&str>, flag: impl FnOnce() -> Option<(String, String)>) -> (Backend, String) {
+        let (c, _) = decide(env, flag);
+        (c.backend, c.source)
+    }
+
     #[test]
-    fn the_spellings_that_are_accepted_are_the_ones_a_person_would_type() {
-        for text in ["gles", "GLES", " GlEs3 ", "opengl", "glsles3"] {
-            assert_eq!(Backend::parse(text), Some(Backend::GlEs), "{text}");
+    fn words_parse_to_backends() {
+        for gles in ["gles", "GLES", " GlEs3 ", "opengl", "glsles3", "opengles"] {
+            assert_eq!(Backend::parse(gles), Some(Backend::Gles), "{gles:?}");
         }
         assert_eq!(Backend::parse("Vulkan"), Some(Backend::Vulkan));
         assert_eq!(Backend::parse(""), Some(Backend::Automatic));
+        assert_eq!(Backend::parse("auto"), Some(Backend::Automatic));
         assert_eq!(Backend::parse("metal"), None);
-    }
-
-    #[test]
-    fn the_user_beats_a_plugin_and_automatic_is_not_a_veto() {
-        // The rule `flags.rs` states and this has to match: an explicit setting
-        // wins, and Automatic is the absence of one rather than a third opinion.
-        let plugin = || Some(("plugin:shiny".to_string(), "gles".to_string()));
-
-        let explicit = resolve(Some("vulkan".into()), plugin());
-        assert_eq!(explicit.backend, Backend::Vulkan);
-        assert_eq!(explicit.source, "the Graphics setting");
-
-        let deferred = resolve(Some("automatic".into()), plugin());
-        assert_eq!(deferred.backend, Backend::GlEs);
-        assert_eq!(deferred.source, "plugin:shiny", "Automatic must let a plugin through");
-
-        let unset = resolve(None, plugin());
-        assert_eq!(unset.backend, Backend::GlEs, "an absent variable is Automatic");
-    }
-
-    #[test]
-    fn nothing_asking_means_automatic() {
-        let none = resolve(None, None);
-        assert_eq!(none.backend, Backend::Automatic);
-        assert!(none.source.contains("Automatic"), "{}", none.source);
-    }
-
-    #[test]
-    fn a_value_nobody_understands_falls_back_rather_than_guessing() {
-        // Both directions, because the failure being avoided is the one the
-        // FastFlag had: a value that is not understood must not look like it
-        // worked. Automatic is the safe landing, and it is announced.
-        let bad_env = resolve(Some("mantle".into()), None);
-        assert_eq!(bad_env.backend, Backend::Automatic);
-
-        let bad_plugin = resolve(None, Some(("plugin:x".into(), "mantle".into())));
-        assert_eq!(bad_plugin.backend, Backend::Automatic);
-        assert!(bad_plugin.source.contains("Automatic"), "{}", bad_plugin.source);
-    }
-
-    #[test]
-    fn only_gles_withholds_vulkan() {
         assert!(Backend::Automatic.offers_vulkan());
         assert!(Backend::Vulkan.offers_vulkan());
-        assert!(!Backend::GlEs.offers_vulkan(), "GLES is the whole point of the switch");
+        assert!(!Backend::Gles.offers_vulkan());
+    }
+
+    #[test]
+    fn the_variable_wins_and_automatic_defers_to_the_flag() {
+        assert_eq!(decided(None, || None), (Backend::Automatic, "Automatic".into()));
+        assert_eq!(decided(Some("vulkan"), user("gles")), (Backend::Vulkan, "the Graphics setting".into()));
+        assert_eq!(decided(Some("automatic"), user("gles")), (Backend::Gles, "user".into()));
+        assert_eq!(decided(None, user("gles")), (Backend::Gles, "user".into()));
+        assert_eq!(decided(Some("  "), user("gles")), (Backend::Gles, "user".into()));
+    }
+
+    #[test]
+    fn a_bad_variable_means_automatic_and_names_the_real_variable() {
+        let bad = (Backend::Automatic, "Automatic (after a bad INTOXICATED_GRAPHICS)".to_string());
+        assert_eq!(decided(Some("mantle"), || None), bad);
+        let consulted = std::cell::Cell::new(false);
+        let (c, warnings) = decide(Some(" mantle "), || {
+            consulted.set(true);
+            Some(("user".into(), "gles".into()))
+        });
+        assert_eq!((c.backend, c.source), bad);
+        assert!(!consulted.get(), "a bad variable is not overruled by the flag");
+        assert_eq!(
+            warnings,
+            ["[graphics] INTOXICATED_GRAPHICS=\"mantle\" is not a backend; using Automatic. Known: automatic, vulkan, gles"]
+        );
+    }
+
+    #[test]
+    fn a_bad_flag_is_ignored_with_a_line_and_automatic_silently() {
+        let (c, warnings) = decide(None, user("mantle"));
+        assert_eq!((c.backend, c.source.as_str()), (Backend::Automatic, "Automatic"));
+        assert_eq!(
+            warnings,
+            ["[graphics] user asked for CordialGraphicsBackend=\"mantle\", which is not a backend; ignoring"]
+        );
+        let (c, warnings) = decide(None, user("automatic"));
+        assert_eq!(c.backend, Backend::Automatic);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn the_lines_have_no_dashes_and_the_key_is_a_client_key() {
+        for b in [Backend::Automatic, Backend::Vulkan, Backend::Gles] {
+            assert!(!b.label().contains(['\u{2013}', '\u{2014}']), "{}", b.label());
+        }
+        assert_eq!(Backend::Gles.label(), "GLES3; Vulkan is being withheld deliberately");
+        assert!(crate::flag_layers::is_client_key(FLAG_KEY));
     }
 }

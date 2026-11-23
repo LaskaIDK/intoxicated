@@ -1,200 +1,266 @@
-//! Optional logging wrappers around the libc calls that reveal what Roblox is
-//! trying to do.
+//! Diagnostics around the engine's libc: what it says when it gives up, and
+//! an optional trace of the calls it makes.
 //!
-//! There is no `strace` in the target environment and the process has no frame
-//! pointers, so an unwound backtrace past the innermost frame is guesswork.
-//! Cordial owns the symbol table, though, which means any import can be
-//! intercepted. That is a better instrument than a debugger here: it says what
-//! was called, with what, in order.
+//! Three wrappers are always installed, for the ways the engine ends itself:
+//! `abort`, `__stack_chk_fail` and `__android_log_assert`. Each says on stderr
+//! which one it was, prints the stub report (an unimplemented call is the
+//! usual reason a well-behaved engine aborts), and then aborts for real, so a
+//! core and the exit status are what they would have been.
 //!
+//! The verbose wrappers forward a call and print one line about it.
 //! Enabled with `INTOXICATED_TRACE=1`. Off by default, and **not merely because it
-//! is loud**: `open64`, `openat`, `prctl` and `syscall` are variadic, and these
-//! wrappers declare them with fixed arity. That is not ABI-safe — the callee
-//! reads `al` for the vector-register count and walks the register save area
-//! differently — and turning this on has been observed to make Roblox abort
-//! where it otherwise runs. Treat any behaviour seen under it as suspect until
-//! reproduced without it.
-//!
-//! `CORDIAL_ANDROID_TRACE=1` is the safe counterpart: the Android API has no
-//! variadic entry points, so wrapping it changes nothing.
+//! is noisy**: every traced call passes through one more frame between the
+//! engine and the host. `bionic::function_overrides` therefore installs a
+//! verbose wrapper only for a name nothing earlier translates, and with the
+//! tables as they are that leaves two: `getenv` and `open64`. Neither is
+//! variadic in a way that matters here: `getenv` is not variadic at all, and
+//! `open64` forwards its mode only when its flags say one was passed.
 
-use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 
+/// Whether the verbose wrappers print.
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static SEQ: AtomicU64 = AtomicU64::new(0);
+/// Lines printed so far; the next line's number.
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Turn the verbose trace on for the whole process.
 pub fn enable() {
     ENABLED.store(true, Ordering::Relaxed);
 }
 
-fn log(args: std::fmt::Arguments<'_>) {
-    if ENABLED.load(Ordering::Relaxed) {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        // The thread id is not decoration. Roblox runs this work on twenty-odd
-        // threads, and a single interleaved sequence invites reading two
-        // unrelated calls as cause and effect.
-        let tid = unsafe { libc_gettid() };
-        eprintln!("[{n:>6}] tid={tid} {args}");
-    }
-}
-
-extern "C" {
-    #[link_name = "gettid"]
-    fn libc_gettid() -> c_int;
-}
-
-/// SAFETY: `p` is either null or a NUL-terminated C string.
-unsafe fn s(p: *const c_char) -> String {
+/// A C string for a message: `(null)` for null, invalid UTF-8 replaced.
+///
+/// # Safety
+/// `p` is null or a NUL-terminated string that outlives the result.
+unsafe fn text<'a>(p: *const c_char) -> std::borrow::Cow<'a, str> {
     if p.is_null() {
         "(null)".into()
     } else {
-        CStr::from_ptr(p).to_string_lossy().into_owned()
+        // SAFETY: the caller's contract.
+        unsafe { CStr::from_ptr(p) }.to_string_lossy()
     }
 }
 
-extern "C" {
-    fn open64(path: *const c_char, flags: c_int, ...) -> c_int;
-    fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
-    fn access(path: *const c_char, mode: c_int) -> c_int;
-    fn getenv(name: *const c_char) -> *mut c_char;
-    fn sysconf(name: c_int) -> c_long;
-    fn getauxval(kind: c_ulong) -> c_ulong;
-    fn prctl(option: c_int, ...) -> c_int;
-    fn syscall(num: c_long, ...) -> c_long;
-    fn abort() -> !;
+/// One trace line as printed: the sequence number right-aligned in six, the
+/// FreeBSD thread id, the call.
+fn format_line(sequence: u64, tid: c_int, call: std::fmt::Arguments<'_>) -> String {
+    format!("[{sequence:>6}] tid={tid} {call}\n")
 }
 
-#[allow(non_camel_case_types)]
-type c_ulong = u64;
-
-// ------------------------------------------------------------------- wrappers
-
-extern "C" fn t_open64(path: *const c_char, flags: c_int, mode: u32) -> c_int {
-    // SAFETY: forwarding the caller's own arguments.
-    let fd = unsafe { open64(path, flags, mode) };
-    log(format_args!("open64({:?}, {flags:#x}) = {fd}", unsafe { s(path) }));
-    fd
-}
-
-extern "C" fn t_openat(dirfd: c_int, path: *const c_char, flags: c_int, mode: u32) -> c_int {
-    // SAFETY: forwarding the caller's own arguments.
-    let fd = unsafe { openat(dirfd, path, flags, mode) };
-    log(format_args!("openat({dirfd}, {:?}, {flags:#x}) = {fd}", unsafe { s(path) }));
-    fd
-}
-
-extern "C" fn t_access(path: *const c_char, mode: c_int) -> c_int {
-    // SAFETY: forwarding the caller's own arguments.
-    let rc = unsafe { access(path, mode) };
-    log(format_args!("access({:?}, {mode}) = {rc}", unsafe { s(path) }));
-    rc
-}
-
-extern "C" fn t_getenv(name: *const c_char) -> *mut c_char {
-    // SAFETY: forwarding the caller's own arguments.
-    let v = unsafe { getenv(name) };
-    log(format_args!(
-        "getenv({:?}) = {:?}",
-        unsafe { s(name) },
-        unsafe { s(v) }
-    ));
-    v
-}
-
-extern "C" fn t_sysconf(name: c_int) -> c_long {
-    // SAFETY: forwarding the caller's own arguments.
-    let v = unsafe { sysconf(name) };
-    log(format_args!("sysconf({name}) = {v}"));
-    v
-}
-
-extern "C" fn t_getauxval(kind: c_ulong) -> c_ulong {
-    // SAFETY: forwarding the caller's own arguments.
-    let v = unsafe { getauxval(kind) };
-    log(format_args!("getauxval({kind}) = {v:#x}"));
-    v
-}
-
-extern "C" fn t_prctl(option: c_int, a: u64, b: u64, c: u64, d: u64) -> c_int {
-    // SAFETY: forwarding the caller's own arguments.
-    let rc = unsafe { prctl(option, a, b, c, d) };
-    log(format_args!("prctl({option}, {a:#x}, ...) = {rc}"));
-    rc
-}
-
-extern "C" fn t_syscall(num: c_long, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> c_long {
-    // SAFETY: forwarding the caller's own arguments.
-    let rc = unsafe { syscall(num, a, b, c, d, e, f) };
-    log(format_args!("syscall({num}, {a:#x}, {b:#x}) = {rc}"));
-    rc
-}
-
-/// The one wrapper that is worth having even without `--trace`: it turns "the
-/// process died" into "the process chose to die, here".
-extern "C" fn t_abort() -> ! {
-    eprintln!("\n*** Roblox called abort() ***");
-    crate::stubs::report();
-    // SAFETY: abort is noreturn and takes no arguments.
-    unsafe { abort() }
-}
-
-extern "C" fn t_stack_chk_fail() -> ! {
-    eprintln!("\n*** stack protector tripped inside Roblox ***");
-    eprintln!("    A callee wrote past its frame. If Cordial provided that callee,");
-    eprintln!("    its signature or a struct layout is wrong — see bionic::pthread.");
-    crate::stubs::report();
-    // SAFETY: as above.
-    unsafe { abort() }
-}
-
-extern "C" fn t_android_log_assert(
-    cond: *const c_char,
-    tag: *const c_char,
-    fmt: *const c_char,
-) -> ! {
-    // SAFETY: liblog's contract is NUL-terminated strings or null.
-    unsafe {
-        eprintln!("\n*** Roblox log-assert ***");
-        eprintln!("    tag:       {}", s(tag));
-        eprintln!("    condition: {}", s(cond));
-        eprintln!("    message:   {}", s(fmt));
+/// Print one trace line, while the trace is on. A failed write is dropped:
+/// nothing here may stop the engine.
+fn line(call: std::fmt::Arguments<'_>) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
     }
-    crate::stubs::report();
-    // SAFETY: as above.
-    unsafe { abort() }
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: no arguments; returns the calling thread's id.
+    let tid = unsafe { libc::pthread_getthreadid_np() };
+    let _ = std::io::stderr().lock().write_all(format_line(sequence, tid, call).as_bytes());
 }
 
-/// Wrappers installed unconditionally, because a silent abort costs more time
-/// than the wrapper costs anything.
+// ------------------------------------------------------------ always on
+
+/// Say what happened, print the stub report, and abort through the host.
+fn report_and_abort(what: std::fmt::Arguments<'_>) -> ! {
+    {
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_fmt(what);
+        let _ = err.flush();
+    }
+    crate::stub_table::report();
+    // SAFETY: ends the process with SIGABRT, as the engine asked.
+    unsafe { libc::abort() }
+}
+
+extern "C" fn trace_abort() -> ! {
+    report_and_abort(format_args!("\n*** Roblox called abort() ***\n"))
+}
+
+extern "C" fn trace_stack_chk_fail() -> ! {
+    report_and_abort(format_args!(
+        "\n*** stack protector tripped inside Roblox ***\n\
+         \x20   A callee wrote past its frame. If Intoxicated provides that callee,\n\
+         \x20   its signature or a struct layout is wrong (see bionic::threads).\n"
+    ))
+}
+
+/// Android liblog's `__android_log_assert(cond, tag, fmt, ...)`. The format
+/// is printed as it is; its arguments are never read, which is why the
+/// variadic tail can be left out of this signature.
+extern "C" fn trace_android_log_assert(cond: *const c_char, tag: *const c_char, fmt: *const c_char) -> ! {
+    // SAFETY: liblog's contract: each is null or a NUL-terminated string.
+    let (cond, tag, fmt) = unsafe { (text(cond), text(tag), text(fmt)) };
+    report_and_abort(format_args!(
+        "\n*** Roblox log-assert ***\n    tag:       {tag}\n    condition: {cond}\n    message:   {fmt}\n"
+    ))
+}
+
+/// The three wrappers that are always installed. They come late in the
+/// override list, so they win over any earlier entry for the same name.
 pub fn always_on() -> Vec<(&'static str, *mut c_void)> {
-    macro_rules! f {
-        ($name:literal, $fn:expr) => {
-            ($name, $fn as *const () as *mut c_void)
-        };
-    }
     vec![
-        f!("abort", t_abort),
-        f!("__stack_chk_fail", t_stack_chk_fail),
-        f!("__android_log_assert", t_android_log_assert),
+        ("abort", trace_abort as *const () as *mut c_void),
+        ("__stack_chk_fail", trace_stack_chk_fail as *const () as *mut c_void),
+        ("__android_log_assert", trace_android_log_assert as *const () as *mut c_void),
     ]
 }
 
-/// Wrappers installed only with `--trace`.
-pub fn verbose() -> Vec<(&'static str, *mut c_void)> {
-    macro_rules! f {
-        ($name:literal, $fn:expr) => {
-            ($name, $fn as *const () as *mut c_void)
-        };
+// ------------------------------------------------------------ verbose
+
+extern "C" fn trace_getenv(name: *const c_char) -> *mut c_char {
+    // SAFETY: forwarded as the engine passed it.
+    let value = unsafe { libc::getenv(name) };
+    if ENABLED.load(Ordering::Relaxed) {
+        // SAFETY: `name` is the engine's string; `value` points into the
+        // environment and stays valid for the line.
+        let (n, v) = unsafe { (text(name), text(value)) };
+        line(format_args!("getenv({n:?}) = {v:?}"));
     }
+    value
+}
+
+/// Bionic's `O_CREAT` and `O_TMPFILE`: the flags arrive in Linux's numbering.
+const LINUX_O_CREAT: c_int = 0o100;
+const LINUX_O_TMPFILE: c_int = 0o20200000;
+
+/// Whether an open with `flags` passed a mode, by bionic's rule.
+fn takes_mode(flags: c_int) -> bool {
+    flags & LINUX_O_CREAT != 0 || flags & LINUX_O_TMPFILE == LINUX_O_TMPFILE
+}
+
+type OpenFn = unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int;
+
+/// The `open` the engine itself is given: FreeBSD has no `open64`, and the
+/// flags need the same translation and the path the same rewrite and hiding.
+fn engine_open() -> Option<OpenFn> {
+    static OPEN: OnceLock<usize> = OnceLock::new();
+    let addr = *OPEN.get_or_init(|| {
+        super::function_overrides()
+            .into_iter()
+            .filter(|(name, _)| *name == "open")
+            .last()
+            .map_or(0, |(_, addr)| addr as usize)
+    });
+    // SAFETY: the table's `open` is `s_open`-shaped: variadic, path and flags first.
+    (addr != 0).then(|| unsafe { std::mem::transmute::<usize, OpenFn>(addr) })
+}
+
+/// Bionic's `open64(path, flags, ...)`. The mode is read from where a third
+/// argument would be and forwarded only when the flags say one was passed.
+extern "C" fn trace_open64(path: *const c_char, flags: c_int, mode: c_uint) -> c_int {
+    let fd = match engine_open() {
+        // SAFETY: forwarded as the engine passed it.
+        Some(open) if takes_mode(flags) => unsafe { open(path, flags, mode) },
+        // SAFETY: as above.
+        Some(open) => unsafe { open(path, flags) },
+        None => -1,
+    };
+    if ENABLED.load(Ordering::Relaxed) {
+        // SAFETY: the engine's path string.
+        let p = unsafe { text(path) };
+        line(format_args!("open64({p:?}, {flags:#x}) = {fd}"));
+    }
+    fd
+}
+
+/// The trace wrappers. `bionic::function_overrides` adds each only where no
+/// earlier table has the name.
+pub fn verbose() -> Vec<(&'static str, *mut c_void)> {
     vec![
-        f!("open64", t_open64),
-        f!("openat", t_openat),
-        f!("access", t_access),
-        f!("getenv", t_getenv),
-        f!("sysconf", t_sysconf),
-        f!("getauxval", t_getauxval),
-        f!("prctl", t_prctl),
-        f!("syscall", t_syscall),
+        ("getenv", trace_getenv as *const () as *mut c_void),
+        ("open64", trace_open64 as *const () as *mut c_void),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_always_on_wrappers_are_the_three_ways_out() {
+        let names: Vec<&str> = always_on().iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["abort", "__stack_chk_fail", "__android_log_assert"]);
+        assert!(always_on().iter().all(|(_, a)| !a.is_null()));
+    }
+
+    #[test]
+    fn the_verbose_wrappers_are_distinct() {
+        let v = verbose();
+        let mut names: Vec<&str> = v.iter().map(|(n, _)| *n).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), v.len());
+        assert!(v.iter().all(|(_, a)| !a.is_null()));
+    }
+
+    #[test]
+    fn a_line_is_numbered_in_six_and_names_its_thread() {
+        assert_eq!(
+            format_line(7, 100123, format_args!("getenv({:?}) = {:?}", "HOME", "/home/x")),
+            "[     7] tid=100123 getenv(\"HOME\") = \"/home/x\"\n"
+        );
+        assert_eq!(format_line(1234567, 1, format_args!("x")), "[1234567] tid=1 x\n");
+    }
+
+    #[test]
+    fn getenv_answers_what_the_host_does() {
+        assert_eq!(trace_getenv(c"PATH".as_ptr()), unsafe { libc::getenv(c"PATH".as_ptr()) });
+        assert!(trace_getenv(c"INTOXICATED_SURELY_UNSET_FOR_THIS_TEST".as_ptr()).is_null());
+    }
+
+    #[test]
+    fn open64_translates_the_flags_and_passes_a_mode_only_when_asked() {
+        // Linux O_CLOEXEC (0x80000): FreeBSD's is another bit.
+        let fd = trace_open64(c"/etc/hosts".as_ptr(), 0x80000, 0xdead);
+        assert!(fd >= 0);
+        // SAFETY: our descriptor.
+        assert_ne!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        unsafe { libc::close(fd) };
+
+        let dir = std::env::temp_dir().join(format!("intoxicated-trace-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::ffi::CString::new(dir.join("created").into_os_string().into_encoded_bytes()).unwrap();
+        // Linux O_WRONLY | O_CREAT, mode 0600.
+        let fd = trace_open64(file.as_ptr(), 0o1 | LINUX_O_CREAT, 0o600);
+        assert!(fd >= 0);
+        unsafe { libc::close(fd) };
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("created")).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(takes_mode(LINUX_O_CREAT) && takes_mode(LINUX_O_TMPFILE));
+        assert!(!takes_mode(0o200000), "O_DIRECTORY alone is not O_TMPFILE");
+    }
+
+    /// The wrapper ends the process, so it runs in a child copy of this test
+    /// binary, with core dumps off so nothing is left in the tree.
+    #[test]
+    fn a_log_assert_reports_and_aborts() {
+        if std::env::var_os("INTOXICATED_ASSERT_CHILD").is_some() {
+            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: a valid rlimit for this process.
+            unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+            trace_android_log_assert(c"x > 0".as_ptr(), c"tag".as_ptr(), std::ptr::null());
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "bionic::trace::tests::a_log_assert_reports_and_aborts", "--nocapture"])
+            .env("INTOXICATED_ASSERT_CHILD", "1")
+            .output()
+            .unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{:?}", out.status);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let at = err.find("*** Roblox log-assert ***").unwrap_or_else(|| panic!("{err}"));
+        assert!(
+            err[at..].starts_with(
+                "*** Roblox log-assert ***\n    tag:       tag\n    condition: x > 0\n    message:   (null)\n"
+            ),
+            "{err}"
+        );
+        assert!(err.contains("=== no stubs were called ===") || err.contains("=== stubs called:"), "{err}");
+    }
 }

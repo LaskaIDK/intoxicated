@@ -1,16 +1,22 @@
-//! Cordial's implementation of the Android NDK APIs in `libandroid.so`.
+//! The Android side of the engine's world, answered in this process.
 //!
-//! Thirty-two functions across four groups, all currently stubbed except assets:
+//! `libroblox.so` imports four groups of NDK functions from `libandroid.so`,
+//! and every one is implemented:
 //!
-//! | Group | Functions | State |
+//! | Group | Imports | State |
 //! |---|---|---|
 //! | `AAsset*` | 6, and 2 more for `dlsym` | implemented, read from the APK; see [`assets`] |
 //! | `ANativeWindow_*` | 9 | implemented over the X11 window; see [`native_window`] and [`x11_window`] |
 //! | `ALooper_*` | 7, and `ALooper_wake` | implemented over kqueue; see [`looper`] |
-//! | `AConfiguration_*` | 9 | implemented — see [`config`] |
+//! | `AConfiguration_*` | 9 | implemented as a desktop window's configuration; see [`config`] |
 //!
-//! The order is not arbitrary: assets gate everything, because the engine cannot
-//! load a shader or a font without them. See docs/design/path-to-a-frame.md.
+//! Around them sit the pieces an Android device would provide some other way:
+//! the window's input ([`input`]), the Vulkan layer between the engine and the
+//! host driver ([`vk_layer`]), the clipboard, and the `/system` tree the engine
+//! looks for fonts in ([`system`]).
+
+use std::ffi::{c_int, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod assets;
 pub mod clipboard;
@@ -32,21 +38,22 @@ pub mod vulkan_etc;
 pub mod x11_clipboard;
 pub mod x11_window;
 
-use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+// ------------------------------------------------------------ trace switch
 
+/// Whether Android API calls are logged. Off until `set_trace` turns it on.
 static TRACE: AtomicBool = AtomicBool::new(false);
 
-/// Log every Android API call. AGDK's `initializeNativeCode` returns a bare 0 on
-/// failure with nothing logged, so the only way to find where it stopped is to
-/// watch which of these it reached.
+/// Turn the Android trace on or off for the whole process. `cordial-run`
+/// calls this once, from `INTOXICATED_ANDROID_TRACE`.
 pub fn set_trace(on: bool) {
     TRACE.store(on, Ordering::Relaxed);
 }
 
-pub(crate) fn trace(args: std::fmt::Arguments<'_>) {
+/// One trace line, `[android] <text>` on stderr, while the trace is on.
+/// Formatting is skipped entirely while it is off.
+pub(crate) fn trace(text: std::fmt::Arguments<'_>) {
     if TRACE.load(Ordering::Relaxed) {
-        eprintln!("[android] {args}");
+        eprintln!("[android] {text}");
     }
 }
 
@@ -70,7 +77,7 @@ pub fn open_window(width: u32, height: u32, title: &str) -> Result<&'static x11_
 
 /// The canvas in pixels, and `(0, 0)` before there is a window.
 ///
-/// `nativePassInput` takes the surface size as two of its six arguments, and a
+/// For a caller that needs the window's size where a
 /// scripted touch has no host event to read it off. Zero is what "there is no
 /// window" honestly looks like: it is also a handle of 0, so nothing reaches
 /// the engine on that path anyway and there is no wrong size to be believed.
@@ -79,14 +86,14 @@ pub fn canvas_size() -> (i32, i32) {
 }
 
 /// The window's input connection descriptor, for the looper to watch
-/// alongside the engine's own fds. `None` before a window has been opened.
+/// alongside the engine's own descriptors; `None` before there is a window.
 pub fn connection_fd() -> Option<c_int> {
     x11_window::current().map(|w| w.connection_fd())
 }
 
-/// TEMPORARY INSTRUMENTATION -- not for commit.
 /// Fullscreen on or off, from a scripted run. See
 /// `x11_window::HostWindow::set_fullscreen`.
+/// devctl's `fullscreen` and `windowed` verbs come through here.
 pub fn backend_set_fullscreen(on: bool) {
     if let Some(w) = x11_window::current() {
         w.set_fullscreen(on);
@@ -119,7 +126,8 @@ pub fn input_backlog() -> bool {
     x11_window::input_backlog()
 }
 
-/// Everything the Android layer implements so far.
+/// Every NDK function this module answers, for the symbol table: assets,
+/// configuration, looper, image reader, native window, in that order.
 pub fn overrides() -> Vec<(&'static str, *mut c_void)> {
     let mut v = assets::overrides();
     v.extend(config::overrides());

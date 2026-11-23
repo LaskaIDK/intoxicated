@@ -824,6 +824,12 @@ static void check_threads() {
         const unsigned char code[] = {0x48, 0x89, 0xf8, 0xc3};
         memcpy(image.data() + 0x1010, code, sizeof code);
         CHECK(fd >= 0 && write(fd, image.data(), image.size()) == static_cast<ssize_t>(image.size()));
+        // On UFS a newly created file can have no path in kern.proc.vmmap.
+        // Reopen it to populate the name cache before checking its mapping,
+        // just as the engine loader opens an already extracted library.
+        if (fd >= 0) close(fd);
+        fd = open(path.c_str(), O_RDONLY);
+        CHECK(fd >= 0);
         void* map = mmap(nullptr, image.size(), PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
         CHECK(map != MAP_FAILED);
         if (map != MAP_FAILED) {
@@ -833,7 +839,9 @@ static void check_threads() {
             pthread_join(th, &back);
             const std::string text = err.take();
             CHECK(back == &th);
-            CHECK(contains(text, " (outside libroblox.so) start_routine=libroblox.so+0x1010\n"));
+            const auto start = text.find(" (outside libroblox.so) start_routine=");
+            CHECK_EQ_STR(start == std::string::npos ? text : text.substr(start),
+                         " (outside libroblox.so) start_routine=libroblox.so+0x1010\n");
             munmap(map, image.size());
         }
         if (fd >= 0) close(fd);

@@ -1,7 +1,7 @@
 //! The process JavaVM: libjnivm standing in for ART.
 //!
 //! There is one VM per process, created by [`create_vm`], owned by the C side
-//! (`native/jni_shim.cpp`) and never destroyed. Every [`crate::game_activity`]
+//! (`native/java_vm.cpp`) and never destroyed. Every [`crate::game_activity`]
 //! call that reaches the engine needs it to exist first and reports "no
 //! JavaVM" otherwise.
 
@@ -17,7 +17,7 @@ use crate::ffi;
 /// atomic, so this belongs on one thread.
 pub fn create_vm() -> Option<*mut c_void> {
     // SAFETY: no arguments; the C side owns what it creates.
-    let vm = unsafe { ffi::cordial_jni_create_vm() };
+    let vm = unsafe { ffi::intoxicated_jni_create_vm() };
     (!vm.is_null()).then_some(vm)
 }
 
@@ -32,7 +32,7 @@ pub fn call_on_load(on_load: *mut c_void) -> Result<i32, String> {
     }
     // SAFETY: `on_load` is the engine's exported JNI_OnLoad; the C side
     // checks for a VM before calling it.
-    let (rc, message) = with_message(|err, len| unsafe { ffi::cordial_jni_call_onload(on_load, err, len) });
+    let (rc, message) = with_message(|err, len| unsafe { ffi::intoxicated_jni_call_onload(on_load, err, len) });
     match rc {
         // The shim uses -1 for "no VM" and passes the engine's own return
         // value through unchanged, so a JNI_OnLoad that returned -1 (JNI_ERR,
@@ -51,7 +51,7 @@ pub fn call_on_load(on_load: *mut c_void) -> Result<i32, String> {
 pub fn dump_classes(path: &str) -> Result<(), String> {
     let path = c_text(path)?;
     // SAFETY: `path` outlives the call.
-    match unsafe { ffi::cordial_jni_dump_classes(path.as_ptr()) } {
+    match unsafe { ffi::intoxicated_jni_dump_classes(path.as_ptr()) } {
         0 => Ok(()),
         -1 => Err("no JavaVM exists yet, so there are no classes to dump".to_string()),
         -2 => Err("libjnivm was built without JNI_DEBUG, which keeps the class records".to_string()),

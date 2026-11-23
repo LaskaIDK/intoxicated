@@ -1,51 +1,64 @@
-// Android's `/system` tree, served from a directory Cordial owns.
+// The engine's file-system calls: the libc functions it imports that take a
+// path or a bionic-layout struct, as `intoxicated_system_symbols` hands them out.
+// Three places read that table: the import resolution
+// (`crates/cordial-runtime/src/bionic/mod.rs`), the linker's dlsym override
+// (linker_surface.cpp), so a run-time lookup of `openat` gets the same function
+// the import table did, and the raw-syscall path in freebsd_libc_compat.c.
 //
-// Roblox asks the platform for `/system/fonts/NotoSansCJK-Regular.ttc`. On
-// Android that always exists. On a Linux host there is no `/system` at all, the
-// lookup fails, and the engine turns the failure into an *empty* path and throws
-// during app startup:
+// On the way to FreeBSD's own call, depending on the function:
+// - root tools a real device does not ship (su, magisk, ...) read as absent;
+// - a path under `/system/` is redirected into the directory the runtime
+//   builds for it (`intoxicated_set_system_root`);
+// - `/proc` and `/sys` are synthesised from FreeBSD's sysctls when
+//   INTOXICATED_FAKE_PROC is set, and never read from the host's procfs;
+// - Linux open flags are translated, and bionic's `stat`, `dirent`, `statfs`
+//   and `statvfs` layouts are written instead of FreeBSD's;
+// - calls that would hand the engine a block the host allocator owns
+//   (`getcwd(NULL)`, `vasprintf`, `realpath(path, NULL)`) are refused;
+// - with the path trace on, each call prints one `[paths]` line.
+// Errno is left in FreeBSD numbering unless noted; the engine reads it
+// through the `__errno` translation in freebsd_abi.c.
 //
-//     RBXCRASH: UnhandledException (St13runtime_error Path does not exist: "")
-//
-// Which is a genuinely hard failure to read from the outside — the exception
-// names no path, because by then there isn't one. It was found by tracing the
-// path-taking libc calls and noticing that the same thread stats the font, gets
-// -1, and immediately stats "" three times.
-//
-// Serving `/system` is not a workaround for a Roblox bug. It is part of what an
-// Android runtime owes the code it hosts, exactly like `AAssetManager` or
-// `ALooper`. Cordial owns the symbol table, so the redirect belongs at the libc
-// boundary rather than anywhere near the engine.
-//
-// Written in C++ because `open` is variadic, and forwarding a C variadic to the
-// real `open` is the one thing C does better here — the same reason liblog.cpp
-// is C++.
+// FreeBSD is the only target.
+
+#if !defined(__FreeBSD__)
+#error "system_paths.cpp is written for FreeBSD only"
+#endif
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include "os_compat.h"
 #include "freebsd_abi.h"
 #include "maps_rewrite.h"
+#include "symbol_table.h"
+
+#include <cerrno>
 #include <cstdarg>
 #include <cstddef>
-#include <cstdio>
-#include <cstring>
-#include <cstdlib>
+#include <cstdint>
+
 #include <string>
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
-#include <cerrno>
-#include <dirent.h>
-#include <sys/syscall.h>
-#include <fcntl.h>
-#include <limits.h>
 #include <netdb.h>
-#include <sys/stat.h>
-#include <sys/statvfs.h>
+#include <limits.h>
+#include <stdio.h>
+
 #include <sys/param.h>
 #include <sys/mount.h>
-#include <cstdint>
-#include <unistd.h>
+#include <string.h>
+
 #include <vector>
 #include <unordered_set>
 #if defined(__FreeBSD__)
@@ -55,49 +68,51 @@
 #include <elf.h>
 #endif
 
-namespace {
+// ------------------------------------------------------------ the path trace
 
-/// The host directory standing in for `/system`. Set once from Rust before the
-/// engine runs; empty means "no redirect", which leaves every call untouched.
-char g_root[PATH_MAX];
-size_t g_root_len = 0;
+static std::atomic<bool> g_path_trace{false};
 
+/// The path trace: one stderr line per call that goes through the redirect,
+/// `[paths] tid=<tid> <call>("<path actually used>") = <result>`, switched on
+/// by bionic/mod.rs (`intoxicated_set_path_trace`) for
 /// `INTOXICATED_TRACE_PATHS=1`. Every function here is fixed-arity except `open`,
-/// which is forwarded properly, so this is safe to leave on — unlike
+/// and `openat`, whose mode is read only when the flags say one was passed, so unlike
 /// `INTOXICATED_TRACE=1`, which wraps variadics with fixed-arity declarations and
-/// makes the engine abort.
-///
-/// These wrappers are the only place the path calls are intercepted. An earlier
-/// version had a second set in `trace.rs`; because both landed in the same
-/// symbol map the tracing copy silently won and the redirect never ran, which
-/// looked exactly like the redirect not working.
-bool g_trace = false;
-
-void trace(const char* call, const char* path, const char* result) {
-    if (!g_trace) {
+/// has been seen to make the engine abort, this trace changes nothing it
+/// watches. errno is kept across the line, so a traced failure reports what
+/// it would have untraced.
+static void trace(const char* call, const char* path, const char* result) {
+    if (!g_path_trace.load(std::memory_order_relaxed)) {
         return;
     }
-    // The thread id is not decoration: Roblox spreads this work over twenty-odd
-    // threads, and a single interleaved log invites reading two unrelated calls
-    // as cause and effect.
+    const int saved = errno;
     std::fprintf(stderr, "[paths] tid=%ld %s(\"%s\") = %s\n",
                  intoxicated_gettid(), call, path ? path : "(null)", result);
+    errno = saved;
 }
 
-void trace_i(const char* call, const char* path, long r) {
-    if (!g_trace) {
+/// `trace` with a numeric result.
+static void trace_i(const char* call, const char* path, long result) {
+    if (!g_path_trace.load(std::memory_order_relaxed)) {
         return;
     }
-    char b[32];
-    std::snprintf(b, sizeof b, "%ld", r);
-    trace(call, path, b);
+    char text[24];
+    std::snprintf(text, sizeof text, "%ld", result);
+    trace(call, path, text);
 }
 
-/// Rewrite `/system/<rest>` to `<root>/<rest>`.
-///
-/// Returns null when the path is not under `/system`, which is the overwhelming
-/// majority of calls — the cost on that path is one `strncmp`.
-const char* remap(const char* path, char* buf, size_t n) {
+// ------------------------------------------------------------ the /system redirect
+
+/// The directory standing in for Android's `/system`, without trailing
+/// slashes. A length of 0 turns the redirect off.
+static char g_root[PATH_MAX];
+static std::atomic<size_t> g_root_len{0};
+
+/// A path that begins with exactly `/system/` becomes the root followed by
+/// the rest of the path from its `/` on, written into `buf` (`n` bytes).
+/// Anything else, and a rewrite that would not fit with its NUL, is `path`
+/// itself. Null for a null path.
+static const char* remap(const char* path, char* buf, size_t n) {
     if (!path) {
         return nullptr;
     }
@@ -105,23 +120,27 @@ const char* remap(const char* path, char* buf, size_t n) {
     // answered by the synthesis below (`INTOXICATED_FAKE_PROC`) from FreeBSD's
     // own sysctls; nothing under /compat/linux is used, ever.
     if (g_root_len == 0) {
-        return nullptr;
+        return path;
     }
     if (std::strncmp(path, "/system/", 8) != 0) {
-        return nullptr;
+        return path;
     }
-    // `path + 7` keeps the separator, so the result is `<root>/fonts/...`.
-    int w = std::snprintf(buf, n, "%s%s", g_root, path + 7);
-    if (w < 0 || static_cast<size_t>(w) >= n) {
-        return nullptr;
+    const char* rest = path + 7;
+    const size_t root_len = g_root_len.load(std::memory_order_acquire);
+    const size_t rest_len = std::strlen(rest);
+    if (buf == nullptr || root_len + rest_len + 1 > n) {
+        return path;
     }
+    std::memcpy(buf, g_root, root_len);
+    std::memcpy(buf + root_len, rest, rest_len + 1);
     return buf;
 }
 
-#define REMAP(path)                          \
-    char _buf[PATH_MAX];                     \
-    const char* _p = remap(path, _buf, sizeof _buf); \
-    const char* real = _p ? _p : (path)
+/// Declares `real`, the path the call actually uses: `p` through the redirect,
+/// into a buffer on the caller's stack.
+#define REMAP(p)              \
+    char real_buf_[PATH_MAX]; \
+    const char* real = remap((p), real_buf_, sizeof real_buf_)
 
 #if defined(__FreeBSD__)
 /// Binaries a genuine, non-rooted Android device never ships, but the FreeBSD
@@ -232,22 +251,10 @@ int s_fstat(int fd, void* out) {
     if (r == 0) to_bionic_stat(&native, (bionic_stat*)out);
     return r;
 }
-#else
-int s_stat(const char* path, struct stat* out) {
-    REMAP(path);
-    int r = ::stat(real, out);
-    trace_i("stat", real, r);
-    return r;
-}
-
-int s_lstat(const char* path, struct stat* out) {
-    REMAP(path);
-    int r = ::lstat(real, out);
-    trace_i("lstat", real, r);
-    return r;
-}
 #endif
 
+/// `access`: the root-tool hiding, then the redirect. The mode bits agree
+/// between Linux and FreeBSD.
 int s_access(const char* path, int mode) {
     ANDROID_HIDE(path, -1);
     REMAP(path);
@@ -492,6 +499,8 @@ static bool is_synth_dir(DIR* d) {
 }
 #endif  // __FreeBSD__
 
+/// `opendir`: the synthetic /proc directories, then the redirect. A failed
+/// open is traced as `opendir!`.
 DIR* s_opendir(const char* path) {
 #if defined(__FreeBSD__)
     if (DIR* synth = synth_opendir(path)) {
@@ -582,50 +591,33 @@ int s_closedir(DIR* d) {
 }
 #endif
 
+/// `realpath`. With the caller's buffer the host resolves straight into it.
+///
+/// Without one, `realpath(path, NULL)` asks the host libc to allocate the
+/// answer, and the engine frees what it is given through its own statically
+/// linked allocator, which cannot free a host block (the old notes record one
+/// such block faulting the engine's HttpClient thread). So that form never
+/// returns host memory: it resolves into private storage, for the trace only,
+/// and answers null, with ENOTSUP (FreeBSD's 45, which the engine reads
+/// through `__errno` as Linux's 95) when the path would have resolved, and the
+/// host's own errno from the failed resolution when it would not.
 char* s_realpath(const char* path, char* resolved) {
     REMAP(path);
-    if (!resolved) {
-        // glibc's `realpath(path, NULL)` is a GNU extension: it `malloc`s the
-        // result buffer itself and hands ownership to the caller, who is
-        // expected to `free` it. That allocation comes from the *host's*
-        // allocator — Roblox statically links its own (mimalloc, going by
-        // `DFLog::Mimalloc`), and every one of its `malloc`/`free`/`new`/
-        // `delete` symbols is resolved internally, never through Cordial's
-        // symbol table. When the engine later releases a buffer this call
-        // handed it, that release runs entirely inside Roblox's own
-        // allocator, which indexes a table keyed by the pointer's own
-        // address to find the arena that owns it. A host-`malloc`'d pointer
-        // was never registered in that table, so the lookup's first level
-        // comes back null and the very next dereference — unconditional,
-        // with no null check — faults.
-        //
-        // This is exactly what feeds Roblox's cURL-based HTTP stack the
-        // CA-bundle path (`./exe/cacert.pem`, resolved once per connection
-        // going by `INTOXICATED_TRACE_PATHS=1`): confirmed live under lldb with a
-        // breakpoint on this function — `resolved` is null, the host
-        // `realpath` call mallocs, and the pointer it returns is the exact
-        // address that later faults on the `HttpClient` thread with
-        // `rax=0x0, rcx=0xe000` — a segment-map miss for foreign memory.
-        //
-        // There is no buffer Cordial can hand back here that is safe for the
-        // engine to free through its own allocator, because that allocator's
-        // bookkeeping is not reachable from here (its `malloc`/`free` are not
-        // exported). The only safe move is to never produce the host
-        // allocation in the first place. Resolving into a stack buffer only
-        // for the trace log and reporting failure (as `realpath` is
-        // documented to do when resolution cannot be completed) is a real,
-        // if slightly degraded, POSIX outcome: the caller falls back to the
-        // path it already had, which is what every caller of this GNU form is
-        // required to handle.
-        char tmp[PATH_MAX];
-        char* r = ::realpath(real, tmp);
-        trace("realpath", real, r ? r : "null (unsupported: no caller buffer)");
-        errno = r ? ENOTSUP : errno;
+    if (resolved != nullptr) {
+        char* r = ::realpath(real, resolved);
+        trace("realpath", real, r != nullptr ? r : "null");
+        return r;
+    }
+    char scratch[PATH_MAX];
+    if (::realpath(real, scratch) == nullptr) {
+        trace("realpath", real, "null (no caller buffer; does not resolve)");
         return nullptr;
     }
-    char* r = ::realpath(real, resolved);
-    trace("realpath", real, r ? r : "null");
-    return r;
+    char note[PATH_MAX + 48];
+    std::snprintf(note, sizeof note, "null (no caller buffer; resolves to %s)", scratch);
+    trace("realpath", real, note);
+    errno = ENOTSUP;
+    return nullptr;
 }
 
 // `realpath(path, NULL)` above is one of three calls the engine imports that
@@ -714,10 +706,11 @@ int s_vasprintf(char** strp, const char* fmt, va_list ap) {
     return -1;
 }
 
+/// `readlink`, through the redirect.
 ssize_t s_readlink(const char* path, char* buf, size_t n) {
     REMAP(path);
-    ssize_t r = ::readlink(real, buf, n);
-    trace_i("readlink", real, (long)r);
+    const ssize_t r = ::readlink(real, buf, n);
+    trace_i("readlink", real, static_cast<long>(r));
     return r;
 }
 
@@ -1378,6 +1371,8 @@ int s_close(int fd) {
 }
 #endif
 
+/// `fopen`: the root-tool hiding and the synthetic /proc and /sys content,
+/// then the redirect.
 FILE* s_fopen(const char* path, const char* mode) {
     ANDROID_HIDE(path, nullptr);
 #if defined(__FreeBSD__)
@@ -1414,10 +1409,10 @@ FILE* s_fopen(const char* path, const char* mode) {
     return f;
 }
 
-/// `open` is variadic: the mode argument exists only for `O_CREAT`/`O_TMPFILE`.
-/// Reading it unconditionally would walk the register save area for an argument
+/// `open(path, flags, ...)`. The mode is read only when the flag word says the
+/// caller passed one: reading it otherwise reads a register or stack slot
 /// the caller never pushed, which is the mistake that makes `INTOXICATED_TRACE=1`
-/// abort the engine.
+/// unsafe (see `crates/cordial-runtime/src/bionic/trace.rs`).
 ///
 /// On FreeBSD the flags are the engine's *Linux* O_ bits, and the test for
 /// whether a mode was passed has to be made in that vocabulary too: Linux
@@ -1464,7 +1459,7 @@ int s_open(const char* path, int flags, ...) {
     }
 #endif
     REMAP(path);
-    int r = ::open(real, flags, mode);
+    int r = has_mode ? ::open(real, flags, mode) : ::open(real, flags);
 #if defined(__FreeBSD__)
     if (r < 0)
         intoxicated_fbsd_errno_to_linux();
@@ -1473,28 +1468,10 @@ int s_open(const char* path, int flags, ...) {
     return r;
 }
 
-/// `statvfs`, which the engine imports and Cordial had never intercepted.
-///
-/// Two separate defects, and the second is why this is not just a redirect.
-///
-/// **It was not path-translated.** Every other path-taking call here is; this
-/// one went straight to the host with whatever the engine built, and because it
-/// was not in the table it did not appear in `INTOXICATED_TRACE_PATHS=1` output
-/// either. A trace that cannot see a call is not evidence the call did not
-/// happen, and a conclusion in flag-init.md §23.2 -- "storage is never
-/// attempted, 19,296 path calls and none of them `rbx-storage`" -- was drawn
-/// with this blind spot in it.
-///
-/// **The struct layouts differ.** bionic's `struct statvfs` runs
-/// `f_fsid, f_flag, f_namemax`; glibc's inserts an `int __f_unused` after
-/// `f_fsid`, which on LP64 pushes `f_flag` and `f_namemax` eight bytes along.
-/// The size fields the engine cares about for free space -- `f_bsize` through
-/// `f_favail` -- happen to align, so this is not obviously fatal, but the engine
-/// reading `f_flag` gets glibc's padding and reading `f_namemax` gets glibc's
-/// `f_flag`. `ST_RDONLY` lives in `f_flag`. This is the same family as the
-/// `sigset_t`, `struct sigaction` and `mallinfo` divergences already recorded,
-/// and it is fixed the same way: fill the bionic shape by hand rather than hope
-/// the two agree.
+/// bionic's `struct statvfs` on x86-64: eleven 8-byte fields in this order,
+/// then six reserved 32-bit words, 112 bytes. FreeBSD's is 88 bytes with the
+/// same fields in another order, so it is copied field by field. The ST_RDONLY
+/// (1) and ST_NOSUID (2) flag bits agree.
 struct bionic_statvfs {
     unsigned long f_bsize;
     unsigned long f_frsize;
@@ -1507,27 +1484,36 @@ struct bionic_statvfs {
     unsigned long f_fsid;
     unsigned long f_flag;
     unsigned long f_namemax;
-    uint32_t __f_reserved[6];
+    uint32_t reserved[6];
 };
+static_assert(sizeof(bionic_statvfs) == 112, "bionic statvfs is 112 bytes");
+static_assert(offsetof(bionic_statvfs, f_fsid) == 64, "bionic f_fsid @64");
+static_assert(offsetof(bionic_statvfs, f_namemax) == 80, "bionic f_namemax @80");
+static_assert(offsetof(bionic_statvfs, reserved) == 88, "bionic reserved @88");
 
-int s_statvfs(const char* path, bionic_statvfs* out) {
+/// `statvfs`, through the redirect, answered in bionic's layout with every
+/// reserved byte zero. A null `out` gets the host's result with nothing
+/// written; on failure `out` is untouched.
+int s_statvfs(const char* path, void* out) {
     REMAP(path);
-    struct ::statvfs host {};
+    struct ::statvfs host;
     const int r = ::statvfs(real, &host);
     trace_i("statvfs", real, r);
-    if (r == 0 && out) {
-        *out = bionic_statvfs{};
-        out->f_bsize = host.f_bsize;
-        out->f_frsize = host.f_frsize;
-        out->f_blocks = host.f_blocks;
-        out->f_bfree = host.f_bfree;
-        out->f_bavail = host.f_bavail;
-        out->f_files = host.f_files;
-        out->f_ffree = host.f_ffree;
-        out->f_favail = host.f_favail;
-        out->f_fsid = host.f_fsid;
-        out->f_flag = host.f_flag;
-        out->f_namemax = host.f_namemax;
+    if (r == 0 && out != nullptr) {
+        bionic_statvfs b;
+        std::memset(&b, 0, sizeof b);
+        b.f_bsize = host.f_bsize;
+        b.f_frsize = host.f_frsize;
+        b.f_blocks = host.f_blocks;
+        b.f_bfree = host.f_bfree;
+        b.f_bavail = host.f_bavail;
+        b.f_files = host.f_files;
+        b.f_ffree = host.f_ffree;
+        b.f_favail = host.f_favail;
+        b.f_fsid = host.f_fsid;
+        b.f_flag = host.f_flag;
+        b.f_namemax = host.f_namemax;
+        std::memcpy(out, &b, sizeof b);
     }
     return r;
 }
@@ -1653,9 +1639,24 @@ int s_fstatat(int dirfd, const char* path, void* out, int flags) {
 }
 #endif
 
-#undef REMAP
-
-} // namespace
+/// The directory standing in for Android's `/system`
+/// (`crates/cordial-runtime/src/android/system.rs` builds it and links the
+/// fonts into it). Copied, at most PATH_MAX bytes with the NUL, then stripped
+/// of trailing slashes while longer than one character. Null or "" turns the
+/// redirect off.
+extern "C" void intoxicated_set_system_root(const char* root) {
+    g_root_len.store(0, std::memory_order_release);
+    if (root == nullptr || root[0] == '\0') {
+        return;
+    }
+    size_t len = ::strnlen(root, sizeof g_root - 1);
+    std::memcpy(g_root, root, len);
+    g_root[len] = '\0';
+    while (len > 1 && g_root[len - 1] == '/') {
+        g_root[--len] = '\0';
+    }
+    g_root_len.store(len, std::memory_order_release);
+}
 
 /// The same rewrite for freebsd_abi.c, whose `open`/`__open_2`/`openat`
 /// replaced this file's for the engine when the ABI layer landed and so
@@ -1681,31 +1682,10 @@ extern "C" int intoxicated_path_is_hidden(const char* path) {
 #endif
 }
 
-extern "C" struct CordialSystemSymbol {
-    const char* name;
-    void* addr;
-};
-
-/// Point the redirect at a host directory. Passing null or "" disables it.
-extern "C" void cordial_set_system_root(const char* root) {
-    if (!root || !*root) {
-        g_root_len = 0;
-        g_root[0] = '\0';
-        return;
-    }
-    std::snprintf(g_root, sizeof g_root, "%s", root);
-    g_root_len = std::strlen(g_root);
-    // A trailing slash would produce `<root>//fonts`, which works but reads
-    // badly in a trace, and would break a later exact-prefix comparison.
-    while (g_root_len > 1 && g_root[g_root_len - 1] == '/') {
-        g_root[--g_root_len] = '\0';
-    }
-}
-
-/// Turn on the path log. Separate from the root so tracing works even when the
-/// redirect is disabled.
-extern "C" void cordial_set_path_trace(int on) {
-    g_trace = on != 0;
+/// The path trace (see `trace`): non-zero on, zero off. bionic/mod.rs turns
+/// it on for `INTOXICATED_TRACE_PATHS`. Independent of the root.
+extern "C" void intoxicated_set_path_trace(int on) {
+    g_path_trace.store(on != 0, std::memory_order_relaxed);
 }
 
 /// The `--lib-dir` and `--apk` this process runs, for the `/proc/self/maps`
@@ -1724,8 +1704,10 @@ extern "C" void intoxicated_set_maps_sources(const char* lib_dir, const char* ap
 #endif
 }
 
-extern "C" const CordialSystemSymbol* cordial_system_symbols(size_t* count) {
-    static const CordialSystemSymbol table[] = {
+/// The table, in the order the Rust side installs it. Every name stays:
+/// freebsd_libc_compat.c looks several of them up by name.
+extern "C" const IntoxicatedSymbol* intoxicated_system_symbols(size_t* count) {
+    static const IntoxicatedSymbol table[] = {
         {"stat", (void*)&s_stat},
         {"lstat", (void*)&s_lstat},
 #if defined(__FreeBSD__)
@@ -1752,6 +1734,8 @@ extern "C" const CordialSystemSymbol* cordial_system_symbols(size_t* count) {
         {"close", (void*)&s_close},
         {"open", (void*)&s_open},
     };
-    *count = sizeof(table) / sizeof(table[0]);
+    if (count != nullptr) {
+        *count = intoxicated_table_size(table);
+    }
     return table;
 }

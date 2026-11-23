@@ -20,7 +20,7 @@ pub fn call_static_ret_string(native: *mut c_void, class_name: &str) -> Result<S
     let class = c_text(class_name)?;
     // SAFETY: `class` and the helper's buffers outlive the call.
     answer(SHORT_ANSWER, |out, out_len, err, len| unsafe {
-        ffi::cordial_deeplink_protocol_string(native, class.as_ptr(), out, out_len, err, len)
+        ffi::intoxicated_deeplink_protocol_string(native, class.as_ptr(), out, out_len, err, len)
     })
 }
 
@@ -35,7 +35,7 @@ pub fn call_static_two_strings_ret_string(
     let (class, a, b) = (c_text(class_name)?, c_text(a)?, c_text(b)?);
     // SAFETY: the strings and the helper's buffers outlive the call.
     answer(SHORT_ANSWER, |out, out_len, err, len| unsafe {
-        ffi::cordial_deeplink_two_strings_ret_string(
+        ffi::intoxicated_deeplink_two_strings_ret_string(
             native,
             class.as_ptr(),
             a.as_ptr(),
@@ -54,7 +54,7 @@ pub fn call_static_string_ret_string(native: *mut c_void, class_name: &str, arg:
     let (class, arg) = (c_text(class_name)?, c_text(arg)?);
     // SAFETY: the strings and the helper's buffers outlive the call.
     answer(BUS_ANSWER, |out, out_len, err, len| unsafe {
-        ffi::cordial_deeplink_string_ret_string(native, class.as_ptr(), arg.as_ptr(), out, out_len, err, len)
+        ffi::intoxicated_deeplink_string_ret_string(native, class.as_ptr(), arg.as_ptr(), out, out_len, err, len)
     })
 }
 
@@ -66,7 +66,7 @@ pub fn cold_start_protocol_launch(native: *mut c_void, class_name: &str, url: &s
     let mut handled: c_int = -1;
     // SAFETY: the strings and `handled` outlive the call.
     status(|err, len| unsafe {
-        ffi::cordial_deeplink_cold_start(native, class.as_ptr(), url.as_ptr(), &mut handled, err, len)
+        ffi::intoxicated_deeplink_cold_start(native, class.as_ptr(), url.as_ptr(), &mut handled, err, len)
     })?;
     Ok(handled != 0)
 }
@@ -75,7 +75,7 @@ pub fn cold_start_protocol_launch(native: *mut c_void, class_name: &str, url: &s
 pub fn protocol_init(native: *mut c_void, class_name: &str) -> Result<(), String> {
     let class = c_text(class_name)?;
     // SAFETY: `class` outlives the call.
-    status(|err, len| unsafe { ffi::cordial_deeplink_protocol_init(native, class.as_ptr(), err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_deeplink_protocol_init(native, class.as_ptr(), err, len) })
 }
 
 #[cfg(test)]

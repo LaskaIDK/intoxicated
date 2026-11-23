@@ -839,7 +839,7 @@ fn engine_version(lib_dir: &str) -> Option<String> {
 // `native/secure_values.cpp` also answers the screen orientation native.
 // Declared here rather than through `intoxicated_linker_sys::game_activity`,
 // which has no `(int)` call shape; it links from the same
-// `libcordial_jni_shim.a` that crate already tells `cordial-run` to link.
+// `libintoxicated_jni_shim.a` that crate already tells `cordial-run` to link.
 extern "C" {
     fn intox_update_screen_orientation(
         f: *mut std::ffi::c_void,

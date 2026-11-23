@@ -1,10 +1,10 @@
 //! Every C entry point this crate calls, in one place.
 //!
-//! The definitions are in `native/`: the `cordial_linker_*` names in
-//! `shim.cpp` (archive `cordial_linker_shim`), everything else in the files of
-//! `cordial_jni_shim` named beside each group. The C side spells handles as
-//! `long` or `long long` and counts as `int`; on x86-64 FreeBSD those are i64
-//! and i32, which is what is written here.
+//! The definitions are in `native/`: the `intoxicated_linker_*` names in
+//! `linker_surface.cpp` (archive `intoxicated_linker_shim`), everything else in
+//! the files of `intoxicated_jni_shim` named beside each group. The C side
+//! spells handles as `long` or `long long` and counts as `int`; on x86-64
+//! FreeBSD those are i64 and i32, which is what is written here.
 //!
 //! Error-reporting calls share one tail: `err` is a caller-owned buffer of
 //! `err_len` bytes that the C side fills with `snprintf` on failure.
@@ -15,25 +15,25 @@ use crate::game_activity::battery::BatteryWire;
 use crate::game_activity::{RawTextBoxInfo, TouchContact};
 
 extern "C" {
-    // shim.cpp: the bionic linker.
-    pub fn cordial_linker_init();
-    pub fn cordial_linker_load_library(
+    // linker_surface.cpp: the bionic linker.
+    pub fn intoxicated_linker_init();
+    pub fn intoxicated_linker_load_library(
         soname: *const c_char,
         names: *const *const c_char,
         addrs: *const *mut c_void,
         count: usize,
     ) -> *mut c_void;
-    pub fn cordial_linker_update_ld_library_path(path: *const c_char);
-    pub fn cordial_linker_dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-    pub fn cordial_linker_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    pub fn cordial_linker_dlerror() -> *const c_char;
-    pub fn cordial_linker_get_library_base(handle: *mut c_void) -> usize;
-    pub fn cordial_linker_get_library_code_region(handle: *mut c_void, start: *mut usize, len: *mut usize);
+    pub fn intoxicated_linker_update_ld_library_path(path: *const c_char);
+    pub fn intoxicated_linker_dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    pub fn intoxicated_linker_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    pub fn intoxicated_linker_dlerror() -> *const c_char;
+    pub fn intoxicated_linker_get_library_base(handle: *mut c_void) -> usize;
+    pub fn intoxicated_linker_get_library_code_region(handle: *mut c_void, start: *mut usize, len: *mut usize);
 
-    // jni_shim.cpp: the process JavaVM.
-    pub fn cordial_jni_create_vm() -> *mut c_void;
-    pub fn cordial_jni_call_onload(on_load: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_jni_dump_classes(path: *const c_char) -> c_int;
+    // java_vm.cpp: the process JavaVM.
+    pub fn intoxicated_jni_create_vm() -> *mut c_void;
+    pub fn intoxicated_jni_call_onload(on_load: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_jni_dump_classes(path: *const c_char) -> c_int;
 
     // activity.cpp: AGDK GameActivity, by engine handle (the bootstrap hook
     // itself is kept in jni_values.cpp).
@@ -354,7 +354,7 @@ extern "C" {
     pub fn cordial_set_touchscreen_present(present: c_int);
 
     // deeplink.cpp: string-returning static calls on a named class.
-    pub fn cordial_deeplink_protocol_string(
+    pub fn intoxicated_deeplink_protocol_string(
         native: *mut c_void,
         class_name: *const c_char,
         out: *mut c_char,
@@ -362,7 +362,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_deeplink_two_strings_ret_string(
+    pub fn intoxicated_deeplink_two_strings_ret_string(
         native: *mut c_void,
         class_name: *const c_char,
         a: *const c_char,
@@ -372,7 +372,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_deeplink_string_ret_string(
+    pub fn intoxicated_deeplink_string_ret_string(
         native: *mut c_void,
         class_name: *const c_char,
         arg: *const c_char,
@@ -381,7 +381,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_deeplink_cold_start(
+    pub fn intoxicated_deeplink_cold_start(
         native: *mut c_void,
         class_name: *const c_char,
         url: *const c_char,
@@ -389,7 +389,7 @@ extern "C" {
         err: *mut c_char,
         err_len: usize,
     ) -> c_int;
-    pub fn cordial_deeplink_protocol_init(
+    pub fn intoxicated_deeplink_protocol_init(
         native: *mut c_void,
         class_name: *const c_char,
         err: *mut c_char,
@@ -418,10 +418,10 @@ extern "C" {
     pub fn cordial_textbox_text(buf: *mut c_char, len: c_int) -> c_int;
     pub fn cordial_games_loaded() -> u32;
 
-    // cookies.cpp: the engine's cookie protocol.
-    pub fn cordial_cookies_set_host_sink(sink: Option<extern "C" fn(*const c_char)>);
-    pub fn cordial_cookies_register_handler(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
-    pub fn cordial_cookies_get_for_domain(
+    // jni_cookies.cpp: the engine's cookie protocol.
+    pub fn intoxicated_cookies_set_host_sink(sink: Option<extern "C" fn(*const c_char)>);
+    pub fn intoxicated_cookies_register_handler(native: *mut c_void, err: *mut c_char, err_len: usize) -> c_int;
+    pub fn intoxicated_cookies_get_for_domain(
         native: *mut c_void,
         class_name: *const c_char,
         domain: *const c_char,

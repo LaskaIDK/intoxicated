@@ -535,18 +535,18 @@ extern "C" fn b_android_get_device_api_level() -> c_int {
 static STACK_CHK_GUARD: u64 = 0x4f7c_29d3_86ab_e100;
 
 /// The pre-API-23 `__sF`: three 152-byte `FILE` slots (stdin, stdout,
-/// stderr). Never written; `legacy_stdio.cpp` maps a pointer into it to the
+/// stderr). Never written; `legacy_streams.cpp` maps a pointer into it to the
 /// host stream of its slot.
 static LEGACY_SF: [u8; 3 * LEGACY_SF_STRIDE] = [0; 3 * LEGACY_SF_STRIDE];
 const LEGACY_SF_STRIDE: usize = 152;
 
 #[no_mangle]
-pub extern "C" fn cordial_legacy_sf_base() -> *const c_void {
+pub extern "C" fn intoxicated_legacy_sf_base() -> *const c_void {
     LEGACY_SF.as_ptr().cast()
 }
 
 #[no_mangle]
-pub extern "C" fn cordial_legacy_sf_stride() -> usize {
+pub extern "C" fn intoxicated_legacy_sf_stride() -> usize {
     LEGACY_SF_STRIDE
 }
 
@@ -629,16 +629,21 @@ pub fn data() -> Vec<(&'static str, *mut c_void)> {
 // --------------------------------------------------------------- the sets
 
 extern "C" {
-    fn cordial_legacy_fflush();
-    fn cordial_legacy_fclose();
-    fn cordial_legacy_fseek();
-    fn cordial_legacy_ftell();
-    fn cordial_legacy_fputs();
-    fn cordial_legacy_setvbuf();
-    fn cordial_legacy_fread();
-    fn cordial_legacy_fwrite();
-    fn cordial_legacy_fprintf();
-    fn cordial_legacy_vfprintf();
+    fn intoxicated_legacy_fflush();
+    fn intoxicated_legacy_fclose();
+    fn intoxicated_legacy_fseek();
+    fn intoxicated_legacy_ftell();
+    fn intoxicated_legacy_fputs();
+    fn intoxicated_legacy_setvbuf();
+    fn intoxicated_legacy_fread();
+    fn intoxicated_legacy_fwrite();
+    fn intoxicated_legacy_fprintf();
+    fn intoxicated_legacy_vfprintf();
+    fn intoxicated_legacy_fputc();
+    fn intoxicated_legacy_fgets();
+    fn intoxicated_legacy_ferror();
+    fn intoxicated_legacy_feof();
+    fn intoxicated_legacy_fileno();
     fn __cxa_thread_atexit_impl();
 }
 
@@ -660,16 +665,21 @@ pub fn generic() -> Vec<(&'static str, *mut c_void)> {
         f!("__cxa_thread_atexit_impl", __cxa_thread_atexit_impl),
         f!("android_get_device_api_level", b_android_get_device_api_level),
         f!("sysconf", b_sysconf),
-        f!("fflush", cordial_legacy_fflush),
-        f!("fclose", cordial_legacy_fclose),
-        f!("fseek", cordial_legacy_fseek),
-        f!("ftell", cordial_legacy_ftell),
-        f!("fputs", cordial_legacy_fputs),
-        f!("setvbuf", cordial_legacy_setvbuf),
-        f!("fread", cordial_legacy_fread),
-        f!("fwrite", cordial_legacy_fwrite),
-        f!("fprintf", cordial_legacy_fprintf),
-        f!("vfprintf", cordial_legacy_vfprintf),
+        f!("fflush", intoxicated_legacy_fflush),
+        f!("fclose", intoxicated_legacy_fclose),
+        f!("fseek", intoxicated_legacy_fseek),
+        f!("ftell", intoxicated_legacy_ftell),
+        f!("fputs", intoxicated_legacy_fputs),
+        f!("setvbuf", intoxicated_legacy_setvbuf),
+        f!("fread", intoxicated_legacy_fread),
+        f!("fwrite", intoxicated_legacy_fwrite),
+        f!("fprintf", intoxicated_legacy_fprintf),
+        f!("vfprintf", intoxicated_legacy_vfprintf),
+        f!("fputc", intoxicated_legacy_fputc),
+        f!("fgets", intoxicated_legacy_fgets),
+        f!("ferror", intoxicated_legacy_ferror),
+        f!("feof", intoxicated_legacy_feof),
+        f!("fileno", intoxicated_legacy_fileno),
         f!("clock", b_clock),
         f!("madvise", b_madvise),
         f!("msync", b_msync),

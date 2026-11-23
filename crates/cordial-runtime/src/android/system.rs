@@ -23,7 +23,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 extern "C" {
-    fn cordial_set_system_root(root: *const std::ffi::c_char);
+    fn intoxicated_set_system_root(root: *const std::ffi::c_char);
     fn cordial_set_files_dir(dir: *const std::ffi::c_char);
     fn intoxicated_set_maps_sources(lib_dir: *const std::ffi::c_char, apk: *const std::ffi::c_char);
 }
@@ -280,7 +280,7 @@ const TRACE_ENV: &str = "INTOXICATED_ANDROID_TRACE";
 /// Call once, before anything can resolve a path. It never fails: a font that
 /// cannot be linked is left out, and the rewrite is armed whatever happened,
 /// so `/system` lookups land in a
-/// directory Cordial controls and show up in `INTOXICATED_TRACE_PATHS=1` as a miss
+/// directory Intoxicated controls and show up in `INTOXICATED_TRACE_PATHS=1` as a miss
 /// instead of reaching the host's own files.
 pub fn install() -> PathBuf {
     let cache = cache_base();
@@ -294,7 +294,7 @@ pub fn install() -> PathBuf {
     }
     if let Ok(c) = CString::new(root.as_os_str().as_bytes()) {
         // SAFETY: the callee copies the string.
-        unsafe { cordial_set_system_root(c.as_ptr()) };
+        unsafe { intoxicated_set_system_root(c.as_ptr()) };
     }
     root
 }

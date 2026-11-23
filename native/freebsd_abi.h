@@ -1,7 +1,7 @@
 // freebsd_abi.h — the Linux<->FreeBSD value translation that native/freebsd_abi.c
 // performs for the engine, exposed for the two other files that sit on the
 // same boundary: system_paths.cpp (whose `open` must translate flags before it
-// remaps a path) and netdb_compat.cpp (whose `getaddrinfo` hands the engine
+// remaps a path) and netdb_linux.cpp (whose `getaddrinfo` hands the engine
 // sockaddrs). Everything here exists only on FreeBSD.
 #pragma once
 

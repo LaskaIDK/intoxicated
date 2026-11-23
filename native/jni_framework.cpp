@@ -31,11 +31,11 @@
 
 // The other native modules' registrars, called from here in order.
 namespace cordial {
-void register_cookie_classes(jnivm::ENV* env);
 void register_local_storage_classes(jnivm::ENV* env);
-void register_platform_classes(jnivm::ENV* env);
 } // namespace cordial
 namespace intoxicated {
+void register_cookie_classes(jnivm::ENV* env);
+void register_platform_classes(jnivm::ENV* env);
 void register_fmod_classes(jnivm::ENV* env);
 void register_message_bus_classes(jnivm::ENV* env);
 void register_battery_classes(jnivm::ENV* env);
@@ -721,16 +721,16 @@ void register_framework_classes(ENV* env) {
     register_activities(env);
     check_object_binding(env, "the framework classes");
 
-    cordial::register_cookie_classes(env);
+    intoxicated::register_cookie_classes(env);
     register_fmod_classes(env);
     register_message_bus_classes(env);
     register_preferences_and_permissions(env);
     cordial::register_local_storage_classes(env);
-    cordial::register_platform_classes(env);
+    intoxicated::register_platform_classes(env);
     register_battery_classes(env);
     check_object_binding(env, "the other modules' classes");
 
-    if (getenv("CORDIAL_JNI_TRACE")) {
+    if (getenv("INTOXICATED_JNI_TRACE")) {
         fprintf(stderr, "[classes] framework classes registered\n");
     }
 }

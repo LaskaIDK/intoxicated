@@ -119,9 +119,9 @@ pub fn identity_clear() {
 pub fn cookies_register_handler(native: *mut c_void, sink: extern "C" fn(*const c_char)) -> Result<(), String> {
     // SAFETY: a plain store of a function pointer with static lifetime; this
     // runs during start-up, before the engine has an HTTP thread to read it.
-    unsafe { ffi::cordial_cookies_set_host_sink(Some(sink)) };
+    unsafe { ffi::intoxicated_cookies_set_host_sink(Some(sink)) };
     // SAFETY: the helper's buffer only; `native` is checked by the C side.
-    status(|err, len| unsafe { ffi::cordial_cookies_register_handler(native, err, len) })
+    status(|err, len| unsafe { ffi::intoxicated_cookies_register_handler(native, err, len) })
 }
 
 /// `nativeGetCookiesForDomain(String)` on a named class: the engine's whole
@@ -138,7 +138,7 @@ pub fn cookies_for_domain(native: *mut c_void, class_name: &str, domain: &str) -
     let mut needed: usize = 0;
     // SAFETY: the strings, `out` and `needed` outlive the call.
     status(|err, len| unsafe {
-        ffi::cordial_cookies_get_for_domain(
+        ffi::intoxicated_cookies_get_for_domain(
             native,
             class.as_ptr(),
             domain.as_ptr(),

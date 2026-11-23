@@ -3,7 +3,7 @@
 //! the end of a run as a work queue.
 //!
 //! Four kinds feed it: placeholders the loader hands the framework, JNI
-//! lookups libjnivm could not answer (from `native/jnivm_logger/log.cpp`),
+//! lookups libjnivm could not answer (from `native/jnivm_logger/jnivm_log.cpp`),
 //! AGDK natives called while unregistered (`android::input`), and libc stubs
 //! the engine reached (`stub_table`). Recording is a counter bump under one
 //! lock, cheap enough for the input path that calls it per dropped event.
@@ -45,7 +45,7 @@ impl Kind {
         }
     }
 
-    /// The numbering `cordial_unimplemented_record` takes from C.
+    /// The numbering `intoxicated_unimplemented_record` takes from C.
     fn from_c(kind: c_uint) -> Kind {
         match kind {
             1 => Kind::LibcStub,
@@ -78,7 +78,7 @@ pub fn placeholder(what: impl std::fmt::Display, returned: impl std::fmt::Displa
 /// The C side's entry: kind 1 libc stub, 2 native not registered, 3
 /// placeholder, anything else JNI. A null detail is ignored.
 #[no_mangle]
-pub extern "C" fn cordial_unimplemented_record(kind: c_uint, detail: *const c_char) {
+pub extern "C" fn intoxicated_unimplemented_record(kind: c_uint, detail: *const c_char) {
     if detail.is_null() {
         return;
     }
@@ -124,7 +124,7 @@ pub fn render() -> String {
         out.push_str(
             "No JNI gaps are listed, and that is NOT evidence there were none: libjnivm only\n\
              reports `Constructed Unresolved symbol` when the native tree is built with its\n\
-             JNI trace (CORDIAL_JNI_TRACE=1 in cargo's environment). It is very slow.\n\n",
+             JNI trace (INTOXICATED_JNI_TRACE=1 in cargo's environment). It is very slow.\n\n",
         );
     }
     for (kind, rows) in sections {
@@ -191,9 +191,9 @@ mod tests {
 
     #[test]
     fn the_c_entry_maps_kinds_and_ignores_null() {
-        cordial_unimplemented_record(2, c"gap_log_test_native".as_ptr());
-        cordial_unimplemented_record(9, c"gap_log_test_jni".as_ptr());
-        cordial_unimplemented_record(1, std::ptr::null());
+        intoxicated_unimplemented_record(2, c"gap_log_test_native".as_ptr());
+        intoxicated_unimplemented_record(9, c"gap_log_test_jni".as_ptr());
+        intoxicated_unimplemented_record(1, std::ptr::null());
         let sections = snapshot();
         let has = |kind: Kind, d: &str| sections.iter().any(|(k, rows)| *k == kind && rows.iter().any(|(x, _)| x == d));
         assert!(has(Kind::NativeNotRegistered, "gap_log_test_native"));

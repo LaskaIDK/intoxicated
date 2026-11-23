@@ -79,14 +79,16 @@ struct IntoxSecureValueOps {
 };
 }
 
+namespace intoxicated {
+jnivm::ENV* process_env();
+} // namespace intoxicated
+
 namespace cordial {
 
 using jnivm::Class;
 using jnivm::ENV;
 using jnivm::Object;
 using jnivm::String;
-
-jnivm::ENV* process_env();
 
 template <class T>
 static auto to_jni(jnivm::ENV* env, const std::shared_ptr<T>& p) {
@@ -397,7 +399,7 @@ extern "C" {
 int intox_secure_values_hand_over(void* fn, const IntoxSecureValueOps* ops, char* err,
                                   size_t err_len) {
     using Call = jobject (*)(JNIEnv*, jclass, jobject);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn || !env || !ops) {
         snprintf(err, err_len, "no JavaVM, no store, or setPlatformImpl is not exported");
         return -1;
@@ -434,7 +436,7 @@ int intox_secure_values_hand_over(void* fn, const IntoxSecureValueOps* ops, char
 /// when the window is at least as wide as it is tall, else 1 (portrait).
 int intox_update_screen_orientation(void* fn, int width, int height, char* err, size_t err_len) {
     using Call = void (*)(JNIEnv*, jclass, jint);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn || !env) {
         snprintf(err, err_len, "no JavaVM, or nativeUpdateScreenOrientation is not exported");
         return -1;

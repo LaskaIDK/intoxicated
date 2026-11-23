@@ -141,9 +141,9 @@ void register_battery_classes(ENV* env) {
 
 } // namespace intoxicated
 
-namespace cordial {
+namespace intoxicated {
 jnivm::ENV* process_env();
-} // namespace cordial
+} // namespace intoxicated
 
 /// The wire struct `intoxicated-linker-sys` sends
 /// (`src/game_activity/battery.rs`, whose test pins the same offsets): a
@@ -212,7 +212,7 @@ extern "C" {
 /// `reportBatteryStateChanged(II)V`: Android's status and plugged values.
 int cordial_report_battery_state_changed(void* fn, int status, int plugged, char* err, size_t err_len) {
     using Call = void (*)(JNIEnv*, jclass, jint, jint);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn || !env) {
         snprintf(err, err_len, "no JavaVM, or reportBatteryStateChanged is not exported");
         return -1;
@@ -235,7 +235,7 @@ int cordial_report_battery_state_changed(void* fn, int status, int plugged, char
 /// `reportBatteryStatus(Lcom/roblox/engine/jni/model/BatteryStatus;)V`.
 int cordial_report_battery_status(void* fn, const IntoxicatedBatteryWire* w, char* err, size_t err_len) {
     using Call = void (*)(JNIEnv*, jclass, jobject);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn || !env || !w) {
         snprintf(err, err_len, "no JavaVM, no reading, or reportBatteryStatus is not exported");
         return -1;

@@ -5,10 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 # The key is the archive the C surface lives in. Nothing reads the
-# `DEP_CORDIAL_LINKER_SHIM_*` metadata it produces; what it buys is that Cargo
+# `DEP_INTOXICATED_LINKER_SHIM_*` metadata it produces; what it buys is that Cargo
 # refuses a second crate in the graph that links the same native library, which
 # would otherwise put two copies of bionic's global loader state in one binary.
-links = "cordial_linker_shim"
+links = "intoxicated_linker_shim"
 
 [build-dependencies]
 cmake = "0.1"

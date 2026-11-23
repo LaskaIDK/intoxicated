@@ -240,7 +240,7 @@ constexpr int kNotRegistered = -2;
 /// The checks every handle-based operation starts with. Null env means the
 /// caller returns -1 with the message already written.
 ENV* usable(int64_t handle, char* err, size_t err_len) {
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!env) {
         report(err, err_len, "no JavaVM");
         return nullptr;
@@ -410,7 +410,7 @@ std::shared_ptr<Class> class_named(ENV* env, const char* name) {
 /// class as receiver, one local frame per call.
 template <class F>
 int input_call(void* fn, const char* class_name, char* err, size_t err_len, F&& body) {
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!fn || !env) {
         report(err, err_len, "no JavaVM, or the native is not exported");
         return -1;
@@ -447,7 +447,7 @@ void register_activity_classes(ENV* env) {
     declare_shared_classes(env);
     register_game_activity(env);
     register_events(env);
-    if (getenv("CORDIAL_JNI_TRACE")) {
+    if (getenv("INTOXICATED_JNI_TRACE")) {
         fprintf(stderr, "[classes] GameActivity classes registered\n");
     }
 }
@@ -473,7 +473,7 @@ extern "C" {
 /// carries no values. Returns the engine's handle, or 0 with a message.
 int64_t cordial_game_activity_init(void* fn, const char* internal_path, const char* obb_path,
                                    const char* external_path, char* err, size_t err_len) {
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!fn || !env) {
         report(err, err_len, "no JavaVM, or initializeNativeCode is not exported");
         return 0;
@@ -599,7 +599,7 @@ int cordial_game_activity_window_focus(int64_t handle, int focused, char* err, s
 /// checked here.
 int cordial_game_activity_surface_resized(int64_t handle, int format, int width, int height, char* err,
                                           size_t err_len) {
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!env) {
         report(err, err_len, "no JavaVM");
         return -1;
@@ -773,7 +773,7 @@ int cordial_game_activity_key(int64_t handle, int down, int key_code, int scan_c
 /// `name@address` entries into `out`; an entry that does not fit is left
 /// out whole. Returns how many were written.
 int cordial_registered_natives(const char* class_name, char* out, size_t out_len) {
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!env) {
         return -1;
     }

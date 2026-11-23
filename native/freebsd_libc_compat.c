@@ -766,10 +766,10 @@ int bionic_timerfd_settime(int fd, int flags, const void *new_value, void *old_v
 // is applied by the caller via the -1 return; the shims set a FreeBSD errno which
 // intoxicated_fbsd_errno_to_linux maps there.
 struct CordialSystemSymbolDecl { const char* name; void* addr; };
-extern const struct CordialSystemSymbolDecl* cordial_system_symbols(size_t* count);
+extern const struct CordialSystemSymbolDecl* intoxicated_system_symbols(size_t* count);
 static void* intoxicated_shim(const char* name) {
     size_t n = 0;
-    const struct CordialSystemSymbolDecl* t = cordial_system_symbols(&n);
+    const struct CordialSystemSymbolDecl* t = intoxicated_system_symbols(&n);
     for (size_t i = 0; i < n; i++) {
         if (t[i].name && strcmp(t[i].name, name) == 0) return t[i].addr;
     }

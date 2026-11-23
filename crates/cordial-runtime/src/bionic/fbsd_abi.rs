@@ -542,7 +542,7 @@ mod tests {
                 .unwrap()
                 .1
         };
-        // SAFETY: netdb_compat.cpp's bionic-layout getaddrinfo/freeaddrinfo.
+        // SAFETY: netdb_linux.cpp's bionic-layout getaddrinfo/freeaddrinfo.
         let gai: unsafe extern "C" fn(
             *const i8,
             *const i8,

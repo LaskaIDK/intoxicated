@@ -77,7 +77,7 @@ void report(char* err, size_t err_len, const char* message) {
 extern "C" int intoxicated_java_member_answered(const char* class_name, int kind, const char* name,
                                                 const char* descriptor) {
     using namespace intoxicated::java;
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!env) {
         return -1;
     }

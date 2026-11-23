@@ -143,6 +143,10 @@ Your sign-in, settings and Roblox's own storage live in the profile,
 in `~/.cache/cordial-apk-new` and the profile under `~/.cache/cordial-agent-play`;
 the launcher moves both to the new places on its first run.
 
+As on Android, the engine is told this machine's IPv4 addresses when it asks
+(`NetworkUtils.getPublicIPv4Addresseses`): every interface but loopback, so a
+LAN address too. Nothing is sent to find them.
+
 Roblox's assets are read straight out of the APK. The only one written to disk is
 the CA bundle, in `~/.cache/intoxicated/assets`. Earlier versions unpacked every
 asset into `~/.cache/cordial/assets` (about 67 MB); nothing uses that directory

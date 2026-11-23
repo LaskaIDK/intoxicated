@@ -68,14 +68,14 @@ impl Library {
         let name = CString::new(name).ok()?;
         // SAFETY: the handle came from bionic and is never freed; `name`
         // outlives the call.
-        let address = unsafe { ffi::cordial_linker_dlsym(self.0.as_ptr(), name.as_ptr()) };
+        let address = unsafe { ffi::intoxicated_linker_dlsym(self.0.as_ptr(), name.as_ptr()) };
         (!address.is_null()).then_some(address)
     }
 
     /// The load bias the library was mapped at.
     pub fn base(self) -> usize {
         // SAFETY: the handle came from bionic and is never freed.
-        unsafe { ffi::cordial_linker_get_library_base(self.0.as_ptr()) }
+        unsafe { ffi::intoxicated_linker_get_library_base(self.0.as_ptr()) }
     }
 
     /// Start and length of the library's executable segment: for the last
@@ -86,7 +86,7 @@ impl Library {
         let (mut start, mut len) = (0usize, 0usize);
         // SAFETY: the handle came from bionic and is never freed; the two
         // out-pointers are locals.
-        unsafe { ffi::cordial_linker_get_library_code_region(self.0.as_ptr(), &mut start, &mut len) };
+        unsafe { ffi::intoxicated_linker_get_library_code_region(self.0.as_ptr(), &mut start, &mut len) };
         (start, len)
     }
 }
@@ -128,7 +128,7 @@ impl From<NulError> for Error {
 fn linker_message() -> String {
     // SAFETY: plain call; the result is null or a NUL-terminated string the
     // linker owns until its next error on this thread.
-    let message = unsafe { ffi::cordial_linker_dlerror() };
+    let message = unsafe { ffi::intoxicated_linker_dlerror() };
     if message.is_null() {
         return "unknown linker error".to_string();
     }
@@ -143,7 +143,7 @@ fn linker_message() -> String {
 /// forgets every library already in it.
 pub fn init() {
     // SAFETY: no arguments; see above for the once-only contract.
-    unsafe { ffi::cordial_linker_init() }
+    unsafe { ffi::intoxicated_linker_init() }
 }
 
 /// Creates a virtual library: an soname whose whole content is `symbols`.
@@ -167,7 +167,7 @@ pub fn register(soname: &str, symbols: &[(String, *mut c_void)]) -> Result<Libra
     // SAFETY: the two arrays are parallel, `symbols.len()` long, and outlive
     // the call; the soname is 'static, as bionic requires.
     let handle = unsafe {
-        ffi::cordial_linker_load_library(soname.as_ptr(), name_ptrs.as_ptr(), addresses.as_ptr(), symbols.len())
+        ffi::intoxicated_linker_load_library(soname.as_ptr(), name_ptrs.as_ptr(), addresses.as_ptr(), symbols.len())
     };
     Library::from_raw(handle)
 }
@@ -176,7 +176,7 @@ pub fn register(soname: &str, symbols: &[(String, *mut c_void)]) -> Result<Libra
 pub fn set_library_path(path: &str) -> Result<(), Error> {
     let path = CString::new(path)?;
     // SAFETY: `path` outlives the call and the linker keeps its own copy.
-    unsafe { ffi::cordial_linker_update_ld_library_path(path.as_ptr()) };
+    unsafe { ffi::intoxicated_linker_update_ld_library_path(path.as_ptr()) };
     Ok(())
 }
 
@@ -184,12 +184,12 @@ pub fn set_library_path(path: &str) -> Result<(), Error> {
 /// imports against the registered virtual libraries.
 ///
 /// An soname that is already loaded returns its existing handle. On failure
-/// the error is the linker's own message. `CORDIAL_TRACE_DLOPEN` in the
+/// the error is the linker's own message. `INTOXICATED_TRACE_DLOPEN` in the
 /// environment makes the shim print each request and how long it took.
 pub fn dlopen(name: &str, flags: c_int) -> Result<Library, Error> {
     let name = CString::new(name)?;
     // SAFETY: `name` outlives the call.
-    let handle = unsafe { ffi::cordial_linker_dlopen(name.as_ptr(), flags) };
+    let handle = unsafe { ffi::intoxicated_linker_dlopen(name.as_ptr(), flags) };
     Library::from_raw(handle)
 }
 

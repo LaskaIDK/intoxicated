@@ -62,8 +62,8 @@ fn data_symbols_are_real_objects() {
         assert_eq!(*(d["daylight"] as *const c_int), dl);
         assert!(dl == 0 || dl == 1);
         assert_eq!(*(d["__stack_chk_guard"] as *const u64) & 0xff, 0);
-        assert_eq!(d["__sF"] as *const c_void, cordial_legacy_sf_base());
-        assert_eq!(cordial_legacy_sf_stride(), 152);
+        assert_eq!(d["__sF"] as *const c_void, intoxicated_legacy_sf_base());
+        assert_eq!(intoxicated_legacy_sf_stride(), 152);
         assert!(std::slice::from_raw_parts(d["__sF"] as *const u8, 456).iter().all(|&b| b == 0));
     }
     let (name, env) = environ();

@@ -45,7 +45,7 @@ const char* profile_label(Profile profile);
 /// unknown value is reported to stderr the first time.
 Profile device_profile();
 
-/// The device record WebRTC's `BuildInfo` answers from (unanswered_classes.cpp).
+/// The device record WebRTC's `BuildInfo` answers from (android_platform.cpp).
 /// One record per profile; the only copy of these strings.
 struct DeviceRecord {
     const char* brand;

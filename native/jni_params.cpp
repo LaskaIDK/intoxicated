@@ -657,7 +657,7 @@ void keep(Slot slot, std::vector<std::shared_ptr<Object>> objects) {
 /// for the objects built for the call, and no exception into the host.
 template <class F>
 int bridge(void* fn, char* err, size_t err_len, F&& body) {
-    ENV* env = cordial::process_env();
+    ENV* env = intoxicated::process_env();
     if (!fn || !env) {
         report(err, err_len, "no JavaVM, or the native is not exported");
         return -1;
@@ -679,7 +679,7 @@ void register_param_classes(ENV* env) {
     register_carriers(env);
     register_engine_built(env);
     register_display_classes(env);
-    if (getenv("CORDIAL_JNI_TRACE")) {
+    if (getenv("INTOXICATED_JNI_TRACE")) {
         fprintf(stderr, "[classes] parameter objects registered\n");
     }
 }

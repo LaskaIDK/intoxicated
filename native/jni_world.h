@@ -25,7 +25,9 @@
 
 #include "jni_values.h"
 
-namespace cordial {
+/// This thread's libjnivm ENV, attaching the thread first if needed; null
+/// before the JavaVM exists (java_vm.cpp).
+namespace intoxicated {
 jnivm::ENV* process_env();
 }
 
@@ -185,7 +187,7 @@ constexpr const char* kMainGameActivity = "com/roblox/client/startup/MainGameAct
 void declare_shared_classes(ENV* env);
 
 /// The three registration entry points, run in this order when the JavaVM is
-/// created (jni_shim.cpp).
+/// created (java_vm.cpp).
 void register_framework_classes(ENV* env);
 void register_activity_classes(ENV* env);
 void register_param_classes(ENV* env);

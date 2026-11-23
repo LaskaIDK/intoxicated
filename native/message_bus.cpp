@@ -41,9 +41,9 @@
 #include <string>
 #include <vector>
 
-namespace cordial {
+namespace intoxicated {
 jnivm::ENV* process_env();
-} // namespace cordial
+} // namespace intoxicated
 
 namespace intoxicated {
 namespace {
@@ -220,7 +220,7 @@ int intoxicated_messagebus_subscribe(void* fn, const char* message_id, void (*si
                                      size_t err_len) {
     using namespace intoxicated;
     using Subscribe = jobject (*)(JNIEnv*, jclass, jstring, jobject, jboolean);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn) {
         fail(err, err_len, "doSubscribeRaw is not exported");
         return -1;
@@ -295,7 +295,7 @@ int64_t intoxicated_messagebus_connection_value(const char* message_id) {
 int intoxicated_messagebus_is_connected(void* fn, int64_t value, int* out_connected, char* err, size_t err_len) {
     using namespace intoxicated;
     using IsConnected = jboolean (*)(JNIEnv*, jclass, jlong);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn) {
         fail(err, err_len, "Connection.isConnected is not exported");
         return -1;
@@ -336,7 +336,7 @@ int intoxicated_messagebus_set_request_handler(void* fn, const char* protocol, c
                                                size_t err_len) {
     using namespace intoxicated;
     using SetHandler = void (*)(JNIEnv*, jclass, jstring, jstring, jobject);
-    auto* env = cordial::process_env();
+    auto* env = intoxicated::process_env();
     if (!fn) {
         fail(err, err_len, "setRequestHandlerRaw is not exported");
         return -1;

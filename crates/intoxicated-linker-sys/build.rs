@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 /// The archives `native/CMakeLists.txt` installs that the Rust side links, in
 /// link order. `logger` has to come after `jnivm`: libjnivm calls into the
 /// logger, and a single-pass archive linker only resolves references to
-/// archives that appear later on the line. `badcpu` is installed too and is
-/// deliberately absent: nothing calls it.
-const ARCHIVES: [&str; 6] = ["cordial_linker_shim", "cordial_jni_shim", "cordial_liblog", "jnivm", "logger", "linker"];
+/// archives that appear later on the line. They are exactly the six
+/// `native/CMakeLists.txt` installs.
+const ARCHIVES: [&str; 6] =
+    ["intoxicated_linker_shim", "intoxicated_jni_shim", "intoxicated_liblog", "jnivm", "logger", "linker"];
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -51,7 +52,10 @@ fn main() {
 
     watch(&native, &loader, &root.join("third_party/libjnivm"));
 
-    let trace = env::var_os("CORDIAL_JNI_TRACE").is_some();
+    let trace = env::var_os("INTOXICATED_JNI_TRACE").is_some();
+    if !trace && env::var_os("CORDIAL_JNI_TRACE").is_some() {
+        println!("cargo:warning=CORDIAL_JNI_TRACE is now INTOXICATED_JNI_TRACE; the old name is ignored");
+    }
     let prefix = cmake::Config::new(&native)
         // Bare names, resolved through PATH: the bionic sources need Clang
         // and native/CMakeLists.txt refuses anything else at configure time.
@@ -63,7 +67,7 @@ fn main() {
         .profile("Release")
         // libjnivm's per-call trace. Present at all (even empty) turns it on,
         // which matches how the C side reads the same variable at run time.
-        .define("CORDIAL_JNI_TRACE", if trace { "ON" } else { "OFF" })
+        .define("INTOXICATED_JNI_TRACE", if trace { "ON" } else { "OFF" })
         .build();
 
     let lib_dir = prefix.join("lib");
@@ -99,6 +103,7 @@ fn main() {
 /// edit compiles, links, and has no effect because a stale archive was
 /// linked instead, so this errs towards watching too much.
 fn watch(native: &Path, loader: &Path, jnivm: &Path) {
+    println!("cargo:rerun-if-env-changed=INTOXICATED_JNI_TRACE");
     println!("cargo:rerun-if-env-changed=CORDIAL_JNI_TRACE");
     // The whole directory rather than a file list, so a file added next to
     // CMakeLists.txt is covered before anyone remembers to list it here.

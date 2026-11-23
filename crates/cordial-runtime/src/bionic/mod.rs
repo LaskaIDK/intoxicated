@@ -65,19 +65,19 @@ fn c_table(get: unsafe extern "C" fn(*mut usize) -> *const Symbol) -> Vec<(&'sta
 }
 
 extern "C" {
-    fn cordial_liblog_symbols(count: *mut usize) -> *const Symbol;
-    fn cordial_system_symbols(count: *mut usize) -> *const Symbol;
-    fn cordial_netdb_symbols(count: *mut usize) -> *const Symbol;
-    fn cordial_thread_symbols(count: *mut usize) -> *const Symbol;
-    fn cordial_set_path_trace(on: c_int);
-    fn cordial_set_thread_trace(on: c_int);
+    fn intoxicated_liblog_symbols(count: *mut usize) -> *const Symbol;
+    fn intoxicated_system_symbols(count: *mut usize) -> *const Symbol;
+    fn intoxicated_netdb_symbols(count: *mut usize) -> *const Symbol;
+    fn intoxicated_thread_symbols(count: *mut usize) -> *const Symbol;
+    fn intoxicated_set_path_trace(on: c_int);
+    fn intoxicated_set_thread_trace(on: c_int);
     fn intoxicated_open_2(path: *const c_char, flags: c_int) -> c_int;
     fn intoxicated_set_power_supply_reader(read: extern "C" fn(*const c_char, *mut c_char, usize) -> isize);
 }
 
-/// `native/liblog.cpp`.
+/// `native/android_log.cpp`.
 pub fn liblog_overrides() -> Vec<(&'static str, *mut c_void)> {
-    c_table(cordial_liblog_symbols)
+    c_table(intoxicated_liblog_symbols)
 }
 
 /// `native/system_paths.cpp`: the path rewrite, root-file hiding, `/proc`
@@ -86,17 +86,17 @@ pub fn liblog_overrides() -> Vec<(&'static str, *mut c_void)> {
 pub fn system_path_overrides() -> Vec<(&'static str, *mut c_void)> {
     // SAFETY: stores a function pointer with the declared signature.
     unsafe { intoxicated_set_power_supply_reader(crate::power::intoxicated_power_supply_text) };
-    c_table(cordial_system_symbols)
+    c_table(intoxicated_system_symbols)
 }
 
-/// `native/netdb_compat.cpp`.
+/// `native/netdb_linux.cpp`.
 pub fn netdb_overrides() -> Vec<(&'static str, *mut c_void)> {
-    c_table(cordial_netdb_symbols)
+    c_table(intoxicated_netdb_symbols)
 }
 
-/// `native/thread_trace.cpp`: `pthread_create`.
+/// `native/thread_create.cpp`: `pthread_create`.
 pub fn thread_overrides() -> Vec<(&'static str, *mut c_void)> {
-    c_table(cordial_thread_symbols)
+    c_table(intoxicated_thread_symbols)
 }
 
 /// The data symbols; each value is the address the engine reads through.
@@ -119,11 +119,11 @@ fn add_verbose(v: &mut Vec<(&'static str, *mut c_void)>, wrappers: Vec<(&'static
 pub fn function_overrides() -> Vec<(&'static str, *mut c_void)> {
     if std::env::var_os("INTOXICATED_TRACE_PATHS").is_some() {
         // SAFETY: sets a flag.
-        unsafe { cordial_set_path_trace(1) };
+        unsafe { intoxicated_set_path_trace(1) };
     }
     if std::env::var_os("INTOXICATED_TRACE_THREADS").is_some() {
         // SAFETY: sets a flag.
-        unsafe { cordial_set_thread_trace(1) };
+        unsafe { intoxicated_set_thread_trace(1) };
     }
     let verbose = std::env::var_os("INTOXICATED_TRACE").is_some();
     if verbose {

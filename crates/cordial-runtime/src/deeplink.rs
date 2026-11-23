@@ -851,7 +851,7 @@ impl Engine for LiveEngine {
     }
 }
 
-/// What stage A ended with. `Debug` is what `load.rs` prints.
+/// What stage A ended with. `Debug` is what `cordial-run` prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Held, to be published once the home page is interactive.

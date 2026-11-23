@@ -341,7 +341,7 @@ fn deliver(state_changed_native: *mut c_void, status_native: *mut c_void, now: &
     }
 }
 
-/// The startup report, from `load.rs` once both natives resolved, on the
+/// The startup report, from `cordial-run` once both natives resolved, on the
 /// thread that later runs the looper.
 pub fn start(state_changed_native: *mut c_void, status_native: *mut c_void) {
     let reading = read();

@@ -25,7 +25,8 @@ ENGINE="$APKDIR/lib/x86_64/libroblox.so"
 DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/intoxicated"
 
 # DISPLAY/XAUTHORITY are inherited from the terminal's X session, not hard-coded.
-export INTOXICATED_EARLY_SETTINGS=1
+# The early client settings that keep a fresh profile from aborting before its
+# flags load are always sent now; INTOXICATED_EARLY_SETTINGS is no longer needed.
 export INTOXICATED_FAKE_PROC=1
 export INTOXICATED_THROTTLE=off
 export INTOXICATED_SET_BASE_URL='https://www.roblox.com,https://apis.roblox.com'

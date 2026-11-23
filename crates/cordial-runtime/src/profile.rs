@@ -6,7 +6,7 @@
 //! settings, kept apart from every other profile's.
 //!
 //! **The lock that makes "one instance per profile" true is in
-//! [`crate::profile_lock`]**, claimed by `main` in `bin/load.rs` before anything
+//! [`crate::profile_lock`]**, claimed by `main` in `bin/cordial_run/` before anything
 //! touches the directory. This module decides *which* directory that is.
 //!
 //! The decision is made once per process and latched: [`set_active`] while

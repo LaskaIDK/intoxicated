@@ -7,7 +7,7 @@
 //! [`android`] answers the NDK (assets, the window, the looper, the
 //! configuration) over the APK, X11, Vulkan and kqueue. The rest is the
 //! client around it: the profile and its session, flags, links, the web view
-//! hand-off and the development control socket. `src/bin/load.rs` puts it
+//! hand-off and the development control socket. `src/bin/cordial_run/` puts it
 //! together.
 
 /// The title of a window this process opens, naming the build and the

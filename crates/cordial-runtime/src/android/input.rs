@@ -1282,7 +1282,7 @@ static AGDK_KEY: Native = Native::new("onKeyDownNative/onKeyUpNative");
 static AGDK_REDRAW: Native = Native::new("onSurfaceRedrawNeededNative");
 static AGDK_FOCUS: Native = Native::new("onWindowFocusChangedNative");
 
-/// Store the Roblox input natives `load.rs` resolved. Any may be null.
+/// Store the Roblox input natives `cordial-run` resolved. Any may be null.
 pub fn set_input_natives(
     mouse_move: *mut c_void,
     mouse_button: *mut c_void,

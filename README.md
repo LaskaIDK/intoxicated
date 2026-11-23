@@ -167,6 +167,23 @@ only if it is missing so a value you set by hand wins:
 - `FIntRenderForceVideoMemorySize` raises the Android build's fixed 64 MB video
   memory budget to 1.5 GiB. `INTOXICATED_VIDEO_MEMORY=<bytes>` or `=off`.
 
+`target/release/cordial-run --help` lists the client's options and environment
+switches. Among them, `INTOXICATED_RESOLUTION=<w>x<h>` sets the render size
+(1280x720 by default; a fullscreen monitor overrides it) and
+`INTOXICATED_FILES_DIR=<dir>` moves Roblox's data out of the profile. Switches
+that earlier versions read as `CORDIAL_RESOLUTION`, `CORDIAL_FILES_DIR`,
+`CORDIAL_EARLY_DIRS`, `CORDIAL_CHANNEL`, `CORDIAL_LATE_POST_MS` and
+`CORDIAL_LATE_RETRY` are now read only as `INTOXICATED_*`; an old name on its
+own is reported once and ignored. The client no longer runs `nvidia-settings`
+to force NVIDIA's PowerMizer to maximum performance (the setting did not hold on
+FreeBSD's driver and cost about 0.1 s of every start), so
+`INTOXICATED_GPU_MAXPERF` is gone, and the early client settings are always
+sent, so `INTOXICATED_EARLY_SETTINGS` is no longer needed.
+
+When the disk holding the profile's Roblox data runs short, the client says so:
+below 2 GiB free as it hands Roblox its window, below 512 MiB again when the
+run ends. The engine itself never reports a full disk.
+
 A new Roblox build can import symbols Intoxicated does not answer yet; if
 `intoxicated` reports `cannot locate symbol`, that is what happened. The raw
 syscall sites the anticheat fix needs are found automatically for every build.

@@ -540,7 +540,7 @@ std::string files_dir() {
     std::lock_guard<std::mutex> lock(g_files_mutex);
     if (!g_files_latched) {
         g_files_latched = true;
-        if (const char* env = getenv("CORDIAL_FILES_DIR")) {
+        if (const char* env = getenv("INTOXICATED_FILES_DIR")) {
             g_files_dir = env;
         } else if (g_files_host_set) {
             g_files_dir = g_files_host;

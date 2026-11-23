@@ -30,28 +30,20 @@ pub const RENAMED: [(&str, &str); 6] = [
     ("CORDIAL_LATE_RETRY", LATE_RETRY),
 ];
 
-/// The name `native/jni_values.cpp` reads the data root under.
-const NATIVE_FILES_DIR: &str = "CORDIAL_FILES_DIR";
-
 /// The one-line warning for a renamed switch, when only its old name is set.
 pub fn renamed_warning(old: &str, new: &str, old_set: bool, new_set: bool) -> Option<String> {
     (old_set && !new_set).then(|| format!("warning: {old} is now {new}; the old name is ignored"))
 }
 
-/// Warn about every renamed switch set only under its old name, and hand the
-/// data root to the native reader under the name it still uses, so the two
-/// sides agree: the new name's value when it is set, nothing otherwise (an
-/// old-name value alone is ignored on both sides). Called once, first thing,
-/// while this process has one thread.
+/// Warn about every renamed switch set only under its old name. An old-name
+/// value alone is ignored: `native/jni_values.cpp` reads the data root under
+/// the new name too. Called once, first thing, while this process has one
+/// thread.
 pub fn settle() {
     for (old, new) in RENAMED {
         if let Some(line) = renamed_warning(old, new, std::env::var_os(old).is_some(), std::env::var_os(new).is_some()) {
             eprintln!("{line}");
         }
-    }
-    match std::env::var_os(FILES_DIR) {
-        Some(root) => std::env::set_var(NATIVE_FILES_DIR, root),
-        None => std::env::remove_var(NATIVE_FILES_DIR),
     }
 }
 

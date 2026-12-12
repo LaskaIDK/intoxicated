@@ -1,0 +1,12 @@
+Run intoxicated from your normal user account in an X11 desktop session.
+A working native GPU driver is required. The first launch downloads about
+240 MB of Roblox and verifies its signature.
+
+To let the browser's Play button open Intoxicated, run as your normal user.
+The temporary overrides avoid xdg-mime's optional KDE/qtpaths helper:
+  env -u KDE_SESSION_VERSION XDG_CURRENT_DESKTOP=X-Generic \
+    xdg-mime default intoxicated.desktop \
+    x-scheme-handler/roblox-player x-scheme-handler/roblox
+
+See man intoxicated for settings and updates.
+Uninstalling the package keeps your sign-in, settings and downloaded Roblox.

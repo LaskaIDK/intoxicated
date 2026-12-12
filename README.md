@@ -50,7 +50,7 @@ of the rest matter.
 
 ## Get it running
 
-This is a **build-from-source hobby port** on FreeBSD, tested on FreeBSD
+This is a **hobby port** on FreeBSD, tested on FreeBSD
 14.4-RELEASE with an NVIDIA GPU (RTX 40-series), native X11, and native Vulkan.
 
 **Zero `/compat/linux` at runtime.** The engine reads Linux `/proc` and `/sys`;
@@ -61,66 +61,97 @@ Linux-compat filesystem mount to set up. Verified with `ktrace` over a full
 session (sign-in, join, deploy, play): **0** of 52,352 path lookups were under
 `/compat/linux`.
 
-**1. Prerequisites** (as root):
+### Install a package
+
+Use an Intoxicated `.pkg` built for your FreeBSD major version and amd64.
+As root, install the downloaded file (replace `VERSION` with its version):
 
 ```sh
-# Build tools, native X11, native Vulkan loader, epoll for the engine's event
-# loop, and jq (the launcher edits flags.json)
-pkg install git rust cmake pkgconf libepoll-shim libX11 libXi libXinerama vulkan-loader jq
-
-# Audio needs no packages: the client writes to OSS (/dev/dsp) directly, and
-# sound(4) is part of base. It plays to /dev/dsp, which follows
-# hw.snd.default_unit; set INTOXICATED_AUDIO_DEVICE=/dev/dspN to pick another.
-
-# Native GPU driver (this is what provides the real Vulkan ICD)
-pkg install nvidia-driver          # NVIDIA; use the Mesa drivers for AMD/Intel
-sysrc kld_list+="nvidia-modeset" && kldload nvidia-modeset
+pkg install ./intoxicated-VERSION.pkg
 ```
 
-You also need a running X11 session. That is the whole list, no linuxulator.
+`pkg` installs the runtime dependencies too. The package includes the
+`intoxicated` command, its private binaries, desktop entry, icon, manual page
+and license notices. You do not need Rust, a source checkout or
+`INTOXICATED_REPO` to run it. A working native GPU driver and X11 desktop
+session are still required; the package does not configure your graphics
+driver.
 
-**2. Build:**
+There is no official FreeBSD package repository for Intoxicated yet.
+The package can be built locally with the instructions below; release
+downloads must be published separately.
 
-```sh
-git clone https://github.com/neoppix/intoxicated ~/intoxicated
-cd ~/intoxicated
-cargo build -p intoxicated-runtime --release
-# produces target/release/intoxicated-run, a native FreeBSD binary
-```
-
-**3. Install the launcher** (as root):
-
-```sh
-install -m 755 packaging/freebsd/intoxicated /usr/local/bin/intoxicated
-```
-
-It expects the checkout at `~/intoxicated`; set `INTOXICATED_REPO` if yours is
-elsewhere. The client binary used to be `target/release/cordial-run`: this
-launcher starts a checkout's old binary, and says so, until a build adds
-`intoxicated-run`. A launcher installed from an earlier version looks only for
-`cordial-run`, which a build no longer updates, so install it again after
-updating.
-
-**4. Run:**
+As your normal user, run:
 
 ```sh
-intoxicated              # home page
+intoxicated              # home page; downloads and verifies Roblox on first run
 intoxicated <placeId>    # straight into a game
-intoxicated '<link>'     # a roblox:// link, roblox.com's Play link, or a
-                         # https://www.roblox.com/games/<id> page link
-intoxicated --update-apk # fetch the newest Roblox build, then exit
+intoxicated '<link>'     # a roblox://, roblox-player or roblox.com game link
+intoxicated --help       # usage, without starting or downloading Roblox
+man intoxicated         # settings, paths and browser integration
 ```
 
-**5. Optional: open roblox.com's Play button in Intoxicated** (the browser asks
-for a handler for `roblox-player` links):
+The desktop entry is installed automatically. To make the browser's Play
+button use it, run as your normal user. The environment overrides apply only
+to this command and avoid xdg-mime's optional KDE helper, which can emit
+`qtpaths: not found` on FreeBSD even when registration succeeds:
 
 ```sh
-# as root
-install -m 644 packaging/freebsd/intoxicated.desktop /usr/local/share/applications/
-update-desktop-database /usr/local/share/applications
-# as your user
-xdg-mime default intoxicated.desktop x-scheme-handler/roblox-player x-scheme-handler/roblox
+env -u KDE_SESSION_VERSION XDG_CURRENT_DESKTOP=X-Generic \
+  xdg-mime default intoxicated.desktop \
+  x-scheme-handler/roblox-player x-scheme-handler/roblox
 ```
+
+For an Intoxicated update, install the newer `.pkg` with `pkg install` as
+above. To update Roblox itself, close the client and run
+`intoxicated --update-apk` as your normal user.
+
+To uninstall, run as root:
+
+```sh
+pkg delete intoxicated
+```
+
+Your sign-in, settings and downloaded Roblox remain in your home directory.
+No Roblox files are included in the package.
+
+### Build a package from source
+
+On native FreeBSD amd64, install the build and runtime dependencies as root:
+
+```sh
+pkg install git rust cmake pkgconf jq libepoll-shim libX11 libXi libXinerama vulkan-loader libglvnd xdg-utils desktop-file-utils
+```
+
+As your normal user:
+
+```sh
+git clone --recurse-submodules https://github.com/neoppix/intoxicated
+cd intoxicated
+make package
+```
+
+For an existing checkout, run `git submodule update --init --recursive` first.
+`make package` builds both release binaries and creates
+`target/packages/FreeBSD-<major>-amd64/intoxicated-<version>.pkg` and a SHA-256
+checksum file. It prints the exact installation command. Build and package
+creation do not require root; only the final `pkg install` does. You can
+remove the checkout after installation.
+
+`make test` runs the release workspace tests. Package publishers should also
+run the load and in-game checks in `AGENTS.md`, build on the oldest FreeBSD
+release they intend to support, and distribute the matching source revision
+and license notices alongside the package. Packages record the build host's
+ABI, OS version and runtime dependency versions.
+
+For development, `packaging/freebsd/intoxicated` can run directly from the
+checkout from any working directory. `INTOXICATED_REPO=/path/to/checkout`
+selects a different checkout's release binaries explicitly. The installed
+package normally uses `/usr/local/libexec/intoxicated`; it never needs to
+build a download helper on first launch.
+
+Audio uses FreeBSD's OSS (`/dev/dsp`) directly, with no extra audio package.
+Set `INTOXICATED_AUDIO_DEVICE=/dev/dspN` to select another sound device.
 
 A join link is turned into `roblox://experiences/start?placeId=<id>`, plus the
 server or private-server code it names, and handed to the engine once the home
@@ -172,7 +203,18 @@ only if it is missing so a value you set by hand wins:
 - `FIntRenderForceVideoMemorySize` raises the Android build's fixed 64 MB video
   memory budget to 1.5 GiB. `INTOXICATED_VIDEO_MEMORY=<bytes>` or `=off`.
 
-`target/release/intoxicated-run --help` lists the client's options and
+The launcher defaults `INTOXICATED_KEEP_FLAGS=off`: it delivers the settings
+at startup without re-applying the full document every five seconds. In a
+measured session, those repeated calls grew from about 50 ms at startup to
+1500 ms after 80 minutes; seven consecutive calls in a later capture matched
+seven 360-440 ms frame gaps. INFERRED: disabling the loop should remove this
+source of recurring stalls; the changed default has not yet been compared
+in game. This takes effect on the next launch. Roblox's own flag refresh may
+restore the 60 fps cap. `INTOXICATED_KEEP_FLAGS=on` restores the old loop.
+Direct runs of `intoxicated-run` still require `INTOXICATED_KEEP_FLAGS=off`
+to disable it.
+
+`/usr/local/libexec/intoxicated/intoxicated-run --help` lists the client's options and
 environment switches. Among them, `INTOXICATED_RESOLUTION=<w>x<h>` sets the
 render size (1280x720 by default; a fullscreen monitor overrides it) and
 `INTOXICATED_FILES_DIR=<dir>` moves Roblox's data out of the profile. Every
@@ -218,6 +260,9 @@ arrives before the click that follows it, so a flick and a shot land in order.
 
 Known problems:
 
+- The FPS override can reset to 60 after Roblox refreshes its flags. The
+  launcher disables periodic settings re-application because it causes
+  recurring stalls that grow during long sessions.
 - Voice chat is unimplemented. Game controllers are not supported yet: the old
   support read Linux-only joystick paths and never found a device on FreeBSD,
   so it was removed; native FreeBSD (evdev) support is still to be written.

@@ -1,0 +1,93 @@
+.Dd December 12, 2026
+.Dt INTOXICATED 1
+.Os
+.Sh NAME
+.Nm intoxicated
+.Nd native FreeBSD Roblox client
+.Sh SYNOPSIS
+.Nm
+.Op Ar placeId | game-link
+.Nm
+.Fl -update-apk
+.Nm
+.Fl -help
+.Sh DESCRIPTION
+.Nm
+starts Roblox in an X11 desktop session.
+Run it as your normal user with a working native GPU driver.
+On first launch it downloads the Android x86-64 engine from APKPure and
+verifies its signature against Roblox's pinned signing certificates.
+Roblox is not included in the Intoxicated package.
+.Pp
+With no argument, the client opens the home page.
+A numeric place ID, roblox.com game URL, roblox:// link or
+roblox-player link joins the named game.
+.Sh OPTIONS
+.Bl -tag -width "--update-apk"
+.It Fl -update-apk
+Download and verify the newest Roblox build, then exit.
+Close the client before updating.
+.It Fl -help
+Show usage without downloading or starting Roblox.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width "INTOXICATED_VIDEO_MEMORY"
+.It Ev INTOXICATED_FPS
+FPS override for a new profile flag.
+Defaults to 9999.
+Set to off to skip adding the flag.
+An existing value in flags.json is preserved.
+.It Ev INTOXICATED_VIDEO_MEMORY
+Video memory budget in bytes.
+Defaults to 1610612736.
+Set to off to skip adding the flag.
+An existing value in flags.json is preserved.
+.It Ev INTOXICATED_KEEP_FLAGS
+Defaults to off.
+Set to on to reapply settings periodically.
+Without reapplication Roblox may restore its 60 FPS limit;
+reapplication has caused stalls in long sessions.
+.It Ev INTOXICATED_REPO
+Developer override selecting the release binaries in a source checkout.
+Not needed for a package installation.
+.It Ev XDG_DATA_HOME
+Profile parent directory, defaulting to ~/.local/share.
+.It Ev XDG_CACHE_HOME
+Cache parent directory, defaulting to ~/.cache.
+.El
+.Sh FILES
+.Bl -tag -width "~/.local/share/intoxicated/profiles/default"
+.It Pa ~/.local/share/intoxicated/profiles/default
+Sign-in, settings and Roblox storage.
+.It Pa ~/.cache/intoxicated/apk
+Downloaded Roblox APK and extracted engine libraries.
+.It Pa /usr/local/libexec/intoxicated
+Private runtime and download helper.
+.El
+.Sh BROWSER INTEGRATION
+The package installs the desktop entry and icon.
+To select it as the browser link handler, run as your normal user.
+The temporary environment overrides avoid the optional KDE/qtpaths helper:
+.Bd -literal -offset indent
+env -u KDE_SESSION_VERSION XDG_CURRENT_DESKTOP=X-Generic \e
+  xdg-mime default intoxicated.desktop \e
+  x-scheme-handler/roblox-player x-scheme-handler/roblox
+.Ed
+.Sh UPDATES AND REMOVAL
+Install a newer matching
+.Fx
+package as root using
+.Cm pkg install ./intoxicated-VERSION.pkg .
+Use
+.Cm pkg delete intoxicated
+to uninstall.
+Profiles and cached Roblox files are preserved.
+The
+.Fl -update-apk
+option updates Roblox only, not Intoxicated.
+.Sh SEE ALSO
+.Xr pkg-delete 8 ,
+.Xr pkg-install 8
+.Sh BUGS
+Voice chat and game controllers are not implemented.
+Report issues at https://github.com/neoppix/intoxicated/issues.

@@ -10,16 +10,62 @@
 #   intoxicated 'https://www.roblox.com/games/189707/...'
 #                                    # a roblox.com game page link
 #   intoxicated --update-apk         # re-download the Roblox build, then exit
-# Where the checkout lives; INTOXICATED_REPO overrides it.
-REPO="${INTOXICATED_REPO:-$HOME/intoxicated}"
-BIN="$REPO/target/release/intoxicated-run"
-FETCH="$REPO/target/release/intoxicated-fetch"
+# Installed copies find their private binaries beside bin/, independently of
+# the current directory. A checkout can still be selected explicitly for work.
+LAUNCHER=$(realpath "$0") || exit 1
+LAUNCHER_DIR=$(dirname "$LAUNCHER")
+REPO="${INTOXICATED_REPO:-}"
+if [ -n "$REPO" ]; then
+  REPO=$(realpath "$REPO") || exit 1
+  BINDIR="$REPO/target/release"
+elif [ "$(basename "$LAUNCHER_DIR")" = bin ]; then
+  BINDIR="$(dirname "$LAUNCHER_DIR")/libexec/intoxicated"
+elif [ -f "$LAUNCHER_DIR/../../Cargo.toml" ]; then
+  REPO=$(realpath "$LAUNCHER_DIR/../..") || exit 1
+  BINDIR="$REPO/target/release"
+else
+  echo "intoxicated: cannot locate the installation; reinstall the package" >&2
+  exit 1
+fi
+BIN="$BINDIR/intoxicated-run"
+FETCH="$BINDIR/intoxicated-fetch"
+
+case "${1:-}" in
+  -h|--help)
+    cat <<'USAGE'
+Usage: intoxicated [placeId | game-link]
+       intoxicated --update-apk
+
+Launch Roblox, or join a game by its place ID or roblox.com link.
+The first launch downloads and verifies Roblox automatically.
+Run from your normal user account in an X11 desktop session.
+
+  --update-apk  Download and verify the newest Roblox build, then exit.
+  --help        Show this help without starting or downloading anything.
+
+Settings and sign-in: ~/.local/share/intoxicated/profiles/default
+Downloaded Roblox:   ~/.cache/intoxicated/apk
+These paths follow XDG_DATA_HOME and XDG_CACHE_HOME when set.
+See man intoxicated for settings, updates and removal.
+USAGE
+    exit 0
+    ;;
+esac
 # The client was target/release/cordial-run before the rename. A checkout last
 # built before it has only that binary, so that one is run (the launch below
 # says so) until the next cargo build adds intoxicated-run, which then wins.
-OLD_BIN="$REPO/target/release/cordial-run"
-if [ ! -x "$BIN" ] && [ -x "$OLD_BIN" ]; then
+OLD_BIN="$BINDIR/cordial-run"
+if [ -n "$REPO" ] && [ ! -x "$BIN" ] && [ -x "$OLD_BIN" ]; then
   BIN="$OLD_BIN"
+fi
+# Fail before migrations, downloads or profile writes if the install is broken.
+if [ ! -x "$BIN" ] || { [ -z "$REPO" ] && [ ! -x "$FETCH" ]; }; then
+  if [ -n "$REPO" ]; then
+    echo "intoxicated: client is not built; run cargo build --release in $REPO" >&2
+  else
+    echo "intoxicated: incomplete installation; reinstall the intoxicated package" >&2
+  fi
+  exit 1
 fi
 # Where the Roblox build lives. native/system_paths.cpp derives what it hides in
 # /proc/self/maps from the --lib-dir and --apk actually passed, so this is a
@@ -36,6 +82,11 @@ DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/intoxicated"
 # flags load are always sent now; INTOXICATED_EARLY_SETTINGS is no longer needed.
 export INTOXICATED_FAKE_PROC=1
 export INTOXICATED_THROTTLE=off
+# Re-applying the settings document every five seconds grew from 50 ms at
+# startup to 1500 ms after 80 minutes, matching recurring render stalls.
+# INFERRED: disabling the loop avoids those stalls; an in-game comparison
+# awaits a restart. Roblox may restore its 60 fps cap after a flag refresh.
+export INTOXICATED_KEEP_FLAGS="${INTOXICATED_KEEP_FLAGS:-off}"
 export INTOXICATED_SET_BASE_URL='https://www.roblox.com,https://apis.roblox.com'
 
 # Earlier versions kept the build in ~/.cache/cordial-apk-new and the profiles
@@ -85,6 +136,8 @@ fetch_apk() {
     (cd "$REPO" && cargo build --release -q -p intoxicated-fetch) || return 1
   fi
 
+  # A first install has no cache parent yet.
+  mkdir -p "$(dirname "$APKDIR")" || return 1
   # mkdir is atomic, so it doubles as a lock against two launches downloading at once.
   lock="$APKDIR.lock"
   if ! mkdir "$lock" 2>/dev/null; then
@@ -122,9 +175,9 @@ fetch_apk() {
 
 # Flags the launcher keeps in the profile's flags.json. Each is put back on every
 # launch, but only when its key is absent, so a value chosen by hand is left
-# alone and a new or reset profile gets them too. intoxicated-run re-sends the
-# document every five seconds, so the engine's own flag reloader cannot revert
-# them mid-session.
+# alone and a new or reset profile gets them too. The settings document is
+# delivered at startup. Periodic re-application is disabled above because it
+# causes growing stalls; the engine can reset dynamic overrides mid-session.
 FLAGS_FILE="${INTOXICATED_FLAGS:-$DATADIR/profiles/default/flags.json}"
 
 # ensure_flag NAME VALUE WHAT
@@ -177,10 +230,6 @@ if [ -n "$1" ]; then
   case "$1" in
     --update-apk) fetch_apk; exit $? ;;
   esac
-  if [ ! -x "$BIN" ]; then
-    echo "intoxicated: $BIN is not built; run cargo build --release in $REPO" >&2
-    exit 1
-  fi
   JOIN=$(join_link "$1") || exit 2
   # A link the check rewrote (roblox.com's, with its ticket) would otherwise
   # stay in this process's arguments for the whole session. Run again with the

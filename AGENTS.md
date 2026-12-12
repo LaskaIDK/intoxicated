@@ -15,7 +15,7 @@ A coding agent may itself run under the linuxulator. Its shell then resolves
 `sh`, coreutils, `sed`, `grep` and the like to Linux copies first. Run every
 command through the native Python with a FreeBSD PATH instead:
 
-    /usr/local/bin/python3.11 -c "import subprocess,os; subprocess.run(['/bin/sh','-c','CMD'], cwd='REPO', env={'HOME':os.environ['HOME'],'PATH':'/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin'})"
+    /usr/local/bin/python3.12 -c "import subprocess,os; subprocess.run(['/bin/sh','-c','CMD'], cwd='REPO', env={'HOME':os.environ['HOME'],'PATH':'/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin'})"
 
 `uname -s` run that way prints `FreeBSD`.
 

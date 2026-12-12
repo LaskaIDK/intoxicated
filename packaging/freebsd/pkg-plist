@@ -1,0 +1,12 @@
+@owner root
+@group wheel
+bin/intoxicated
+libexec/intoxicated/intoxicated-run
+libexec/intoxicated/intoxicated-fetch
+share/applications/intoxicated.desktop
+share/pixmaps/intoxicated.png
+share/man/man1/intoxicated.1.gz
+share/doc/intoxicated/README.md
+share/licenses/intoxicated/LICENSE
+share/licenses/intoxicated/NOTICE
+share/licenses/intoxicated/THIRD-PARTY-NOTICES.md
